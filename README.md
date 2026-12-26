@@ -78,6 +78,14 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 </details>
 
+**Test an uploader offline.** Open a custom HTTP profile and click the play icon. Paste a sample JSON, XML or plain text response and click **Parse**. To test header expressions, include the HTTP status line, headers and a blank line before the body. Esc returns to the unsaved profile. RustX sends no request and does not save the sample.
+
+<details><summary>View the response tester</summary>
+
+<img src="docs/readme/response.png" alt="Sample JSON mapped to an image URL, thumbnail and private deletion link" width="100%">
+
+</details>
+
 **Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image, text or file path and use the server button to change the destination for this upload. Click **Upload** to send it. Press Esc to cancel.
 
 **Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.

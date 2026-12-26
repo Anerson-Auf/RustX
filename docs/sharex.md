@@ -110,11 +110,31 @@ Imgur links and unlisted Gists are accessible to anyone who knows the URL. For G
 
 RustX supports HTTP GET, POST, PUT and PATCH. Files use multipart or binary bodies. Text supports multipart, URL-encoded forms, JSON, XML and query parameters. Input substitutions include `{filename}`, `{input}` and `{base64:{input}}`.
 
+RustX evaluates expressions in the profile once. A filename, clipboard value or server response containing braces is treated as data. Put a text expression inside quotes in a JSON string. XML and JSON escaping applies to the substituted value after nested operations such as Base64.
+
+| Expression | Result |
+| --- | --- |
+| `{json:$.files[0]['public.url']}` | Reads a key containing a dot |
+| `{json:{json:result}\|url}` | Decodes a JSON string inside the response and returns its URL |
+| `{xml:{json:xml}\|/file/@url}` | Extracts an attribute from an embedded XML document |
+| `{random:a\|b}` | Picks one value |
+| `{select:a\|b}` | Asks you to choose a value |
+| `{inputbox:Folder\|images}` | Asks for a folder, with images as the initial value |
+| `%y/%mo/%d/%h%mi%s-%ms` | Expands the local upload time to a date and time with milliseconds |
+
+Use a backslash to escape a literal brace, pipe, dollar sign or backslash. RustX also accepts older forms such as `$prompt:title|default$`, `$select:a|b$`, `$base64:user:password$` and `$regex:1|1$`. Each expression can nest up to eight levels. An individual template allows 64 calls. The request origin is fixed. Expressions can change the path or query and the domain of a returned link.
+
+Check the host before answering a prompt. An answer provided before upload is sent to that host. Press Esc to cancel. A prompt after the response changes how RustX formats a link. Cancelling at that point leaves the upload on the server. Each prompt times out after five minutes. RustX does not save answers as profile defaults.
+
 For an API returning `{"files":[{"id":123}]}`, set the URL template to `https://example.org/i/{json:files[0].id}`. RustX also accepts `$json:data.url$`, the whole response, `{header:location}` and `{responseurl}`. Regex templates can use a numbered or named group, for example `{regex:src=(\S+)|1}`. Older RegexList references such as `$1,1$` are supported. Rust regex syntax excludes lookaround and backreferences.
 
 For XML, use `{xml:/files/file[1]/url}` or `$xml:/files/file/@url$`. Paths support child elements, a leading `//`, one-based positions, attributes and a final `text()`. DTDs and general XPath expressions are unsupported.
 
 Set `ThumbnailURL` and `DeletionURL` to separate link templates. After a new file upload, the image and key icons in History copy those links. RustX never follows deletion links.
+
+Use the play icon in the profile editor to try response templates locally. Paste a response body up to 1 MiB, or include an HTTP status line and headers. The tester uses `sample.png`, the text `sample` and the server origin for `{responseurl}`. It tests the response only and cannot answer interactive prompts. For HTTP failures or a missing main URL, RustX tries `ErrorMessage`, for example `{json:error.message}`. Keep private fields out of that template.
+
+The tester and live uploader support single JSON values reached through keys and array indices. Filters, recursive JSONPath, `{outputbox}` and HTTP DELETE are unsupported.
 
 For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. Automatic uploads never trigger shortening.
 
