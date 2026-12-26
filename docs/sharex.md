@@ -26,6 +26,12 @@ The default task can copy an image, file path, folder path, OCR text or QR conte
 
 A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and QR results alone do not write a screenshot. A task requesting a file, upload, thumbnail or reveal uses Save. In the editor, Ctrl + S explicitly saves a file. Settings apply to the next capture. Changing the selected server's profile during capture prevents sending that capture to the changed account.
 
+**Action menus.** `ShowQuickTaskMenu`, `ShowAfterCaptureWindow` and an upload with `ShowBeforeUploadWindow` map to **Ask each time** for screenshots. RustX waits for your choice before sending a screenshot. `SaveImageToFileWithDialog` maps to **Save as…**. Use a new name and choose PNG or WebP for transparency. `CopyFileToClipboard` places the saved file on the Windows clipboard, while `CopyFilePathToClipboard` copies the path as text. `DoOCR` uses installed Windows OCR languages.
+
+**Shortcut names.** RustX recognizes ShareX names such as `ActiveMonitor`, `ScreenColorPicker`, `QRCodeScanRegion` and `PinToScreenFromScreen`. Shortcuts can pin a local file or a clipboard image, close all pins, compare or join images, strip metadata, compute SHA-256, convert media or open the capture history. The combiner stacks images vertically and the video thumbnail action extracts the first frame.
+
+**Recording shortcuts.** `ScreenRecorderActiveWindow`, `ScreenRecorderGIFActiveWindow` and their `CustomRegion` counterparts show the proposed recording area for review. Press Enter to record the fixed screen rectangle. `StartScreenRecorder` and `StartScreenRecorderGIF` leave an ongoing recording running. `StopScreenRecording` only stops an active recording.
+
 ## Editing and exporting
 
 Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP uploader as `.sxcu` or a storage account as a single-account JSON configuration. Credentials appear in plain text in the editor and in exported files. Choose a new name to avoid overwriting an existing file.

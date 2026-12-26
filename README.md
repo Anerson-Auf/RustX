@@ -30,6 +30,18 @@
 
 </details>
 
+**Decide after capture.** Set **Result → Ask each time** in Settings or for an individual shortcut. Pick an action with keys 1–7. **Save locally** and **Save as…** keep screenshots on your computer even if automatic uploads are enabled. Press Esc to return to the editor.
+
+<details><summary>View the action menu</summary>
+
+<img src="docs/readme/actions.png" alt="Choices after capturing a region" width="100%">
+
+</details>
+
+**Work at pixel level.** Zoom with the wheel and drag with the middle button to pan. Press <kbd>0</kbd> to reset the view. Press **D** and drag to measure the width, height, distance and angle. Ctrl + C copies the measurement. The ruler stays out of the saved image.
+
+**Insert an image.** In the editor, press Ctrl + V to paste a picture. Drag to position it and use Shift + wheel over the picture to resize it. The editor limits retained picture layers to 32 MiB and scales down incoming images to fit the remaining space.
+
 **Keep a reference visible.** Press <kbd>P</kbd> to pin the selection above other windows. Drag the pin to move it, scroll to zoom, and right-click or press Esc to close it.
 
 **Combine regions.** Draw a selection, hold Ctrl and drag to include another area. The space between selections is transparent. Use **U** for rounded corners or **Shift + L** for a polygon. Click each vertex and press Enter to close the shape. Press Enter again to save. With quick capture enabled, hold Ctrl for the first selection too.
@@ -44,6 +56,8 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Control recordings.** In **Settings → Recording**, choose separate frame rates for GIF and MP4. Pick a stop time from 3 to 60 seconds or stop manually. For MP4 audio, choose a DirectShow input. Select **Disable** to go back to silent video. GIF never captures audio.
 
+**Record the active window or a saved area.** Assign the corresponding MP4 or GIF shortcut under **Record**. Check the preview and press Enter to start. Recording uses the marked screen coordinates. If you move the window, the recording area stays put. A separate **Stop recording** shortcut ends either format without starting another recording.
+
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
@@ -54,7 +68,7 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.
 
-**After capture.** Choose what to copy in Settings. Options include the image, its file or folder path, OCR text and QR contents. You can also pin the screenshot, save a 512 px thumbnail, reveal the file in Explorer or show a QR code for an uploaded link. An uploaded link can replace the clipboard contents if **Copy link after upload** is enabled.
+**After capture.** Choose what to copy in Settings. Options include the image, a file you can paste into Explorer, its file or folder path, OCR text and QR contents. You can also pin the screenshot, save a 512 px thumbnail, reveal the file in Explorer or show a QR code for an uploaded link. An uploaded link can replace the clipboard contents if **Copy link after upload** is enabled.
 
 **Trim a clip.** Under **Tools**, enter a start time and length in seconds. Click MP4 or GIF and choose the source file. Leave the length empty to encode to the end or choose **Frame** to export a PNG at the selected time. Esc stops conversion. The original stays untouched.
 
@@ -70,7 +84,7 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 | Ctrl + Alt + F10 | Capture the active window |
 | Ctrl + Alt + F11 | Start or stop recording |
 
-Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX or right-click to capture a region.
+Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Editor, Tools or App, choose an action and press the keys. Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX or right-click to capture a region.
 
 | In the editor | Action |
 | --- | --- |
@@ -79,6 +93,12 @@ Change shortcuts in Settings if another app has registered them. You can assign 
 | Ctrl + drag | Add a region to the current selection |
 | M, arrow keys | Move by dragging or nudge a pixel at a time. Hold Shift for ten pixels |
 | A, R, F, T, B | Arrow, rectangle, pen, text, blur |
+| Shift + T, K | Add a speech balloon or cursor |
+| Shift + Enter, Ctrl + V while typing | Insert a line break or paste text |
+| W | Smart eraser for simple backgrounds. Use Redact for sensitive data |
+| J, middle drag, 0 | Pan tool, temporary pan, reset view |
+| D | Measure a line |
+| Ctrl + V, Shift + wheel | Insert a picture, resize a picture |
 | X, Shift + X | Move or clone pixels |
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
@@ -87,6 +107,7 @@ Change shortcuts in Settings if another app has registered them. You can assign 
 | O, Q | Copy recognized text or the contents of a QR code |
 | Ctrl + C | Copy without saving |
 | Ctrl + S | Save with the configured capture actions |
+| Ctrl + Shift + S | Save as PNG, WebP, JPEG or BMP using a new name |
 | Esc | Cancel |
 
 </details>
