@@ -24,15 +24,19 @@
 
 **Keep a reference visible.** Press <kbd>P</kbd> to pin the selection above other windows. Drag the pin to move it, scroll to zoom, and right-click or press Esc to close it.
 
-**Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture it once and choose **Settings → Saved region → Use last selection**. Repeating a capture uses the coordinates only. It does not reapply annotations or redactions.
+**Combine regions.** Draw a selection, hold Ctrl and drag to include another area. The space between selections is transparent. Use **U** for rounded corners or **Shift + L** for a polygon. Click each vertex and press Enter to close the shape. Press Enter again to save. With quick capture enabled, hold Ctrl for the first selection too.
+
+**Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture a plain rectangle and choose **Settings → Saved region → Use last selection**. RustX clears the last position after a shaped or annotated capture to avoid exposing pixels outside the selection.
 
 **Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Audio is off by default.
 
-**Record with audio.** In **Settings → MP4 audio**, choose a DirectShow input. The device is used only when you record MP4. Select **Disable** to go back to silent video. GIF never captures audio.
+**Control recordings.** In **Settings → Recording**, choose separate frame rates for GIF and MP4. Pick a stop time from 3 to 60 seconds or stop manually. For MP4 audio, choose a DirectShow input. Select **Disable** to go back to silent video. GIF never captures audio.
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
 
-**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. Review image, file and text destinations before enabling automatic uploads. You can edit and export profiles as JSON. [See the compatibility guide](docs/sharex.md).
+**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
+
+**Bring your history.** Click the download icon next to **History** and choose ShareX's `History.json`. RustX keeps up to 100 recent entries without copying the original files. The filter beside History cycles through images, recordings and uploaded items.
 
 **Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.
 
@@ -57,6 +61,8 @@ Change shortcuts in Settings if another app has registered them. You can assign 
 | In the editor | Action |
 | --- | --- |
 | Tab, E, L | Rectangle, ellipse, lasso |
+| U, Shift + L | Rounded rectangle, polygon. Backspace removes the last vertex |
+| Ctrl + drag | Add a region to the current selection |
 | M, arrow keys | Move by dragging or nudge a pixel at a time. Hold Shift for ten pixels |
 | A, R, F, T, B | Arrow, rectangle, pen, text, blur |
 | X, Shift + X | Move or clone pixels |
