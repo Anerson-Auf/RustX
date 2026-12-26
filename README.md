@@ -22,6 +22,14 @@
 
 </details>
 
+**Give each shortcut its own settings.** In **Settings**, click the sliders beside a shortcut. For example, use one region shortcut to copy a screenshot without writing a file. Use another to open the editor, save a PNG and copy its path. Set **Default** on any option to follow future changes to the global settings.
+
+<details><summary>View shortcut settings</summary>
+
+<img src="docs/readme/workflow.png" alt="Capture options for a single keyboard shortcut" width="100%">
+
+</details>
+
 **Keep a reference visible.** Press <kbd>P</kbd> to pin the selection above other windows. Drag the pin to move it, scroll to zoom, and right-click or press Esc to close it.
 
 **Combine regions.** Draw a selection, hold Ctrl and drag to include another area. The space between selections is transparent. Use **U** for rounded corners or **Shift + L** for a polygon. Click each vertex and press Enter to close the shape. Press Enter again to save. With quick capture enabled, hold Ctrl for the first selection too.
@@ -38,9 +46,11 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
 
-**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
+**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
-**Bring your history.** Click the download icon next to **History** and choose ShareX's `History.json`. RustX keeps up to 100 recent entries without copying the original files. The filter beside History cycles through images, recordings and uploaded items.
+**Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. The selected service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
+
+**Bring your history.** Click the download icon next to **History** and choose ShareX's `History.json`. RustX keeps up to 100 recent entries without copying the original files. The filter beside History cycles through images, recordings and uploaded items. For new uploads, the key icon copies a private deletion link when the uploader provides one. Keep that link to yourself.
 
 **Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.
 

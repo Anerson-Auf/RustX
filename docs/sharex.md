@@ -5,7 +5,7 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | Input | Imported data |
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
-| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP and S3 accounts with separate selections for images, files and text |
+| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and custom URL shorteners |
 | `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
@@ -21,6 +21,10 @@ On **Capture**, click the download icon beside **History** and choose ShareX's `
 ## Actions
 
 The default task can copy an image, file path, folder path, OCR text or QR contents, pin the image, reveal the file and save a thumbnail. The clipboard holds one result at a time. After upload, RustX can copy the link and display a QR code. Automatic uploads always require a separate opt-in. Audio input is selected locally and is never enabled by an import.
+
+**Per-shortcut overrides.** RustX reads the task description, local folder override, image and capture settings, after-capture and after-upload actions and destination overrides. A section marked as using defaults follows the current settings. Import all three files together so the saved uploader indices refer to the right accounts. Network paths, relative folders and path templates are skipped for local capture folders.
+
+A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and QR results alone do not write a screenshot. A task requesting a file, upload, thumbnail or reveal uses Save. In the editor, Ctrl + S explicitly saves a file. Settings apply to the next capture. Changing the selected server's profile during capture prevents sending that capture to the changed account.
 
 ## Editing and exporting
 
@@ -58,16 +62,38 @@ Import the settings folder or backup to preserve destination types and FTP or cu
 
 Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file can replace an existing object with the same name. Clipboard text gets a unique filename.
 
+## Cloud accounts
+
+RustX reads the current access token from the ShareX account. It omits refresh tokens and app secrets. If the token is marked `$DPAPIEncrypted$` or expires, edit `AccessToken` in **Servers**. RustX has no interactive sign-in or token renewal. Exporting a cloud profile creates a RustX JSON file with the token in plain text.
+
+| Service | Account options | Upload limits in RustX |
+| --- | --- | --- |
+| Dropbox | `Folder`, `Share`, `Direct` | Single request up to 150 MB |
+| Google Drive | `FolderID`, `Share`, `Direct` | Single request up to 5 MB |
+| OneDrive | `FolderID`, `Share` | Single request up to 250 MB, view links only |
+| Imgur | `Album`, `Direct` | Images and videos. Anonymous ShareX profiles are skipped |
+| GitHub Gist | `Share`, `Direct` | UTF-8 text up to 1 MiB, github.com only |
+
+Review `Share` before uploading. When enabled, RustX requests a shared Dropbox link, grants anyone with the link read access in Google Drive or requests an anonymous OneDrive view link. Leaving it off keeps the account's existing permissions. A sharing request can fail after the file is already uploaded. Check the folder before retrying.
+
+Imgur links and unlisted Gists are accessible to anyone who knows the URL. For Gist, `Share: true` makes the Gist public.
+
 ## Requests and responses
 
-RustX supports HTTP GET, POST, PUT and PATCH. Files use multipart or binary bodies. Text supports multipart, URL-encoded forms, JSON and query parameters. Input substitutions include `{filename}` and `{input}`.
+RustX supports HTTP GET, POST, PUT and PATCH. Files use multipart or binary bodies. Text supports multipart, URL-encoded forms, JSON, XML and query parameters. Input substitutions include `{filename}`, `{input}` and `{base64:{input}}`.
 
 For an API returning `{"files":[{"id":123}]}`, set the URL template to `https://example.org/i/{json:files[0].id}`. RustX also accepts `$json:data.url$`, the whole response, `{header:location}` and `{responseurl}`. Regex templates can use a numbered or named group, for example `{regex:src=(\S+)|1}`. Older RegexList references such as `$1,1$` are supported. Rust regex syntax excludes lookaround and backreferences.
+
+For XML, use `{xml:/files/file[1]/url}` or `$xml:/files/file/@url$`. Paths support child elements, a leading `//`, one-based positions, attributes and a final `text()`. DTDs and general XPath expressions are unsupported.
+
+Set `ThumbnailURL` and `DeletionURL` to separate link templates. After a new file upload, the image and key icons in History copy those links. RustX never follows deletion links.
+
+For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL** to send a single HTTP or HTTPS link to the displayed service. Automatic uploads never trigger shortening.
 
 Import profiles from trusted sources only. Check the server address and prefer HTTPS. RustX does not follow upload redirects. Import and validation do not send a request.
 
 ## Limits
 
-Other built-in providers, OAuth, XML, arbitrary ShareX functions and external programs are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
+Other built-in providers, arbitrary ShareX functions and external programs are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
 
 MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed recording times are limited to 1–3600 seconds. RustX ignores FFmpeg command lines and audio device names in imported files.
