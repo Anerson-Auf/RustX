@@ -65,11 +65,17 @@ pub fn save(frame: image::RgbImage, cfg: &Config) -> Result<PathBuf> {
 }
 pub fn clipboard(path: &Path) -> Result<gpui_kit::Image> {
     use gpui_kit::ImageFormat::*;
-    let kind = match path.extension().and_then(|v| v.to_str()) {
-        Some("png") => Png,
-        Some("jpg") => Jpeg,
-        Some("bmp") => Bmp,
-        Some("webp") => Webp,
+    let kind = match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => Png,
+        "jpg" | "jpeg" => Jpeg,
+        "bmp" => Bmp,
+        "webp" => Webp,
         _ => anyhow::bail!(tr!(
             "Copy the video path instead",
             "Скопируйте путь к видео"

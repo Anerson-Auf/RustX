@@ -4,6 +4,7 @@ mod i18n;
 mod clips;
 mod config;
 mod editor;
+mod history;
 mod media;
 mod native;
 mod post;
@@ -56,6 +57,7 @@ struct Shell {
     editing: Option<usize>,
     new_binding: Option<&'static str>,
     recording_profile: Option<usize>,
+    history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
@@ -256,6 +258,7 @@ impl Shell {
                 match kind {
                     "folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
+                    "history" => tr!("ShareX History.json", "История ShareX · History.json"),
                     "edit" => tr!("Open image", "Открыть изображение"),
                     _ => tr!("Upload file", "Загрузить файл"),
                 }
@@ -268,6 +271,41 @@ impl Shell {
             {
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
+                    "history" => s.run(
+                        tr!("Reading history…", "Читаю историю…"),
+                        cx,
+                        move || history::read(&path),
+                        |s, rows, cx| {
+                            let added = history::merge(&mut s.config.history, rows);
+                            s.history_filter = history::Filter::All;
+                            if added > 0 {
+                                s.message(
+                                    tr_format!(
+                                        "Added {added} entries from ShareX",
+                                        "Записей из ShareX добавлено · {added}"
+                                    ),
+                                    cx,
+                                );
+                                s.save(cx)
+                            } else if s.config.history.len() >= history::LIMIT {
+                                s.fail(
+                                    tr!(
+                                        "History full. Remove entries before importing",
+                                        "История заполнена. Освободите место перед импортом"
+                                    ),
+                                    cx,
+                                )
+                            } else {
+                                s.message(
+                                    tr!(
+                                        "No new local captures in this file",
+                                        "В этом файле нет новых локальных снимков"
+                                    ),
+                                    cx,
+                                )
+                            }
+                        },
+                    ),
                     "edit" => s.edit(path, cx),
                     "folder" => {
                         s.config.folder = path;
@@ -401,7 +439,8 @@ impl Shell {
                 },
             );
         }
-        self.config.history.truncate(100);
+        self.config.history.truncate(history::LIMIT);
+        self.history_filter = history::Filter::All;
         self.page = Page::Capture;
         self.message(
             tr_format!("Saved locally · {n}", "Сохранено локально · {n}"),
@@ -811,7 +850,8 @@ impl Shell {
                 url: None,
             },
         );
-        self.config.history.truncate(100);
+        self.config.history.truncate(history::LIMIT);
+        self.history_filter = history::Filter::All;
         self.page = Page::Capture;
         self.message(
             if video {
@@ -1046,6 +1086,10 @@ gpui_kit::assets::icon_assets!(
         RectangleHorizontal,
         Circle,
         Lasso,
+        Radius,
+        Pentagon,
+        ListFilter,
+        List,
         ArrowUpRight,
         Highlighter,
         Paintbrush,
@@ -1145,6 +1189,7 @@ fn main() {
                         editing: None,
                         new_binding: None,
                         recording_profile: None,
+                        history_filter: history::Filter::All,
                         draft: None,
                         open_profile: None,
                         clip_inputs: None,

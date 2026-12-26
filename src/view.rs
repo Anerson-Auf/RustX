@@ -352,11 +352,16 @@ impl Shell {
                 )
             });
         let mut list = col().flex_1().id("history").overflow_y_scroll();
+        let mut visible = false;
         for (i, item) in self.config.history.iter().enumerate() {
-            let video = matches!(
-                item.path.extension().and_then(|v| v.to_str()),
-                Some("mp4" | "gif")
-            );
+            let video = item
+                .path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("mp4") || s.eq_ignore_ascii_case("gif"));
+            if !self.history_filter.matches(video, item.url.is_some()) {
+                continue;
+            }
+            visible = true;
             let file = item
                 .path
                 .file_name()
@@ -443,7 +448,25 @@ impl Shell {
                 ));
             list = list.child(r)
         }
-        if self.config.history.is_empty() {
+        if !visible && !self.config.history.is_empty() {
+            list = list.child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(muted(tr!("No matches", "Нет совпадений")))
+                    .child(btn(
+                        cx,
+                        "show-all",
+                        tr!("Show all", "Показать все"),
+                        I::List,
+                        |s, cx| {
+                            s.history_filter = history::Filter::All;
+                            cx.notify()
+                        },
+                    )),
+            );
+        } else if self.config.history.is_empty() {
             list = list.child(
                 col()
                     .flex_1()
@@ -470,8 +493,30 @@ impl Shell {
             .child(
                 row()
                     .mt_2()
-                    .justify_between()
                     .child(title(tr!("History", "История")))
+                    .when(!self.config.history.is_empty(), |r| {
+                        r.child(btn(
+                            cx,
+                            "filter",
+                            self.history_filter.label(),
+                            I::ListFilter,
+                            |s, cx| {
+                                s.history_filter = s.history_filter.next();
+                                cx.notify()
+                            },
+                        ))
+                    })
+                    .child(div().flex_1())
+                    .child(tool(
+                        cx,
+                        "history-import",
+                        tr!(
+                            "Import ShareX History.json",
+                            "Импортировать History.json из ShareX"
+                        ),
+                        I::Download,
+                        |s, cx| s.pick("history", cx),
+                    ))
                     .child(btn(
                         cx,
                         "folder",
