@@ -143,6 +143,8 @@ impl Shell {
                 for (index, choice) in [
                     None,
                     Some(Output::Save),
+                    Some(Output::SaveAs),
+                    Some(Output::Choose),
                     Some(Output::Copy),
                     Some(Output::Pin),
                     Some(Output::Ocr),
@@ -250,7 +252,13 @@ impl Shell {
                     |s, cx| s.pick("flow-folder", cx),
                 )),
         );
-        if !sequence && (video || applied.output == Output::Save) {
+        if !sequence
+            && (video
+                || matches!(
+                    applied.output,
+                    Output::Save | Output::SaveAs | Output::Choose
+                ))
+        {
             body = body.child(title(tr!("After saving", "После сохранения")));
             let mut buttons = row().gap_1().flex_wrap();
             use post::Clipboard;
@@ -262,6 +270,7 @@ impl Shell {
                     tr!("File path", "Путь к файлу"),
                 ),
                 (Some(Some(Clipboard::Folder)), tr!("Folder", "Папка")),
+                (Some(Some(Clipboard::Attachment)), tr!("File", "Файл")),
                 (Some(Some(Clipboard::Image)), tr!("Image", "Снимок")),
                 (Some(Some(Clipboard::Ocr)), "OCR"),
                 (Some(Some(Clipboard::Qr)), "QR"),
@@ -269,7 +278,7 @@ impl Shell {
             .into_iter()
             .enumerate()
             {
-                if video && idx > 3 {
+                if video && idx > 4 {
                     continue;
                 }
                 let selected = flow

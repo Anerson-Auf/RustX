@@ -1057,6 +1057,8 @@ impl Shell {
         let mut modes = row().gap_1().flex_wrap();
         for (idx, mode) in [
             Output::Save,
+            Output::SaveAs,
+            Output::Choose,
             Output::Copy,
             Output::Pin,
             Output::Ocr,
@@ -1076,7 +1078,7 @@ impl Shell {
                 },
             ));
         }
-        let block = col()
+        let mut block = col()
             .mt_3()
             .gap_1()
             .child(title(tr!("After capture", "После захвата")))
@@ -1092,7 +1094,10 @@ impl Shell {
                 c.review,
                 |c| c.review = !c.review,
             ));
-        if c.output != Output::Save {
+        if c.output == Output::Choose {
+            block=block.child(muted(tr!("Choose Upload to send a screenshot. Save keeps it local.","Снимок отправится только по команде «Отправить». Сохранение оставляет его на диске.")));
+        }
+        if !matches!(c.output, Output::Save | Output::SaveAs | Output::Choose) {
             return block.child(muted(tr!(
                 "Screenshots stay in memory. Ctrl+S in the editor saves a file.",
                 "Снимки остаются в памяти. Ctrl+S в редакторе сохранит файл."
@@ -1102,6 +1107,7 @@ impl Shell {
         for (kind, name) in [
             (None, tr!("Off", "Выкл.")),
             (Some(Clipboard::Image), tr!("Image", "Снимок")),
+            (Some(Clipboard::Attachment), tr!("File", "Файл")),
             (Some(Clipboard::File), tr!("File path", "Путь к файлу")),
             (Some(Clipboard::Folder), tr!("Folder path", "Путь к папке")),
             (Some(Clipboard::Ocr), "OCR"),

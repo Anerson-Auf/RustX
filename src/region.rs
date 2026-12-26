@@ -1,3 +1,4 @@
+mod choices;
 mod interaction;
 use crate::{
     editor::{self, Mark, Pt, Scene, Tool},
@@ -13,6 +14,8 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Finish {
+    SaveAs,
+    Choose,
     Measure,
     Save,
     Copy,
@@ -222,6 +225,7 @@ struct Selection {
     preview_bounds: Option<Rect>,
     bottom: bool,
     typing: bool,
+    asking: bool,
 }
 fn popup() -> WindowOptions {
     WindowOptions {
@@ -420,6 +424,7 @@ pub fn select(
                             preview_bounds: None,
                             bottom: false,
                             typing: false,
+                            asking:file && default==Finish::Choose,
                         }
                     })
                 })
@@ -440,7 +445,8 @@ pub fn select(
                 s.scene.crop.points = vec![(12, 45), (r.w - 12, r.h - 50)];
                 s.scene.marks.push(Mark {
                     tool: Tool::Arrow,
-                    points: vec![(275, 175), (181, 135)],
+                    points: vec![(275, 175), (197, 137)],
+                    color:0xffe491,
                     ..s.scene.crop.clone()
                 });
                 s.scene.marks.push(Mark{
@@ -468,6 +474,15 @@ pub fn select(
                     .unwrap();
             })?;
             _selection.update(cx, |s, cx| {
+                s.asking=true;
+                cx.notify();
+            });
+            _handle.update(cx, |_,w,cx|{
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/actions.png").unwrap();
+            })?;
+            _selection.update(cx, |s, cx| {
+                s.asking=false;
                 let area = s.scene.crop.bounds();
                 s.scene.marks.truncate(1);
                 s.scene.crop.tool = Tool::Rounded;
@@ -559,6 +574,11 @@ impl Selection {
     }
     fn finish(&mut self, action: Finish, w: &mut Window) {
         if self.loading {
+            return;
+        }
+        if action == Finish::Choose {
+            self.asking = true;
+            w.refresh();
             return;
         }
         if !action.allowed(self.file, &self.scene) {
@@ -871,7 +891,7 @@ impl Selection {
         self.active = true;
         self.tool = Tool::Move;
         self.hint.clear();
-        if self.quick && !self.extend {
+        if (self.quick || self.default == Finish::Choose) && !self.extend {
             self.finish(self.default, w)
         } else {
             cx.notify()
@@ -908,7 +928,11 @@ impl Selection {
             let r = m.bounds();
             if m.tool.selects() {
                 self.accept_region(m, w, cx);
-                if self.quick && !self.extend && self.default.allowed(self.file, &self.scene) {
+                if self.quick
+                    && self.default != Finish::Choose
+                    && !self.extend
+                    && self.default.allowed(self.file, &self.scene)
+                {
                     return;
                 }
             } else {
@@ -935,13 +959,16 @@ impl Selection {
         self.refresh(cx)
     }
     fn start_pan(&mut self, cx: &mut Cx) {
-        if self.drag.is_none() {
+        if self.drag.is_none() && !self.asking {
             let (_, x, y) = self.layout();
             self.drag = Some(Drag::Pan(native::cursor(), (x, y)));
             cx.notify();
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.asking {
+            return self.choose_key(&e.keystroke, w, cx);
+        }
         let key = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control;
         if ctrl && self.drag.is_none() && matches!(key, "z" | "y") {
@@ -1024,6 +1051,7 @@ impl Selection {
             }
             "enter" => self.finish(self.default, w),
             "c" if ctrl => self.finish(Finish::Copy, w),
+            "s" if ctrl && e.keystroke.modifiers.shift => self.finish(Finish::SaveAs, w),
             "s" if ctrl => self.finish(Finish::Save, w),
             "delete" | "backspace" => self.undo(false, cx),
             "tab" => self.tool = Tool::Crop,
@@ -1312,6 +1340,11 @@ impl Selection {
                 I::Timer,
             ),
             (Finish::Upload, tr!("Upload", "Загрузить"), I::CloudUpload),
+            (
+                Finish::SaveAs,
+                tr!("Save as… · Ctrl+Shift+S", "Сохранить как… · Ctrl+Shift+S"),
+                I::FolderOpen,
+            ),
             (
                 Finish::Save,
                 tr!("Save · Ctrl+S", "Сохранить · Ctrl+S"),
@@ -1646,7 +1679,10 @@ impl Render for Selection {
                 }),
             )
             .child(layer)
-            .when(self.drag.is_none(), |b| b.child(self.bar(cx, scale)))
+            .when(self.drag.is_none() && !self.asking, |b| {
+                b.child(self.bar(cx, scale))
+            })
+            .when(self.asking, |b| b.child(self.choices(cx, scale)))
     }
 }
 #[cfg(test)]

@@ -6,6 +6,7 @@ use std::{path::Path, sync::Arc};
 
 pub enum FrameResult {
     Saved(std::path::PathBuf),
+    SaveAs(image::RgbImage),
     Clipboard(ClipboardItem),
     Pin(Arc<RenderImage>),
     Review(image::RgbImage),
@@ -26,6 +27,8 @@ pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult>
             FrameResult::Clipboard(ClipboardItem::new_string(recognize::qr(rgba(frame))?))
         }
         Output::Save => FrameResult::Saved(media::save(frame, cfg)?),
+        Output::Choose => FrameResult::Review(frame),
+        Output::SaveAs => FrameResult::SaveAs(frame),
         Output::Copy => {
             let mut buffer = std::io::Cursor::new(Vec::new());
             frame.write_to(&mut buffer, image::ImageFormat::Png)?;
@@ -42,6 +45,7 @@ pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult>
 pub enum Clipboard {
     #[default]
     Image,
+    Attachment,
     File,
     Folder,
     Ocr,
@@ -63,11 +67,13 @@ impl Tasks {
         self.reveal = has("ShowInExplorer") || has("ShowFileInExplorer");
         self.pin = has("PinToScreen");
         self.thumbnail = has("SaveThumbnailImageToFile");
-        self.clipboard = if has("CopyFilePathToClipboard") {
+        self.clipboard = if has("CopyFileToClipboard") {
+            Clipboard::Attachment
+        } else if has("CopyFilePathToClipboard") {
             Clipboard::File
         } else if has("CopyFolderPathToClipboard") {
             Clipboard::Folder
-        } else if has("OCR") {
+        } else if has("OCR") || has("DoOCR") {
             Clipboard::Ocr
         } else if has("ScanQRCode") {
             Clipboard::Qr

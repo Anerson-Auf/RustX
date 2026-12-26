@@ -5,6 +5,7 @@ mod clips;
 mod cloud;
 mod config;
 mod editor;
+mod file_clipboard;
 mod history;
 mod jobs;
 mod media;
@@ -618,6 +619,11 @@ impl Shell {
         use post::FrameResult;
         match out {
             FrameResult::Saved(path) => self.add(path, plan, false, false, cx),
+            FrameResult::SaveAs(frame) => self.save_as(
+                move || image::DynamicImage::ImageRgb8(frame).into_rgba8(),
+                plan,
+                cx,
+            ),
             FrameResult::Review(frame) => self.edit_input(region::Input::Frame(frame), plan, cx),
             FrameResult::Clipboard(item) => {
                 cx.write_to_clipboard(item);
@@ -1041,6 +1047,8 @@ impl Shell {
                     s.message(tr!("Selection copied", "Фрагмент в буфере обмена"), cx)
                 },
             ),
+            Choose => self.message(tr!("Choose an action", "Выберите действие"), cx),
+            SaveAs => self.save_as(move || scene.flatten(), plan, cx),
             Save | Upload => self.run(
                 tr!("Saving…", "Сохраняю…"),
                 cx,
@@ -1050,6 +1058,47 @@ impl Shell {
                 },
             ),
         }
+    }
+    fn save_as(
+        &mut self,
+        draw: impl FnOnce() -> image::RgbaImage + Send + 'static,
+        plan: Arc<Config>,
+        cx: &mut Cx,
+    ) {
+        let name = chrono::Local::now()
+            .format("RustX_%Y-%m-%d_%H-%M-%S.png")
+            .to_string();
+        let start = if plan.folder.is_dir() {
+            plan.folder.clone()
+        } else {
+            dirs::picture_dir().unwrap_or_else(config::root)
+        };
+        let dialog = cx.prompt_for_new_path(&start, Some(&name));
+        self.busy = true;
+        cx.spawn(async move |weak, cx| {
+            let result = dialog.await;
+            let _ = weak.update(cx, move |s, cx| {
+                s.busy = false;
+                let quality = plan.quality;
+                match result {
+                    Ok(Ok(Some(path))) => s.run(
+                        tr!("Saving…", "Сохраняю…"),
+                        cx,
+                        move || media::save_as(draw(), path, quality),
+                        move |s, path, cx| s.add(path, plan, false, false, cx),
+                    ),
+                    Ok(Ok(None)) => s.message(tr!("Save cancelled", "Сохранение отменено"), cx),
+                    _ => s.fail(
+                        tr!(
+                            "Cannot open the save dialog",
+                            "Не удалось открыть окно сохранения"
+                        ),
+                        cx,
+                    ),
+                }
+            });
+        })
+        .detach()
     }
     fn add(&mut self, path: PathBuf, plan: Arc<Config>, video: bool, upload: bool, cx: &mut Cx) {
         self.config.history.insert(
@@ -1073,7 +1122,7 @@ impl Shell {
             cx,
         );
         self.save(cx);
-        let send = plan.auto || upload;
+        let send = plan.output.uploads(plan.auto, video, upload);
         if plan.tasks.reveal {
             cx.reveal_path(&path)
         }
@@ -1085,7 +1134,12 @@ impl Shell {
                 cx,
                 move || post::process(&original, &cfg, video),
                 move |s, result, cx| {
-                    if let Some(item) = result.item {
+                    if plan.copy && plan.tasks.clipboard == post::Clipboard::Attachment {
+                        match file_clipboard::copy(s.window, &path) {
+                            Ok(()) => s.message(tr!("File copied", "Файл в буфере обмена"), cx),
+                            Err(e) => s.fail(e, cx),
+                        }
+                    } else if let Some(item) = result.item {
                         cx.write_to_clipboard(item);
                         s.message(tr!("Saved and copied", "Сохранено и скопировано"), cx)
                     } else {

@@ -46,6 +46,60 @@ pub fn save_scene(scene: &Scene, cfg: &Config) -> Result<PathBuf> {
         save(image::DynamicImage::ImageRgba8(rgba).into_rgb8(), cfg)
     }
 }
+pub fn save_as(mut image: image::RgbaImage, mut path: PathBuf, quality: u8) -> Result<PathBuf> {
+    if path.extension().is_none() {
+        path.set_extension("png");
+    }
+    let extension = path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    ensure!(
+        matches!(extension.as_str(), "png" | "webp" | "jpg" | "jpeg" | "bmp"),
+        tr!(
+            "Choose PNG, WebP, JPEG or BMP",
+            "Выберите PNG, WebP, JPEG или BMP"
+        )
+    );
+    let alpha = matches!(extension.as_str(), "png" | "webp");
+    ensure!(
+        alpha || image.pixels().all(|p| p.0[3] == 255),
+        tr!(
+            "Choose PNG or WebP to keep transparency",
+            "Для сохранения прозрачности выберите PNG или WebP"
+        )
+    );
+    let folder = path
+        .parent()
+        .context(tr!("Choose a folder", "Выберите папку"))?;
+    let mut temp = tempfile::NamedTempFile::new_in(folder)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        if alpha {
+            crate::editor::clear_transparent(&mut image);
+            image.write_to(
+                &mut writer,
+                image::ImageFormat::from_extension(&extension).unwrap(),
+            )?
+        } else {
+            let rgb = image::DynamicImage::ImageRgba8(image).into_rgb8();
+            if extension == "bmp" {
+                rgb.write_to(&mut writer, image::ImageFormat::Bmp)?
+            } else {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, quality)
+                    .encode_image(&rgb)?
+            }
+        }
+        writer.flush()?;
+    }
+    temp.persist_noclobber(&path).context(tr!(
+        "Choose an unused file name",
+        "Укажите свободное имя файла"
+    ))?;
+    Ok(path)
+}
+
 pub fn save_alpha(mut img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
     crate::editor::clear_transparent(&mut img);
     write_png(img, cfg)
@@ -521,6 +575,25 @@ mod tests {
                 assert_eq!(&out[4..8], b"ftyp");
                 assert_eq!(out.windows(4).any(|s| s == b"mp4a"), audio);
             }
+        }
+    }
+    #[test]
+    fn save_as_preserves_transparency_and_original_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = image::RgbaImage::from_pixel(8, 4, image::Rgba([1, 2, 3, 0]));
+        let p = dir.path().join("capture");
+        let out = save_as(image.clone(), p.clone(), 90).unwrap();
+        assert_eq!(out, p.with_extension("png"));
+        assert_eq!(image::open(&out).unwrap().to_rgba8()[(1, 1)].0, [0; 4]);
+        let original = std::fs::read(&out).unwrap();
+        let opaque = image::RgbaImage::from_pixel(4, 4, image::Rgba([5, 2, 3, 255]));
+        assert!(save_as(opaque.clone(), out.clone(), 80).is_err());
+        assert_eq!(std::fs::read(out).unwrap(), original);
+        assert!(save_as(image, p.with_extension("jpg"), 80).is_err());
+        assert!(save_as(opaque.clone(), p.with_extension("txt"), 80).is_err());
+        for ext in ["jpg", "jpeg", "bmp", "webp"] {
+            let file = save_as(opaque.clone(), p.with_extension(ext), 85).unwrap();
+            assert_eq!(image::image_dimensions(file).unwrap(), (4, 4));
         }
     }
     #[test]

@@ -13,15 +13,22 @@ use std::{path::PathBuf, sync::Arc};
 pub enum Output {
     #[default]
     Save,
+    SaveAs,
+    Choose,
     Copy,
     Pin,
     Ocr,
     Qr,
 }
 impl Output {
+    pub fn uploads(self, auto: bool, video: bool, explicit: bool) -> bool {
+        explicit || (auto && (video || self != Self::Choose))
+    }
     pub fn finish(self) -> Finish {
         match self {
             Self::Save => Finish::Save,
+            Self::SaveAs => Finish::SaveAs,
+            Self::Choose => Finish::Choose,
             Self::Copy => Finish::Copy,
             Self::Pin => Finish::Pin,
             Self::Ocr => Finish::Ocr,
@@ -31,6 +38,8 @@ impl Output {
     pub fn label(self) -> &'static str {
         match self {
             Self::Save => tr!("Save", "Сохранить"),
+            Self::SaveAs => tr!("Save as…", "Сохранить как…"),
+            Self::Choose => tr!("Ask each time", "Спрашивать"),
             Self::Copy => tr!("Copy only", "Только в буфер"),
             Self::Pin => tr!("Pin only", "Закрепить"),
             Self::Ocr => tr!("Copy text", "Распознать текст"),
@@ -173,20 +182,30 @@ impl Workflow {
                 || upload
                 || tasks.reveal
                 || tasks.thumbnail;
-            flow.output = Some(if save {
-                Output::Save
-            } else if tasks.pin {
-                Output::Pin
-            } else if copy {
-                match tasks.clipboard {
-                    Clipboard::Image => Output::Copy,
-                    Clipboard::Ocr => Output::Ocr,
-                    Clipboard::Qr => Output::Qr,
-                    _ => Output::Save,
-                }
-            } else {
-                Output::Save
-            });
+            flow.output = Some(
+                if action(list, "ShowQuickTaskMenu")
+                    || action(list, "ShowAfterCaptureWindow")
+                    || (upload && action(list, "ShowBeforeUploadWindow"))
+                {
+                    Output::Choose
+                } else if action(list, "SaveImageToFileWithDialog") {
+                    Output::SaveAs
+                } else if save {
+                    Output::Save
+                } else if tasks.pin {
+                    Output::Pin
+                } else if copy {
+                    match tasks.clipboard {
+                        Clipboard::Image => Output::Copy,
+                        Clipboard::Attachment => Output::Save,
+                        Clipboard::Ocr => Output::Ocr,
+                        Clipboard::Qr => Output::Qr,
+                        _ => Output::Save,
+                    }
+                } else {
+                    Output::Save
+                },
+            );
         }
         if overrides("UseDefaultAfterUploadJob")
             && let Some(list) = task["AfterUploadJob"].as_str()
@@ -346,6 +365,36 @@ mod tests {
         ] {
             assert!(local_folder(invalid).is_none())
         }
+    }
+    #[test]
+    fn quick_task_choice_prevents_unrequested_uploads() {
+        for (actions, expected) in [
+            ("ShowQuickTaskMenu, UploadImageToHost", Output::Choose),
+            (
+                "ShowAfterCaptureWindow, CopyImageToClipboard",
+                Output::Choose,
+            ),
+            ("ShowBeforeUploadWindow, UploadImageToHost", Output::Choose),
+            (
+                "SaveImageToFileWithDialog, CopyFileToClipboard",
+                Output::SaveAs,
+            ),
+            ("DoOCR", Output::Ocr),
+        ] {
+            let flow = Workflow::import(
+                &serde_json::json!({"AfterCaptureJob":actions}),
+                true,
+                &mut 0,
+            );
+            assert!(flow.output == Some(expected));
+            if expected == Output::SaveAs {
+                assert!(flow.clipboard == Some(Clipboard::Attachment));
+            }
+        }
+        assert!(!Output::Choose.uploads(true, false, false));
+        assert!(Output::Choose.uploads(false, false, true));
+        assert!(Output::Save.uploads(true, false, false));
+        assert!(Output::Copy.uploads(true, true, false));
     }
     #[test]
     fn clipboard_only_has_no_file_side_effects() {
