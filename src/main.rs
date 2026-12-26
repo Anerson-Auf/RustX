@@ -19,13 +19,14 @@ mod recording;
 mod region;
 mod sequence;
 mod storage;
+mod transfer;
 mod updates;
 mod upload;
 mod utilities;
 mod view;
 mod workflow;
 
-use anyhow::{Context as _, Result};
+use anyhow::Result;
 use config::{Config, Entry};
 use gpui_kit::{
     component::{Theme, ThemeMode, TitleBar},
@@ -91,6 +92,7 @@ struct Shell {
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
     new_server: bool,
+    review: Option<transfer::Review>,
     new_template: Option<view::Template>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
@@ -267,8 +269,12 @@ impl Shell {
                 && cloud::Service::of(&profile).is_none()
                 && hosted::Hosted::of(&profile).is_none()
             {
-                cfg.image.get_or_insert(cfg.profiles.len());
-                cfg.file.get_or_insert(cfg.profiles.len());
+                if profile.supports("img") {
+                    cfg.image.get_or_insert(cfg.profiles.len());
+                }
+                if profile.supports("file") {
+                    cfg.file.get_or_insert(cfg.profiles.len());
+                }
             }
             cfg.profiles.push(profile.into());
         }
@@ -392,7 +398,7 @@ impl Shell {
                         s.save(cx)
                     }
                     _ => s.upload_with(
-                        Some(path),
+                        path,
                         plan.checked_destination(&s.config, true),
                         plan.copy_url,
                         plan.tasks.link_qr,
@@ -762,6 +768,9 @@ impl Shell {
                 return;
             }
             "FileUpload" => return self.pick_with("file", plan, cx),
+            "ClipboardUpload" | "ClipboardUploadWithContentViewer" | "ShortenURL" => {
+                return self.review_clipboard(plan, job == "ShortenURL", cx);
+            }
             "OpenScreenshotsFolder" => {
                 if let Err(e) = std::fs::create_dir_all(&plan.folder) {
                     self.fail(e, cx)
@@ -1176,32 +1185,9 @@ impl Shell {
             return;
         }
         let dest = plan.checked_destination(&self.config, video);
-        self.upload_with(Some(path), dest, plan.copy_url, plan.tasks.link_qr, cx)
+        self.upload_with(path, dest, plan.copy_url, plan.tasks.link_qr, cx)
     }
-    fn shorten(&mut self, cx: &mut Cx) {
-        let Some(p) = self
-            .config
-            .shortener
-            .and_then(|i| self.config.profiles.get(i))
-            .cloned()
-        else {
-            return;
-        };
-        let input = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .unwrap_or_default();
-        self.run(
-            tr!("Shortening link…", "Сокращаю ссылку…"),
-            cx,
-            move || upload::shorten(&p, input.trim()),
-            |s, url, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(url));
-                s.message(tr!("Short link copied", "Короткая ссылка в буфере"), cx)
-            },
-        )
-    }
-    fn upload(&mut self, path: Option<PathBuf>, dest: Option<usize>, cx: &mut Cx) {
+    fn upload(&mut self, path: PathBuf, dest: Option<usize>, cx: &mut Cx) {
         self.upload_with(
             path,
             dest,
@@ -1212,7 +1198,7 @@ impl Shell {
     }
     fn upload_with(
         &mut self,
-        path: Option<PathBuf>,
+        path: PathBuf,
         dest: Option<usize>,
         copy_url: bool,
         link_qr: bool,
@@ -1229,49 +1215,45 @@ impl Shell {
             );
             return;
         };
-        let text = if path.is_none() {
-            cx.read_from_clipboard().and_then(|c| c.text())
-        } else {
-            None
-        };
-        let source = path.clone();
         self.run(
             tr!("Uploading…", "Отправляю…"),
             cx,
             move || {
-                let data = if let Some(file) = &source {
-                    upload::Source::File(file)
-                } else {
-                    upload::Source::Text(
-                        text.as_deref()
-                            .context(tr!("No text on the clipboard", "Нет текста в буфере"))?,
-                    )
-                };
-                upload::send(&profile, data)
+                let uploaded = upload::send(&profile, upload::Source::File(&path))?;
+                Ok((path, uploaded))
             },
-            move |s, uploaded, cx| {
-                let url = uploaded.url;
-                if let Some(file) = path
-                    && let Some(row) = s.config.history.iter_mut().find(|r| r.path == file)
-                {
-                    row.url = Some(url.clone());
-                    row.related = uploaded.related;
-                    s.save(cx);
-                }
-                if copy_url {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                    s.message(
-                        tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
-                        cx,
-                    )
-                } else {
-                    s.message(url.clone(), cx)
-                }
-                if link_qr {
-                    s.show_qr(url, cx)
-                }
-            },
+            move |s, (path, uploaded), cx| s.uploaded(uploaded, Some(path), copy_url, link_qr, cx),
         )
+    }
+
+    fn uploaded(
+        &mut self,
+        uploaded: upload::Uploaded,
+        path: Option<PathBuf>,
+        copy_url: bool,
+        link_qr: bool,
+        cx: &mut Cx,
+    ) {
+        let url = uploaded.url;
+        if let Some(file) = path
+            && let Some(row) = self.config.history.iter_mut().find(|r| r.path == file)
+        {
+            row.url = Some(url.clone());
+            row.related = uploaded.related;
+            self.save(cx);
+        }
+        if copy_url {
+            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+            self.message(
+                tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
+                cx,
+            )
+        } else {
+            self.message(url.clone(), cx)
+        }
+        if link_qr {
+            self.show_qr(url, cx)
+        }
     }
     fn check(&mut self, manual: bool, cx: &mut Cx) {
         if self.checking {
@@ -1516,6 +1498,7 @@ fn main() {
                         draft: None,
                         open_profile: None,
                         new_server: false,
+                        review: None,
                         new_template: None,
                         clip_inputs: None,
                     };
@@ -1550,6 +1533,7 @@ fn main() {
                                 );
                                 return false;
                             }
+                            s.clear_review(cx);
                             true
                         })
                         .unwrap_or(true)

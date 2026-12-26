@@ -262,12 +262,23 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
     request(p, source)
 }
 pub fn shorten(p: &Profile, input: &str) -> Result<String> {
+    check_url(input)?;
+    ensure!(
+        p.shortens_urls(),
+        tr!(
+            "Choose a URL shortener",
+            "Выберите сервис сокращения ссылок"
+        )
+    );
+    Ok(request(p, Source::Text(input))?.url)
+}
+pub fn check_url(input: &str) -> Result<()> {
     let error = tr!(
         "Copy a single HTTP or HTTPS URL without credentials",
         "Скопируйте одну ссылку HTTP или HTTPS без логина и пароля"
     );
     ensure!(
-        p.shortens_urls() && input.len() <= 8192 && !input.contains(char::is_whitespace),
+        input.len() <= 8192 && !input.contains(char::is_whitespace),
         error
     );
     let url = Url::parse(input).context(error)?;
@@ -278,7 +289,7 @@ pub fn shorten(p: &Profile, input: &str) -> Result<String> {
             && url.password().is_none(),
         error
     );
-    Ok(request(p, Source::Text(input))?.url)
+    Ok(())
 }
 fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
     if let Some(kind) = crate::storage::Storage::from(p)? {

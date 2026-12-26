@@ -56,6 +56,21 @@ impl Profile {
         if let Some(provider) = Hosted::of(self) {
             return provider.accepts(kind);
         }
+        match Service::of(self) {
+            Some(Service::Gist) => return kind == "text",
+            Some(Service::Imgur) => return matches!(kind, "file" | "img"),
+            _ => {}
+        }
+        if self.0.get("RequestURL").is_some() {
+            let body = self.field("Body").to_ascii_lowercase();
+            if matches!(body.as_str(), "json" | "xml" | "none" | "formurlencoded") && kind != "text"
+            {
+                return false;
+            }
+            if kind == "text" && body == "binary" {
+                return false;
+            }
+        }
         !self.only_shortens()
     }
     pub fn shortens_urls(&self) -> bool {
@@ -354,7 +369,13 @@ impl Destinations {
         } else {
             request
         };
-        let custom = pick(&self.custom, &format!("Custom{kind}UploaderSelected"));
+        let selection = match request {
+            "CustomFileUploader" => "File",
+            "CustomImageUploader" => "Image",
+            "CustomTextUploader" => "Text",
+            _ => kind,
+        };
+        let custom = pick(&self.custom, &format!("Custom{selection}UploaderSelected"));
         let ftp = pick(&self.ftp, &format!("FTPSelected{kind}"));
         match request {
             "FTP" => ftp,
@@ -661,7 +682,21 @@ impl Config {
                         continue;
                     };
                     let mut workflow = Workflow::import(t, false, &mut skipped);
-                    if t["UseDefaultDestinations"] == false && profile.is_none() {
+                    if job == "ShortenURL" {
+                        if let Some(n) = profile
+                            && !self.profiles[n].shortens_urls()
+                        {
+                            skipped += 1;
+                            continue;
+                        }
+                    } else if t["UseDefaultDestinations"] == false
+                        && profile.is_none()
+                        && matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
+                    {
+                        let routes = ["Image", "File", "Text"]
+                            .map(|kind| accounts.and_then(|v| destinations.resolve(v, t, kind)));
+                        workflow.clipboard_routes = Some(routes);
+                    } else if t["UseDefaultDestinations"] == false && profile.is_none() {
                         let target = if job == "FileUpload"
                             || crate::jobs::Recorder::from_job(job).is_some()
                         {
@@ -855,6 +890,30 @@ mod tests {
             assert_eq!((cfg.gif_fps, clip.gif_fps), (10, 13));
             assert_eq!(cfg.keys[0].workflow.name, "Short clip");
         }
+    }
+    #[test]
+    fn file_uploader_routes_use_the_file_index_for_images_and_text() {
+        let defaults = json!({"DefaultTaskSettings":{"ImageDestination":"FileUploader","ImageFileDestination":"CustomFileUploader","TextDestination":"FileUploader","TextFileDestination":"CustomFileUploader"}});
+        let accounts = json!({"CustomUploadersList":[{"RequestURL":"https://other.invalid"},{"RequestURL":"https://file.invalid"}],
+            "CustomFileUploaderSelected":1,"CustomImageUploaderSelected":0,"CustomTextUploaderSelected":0});
+        let (cfg, _) = Config::default().merge(vec![defaults, accounts]).unwrap();
+        assert_eq!((cfg.image, cfg.file, cfg.text), (Some(1), Some(1), Some(1)));
+    }
+    #[test]
+    fn clipboard_shortcuts_keep_separate_routes_for_text_images_and_files() {
+        let hotkeys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{
+            "Job":"ClipboardUploadWithContentViewer","UseDefaultDestinations":false,"ImageDestination":"Chevereto",
+            "FileDestination":"Pomf","TextDestination":"Hastebin"
+        }},{"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"ShortenURL","OverrideCustomUploader":true,"CustomUploaderIndex":0}}]});
+        let accounts = json!({"HastebinCustomDomain":"https://text.invalid","PomfUploader":{"UploadURL":"https://file.invalid"},
+            "CheveretoUploader":{"UploadURL":"https://image.invalid"},"CustomUploadersList":[{"RequestURL":"https://link.invalid","DestinationType":"URLShortener"}]});
+        let (cfg, _) = Config::default().merge(vec![accounts, hotkeys]).unwrap();
+        let clip = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(clip.profiles[clip.text.unwrap()].host(), "text.invalid");
+        assert_eq!(clip.profiles[clip.file.unwrap()].host(), "file.invalid");
+        assert_eq!(clip.profiles[clip.image.unwrap()].host(), "image.invalid");
+        let short = cfg.snapshot(Some(&cfg.keys[1]));
+        assert!(short.profiles[short.shortener.unwrap()].shortens_urls());
     }
     #[test]
     fn self_hosted_routes_survive_backup_import_and_account_export() {

@@ -1,5 +1,6 @@
 use super::*;
 mod profile_picker;
+mod review;
 pub(crate) use profile_picker::Template;
 mod workflow_panel;
 use gpui_kit::{
@@ -152,6 +153,11 @@ fn label(job: &str) -> &'static str {
         "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
         "FileUpload" => tr!("Upload file", "Отправить файл"),
+        "ClipboardUpload" => tr!("Upload clipboard", "Отправить из буфера"),
+        "ClipboardUploadWithContentViewer" => {
+            tr!("Review clipboard upload", "Проверить и отправить из буфера")
+        }
+        "ShortenURL" => tr!("Shorten clipboard URL", "Сократить ссылку из буфера"),
         "OpenMainWindow" => tr!("Show RustX", "Показать RustX"),
         "OpenHistory" => tr!("History", "История"),
         "OpenImageHistory" => tr!("Image history", "История снимков"),
@@ -197,6 +203,9 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
 }
 impl Shell {
     fn home(&self, cx: &Cx, compact: bool) -> Div {
+        if let Some(review) = &self.review {
+            return review.view(cx);
+        }
         if let Some(sources) = &self.sources {
             let mut list = col().flex_1().id("targets").overflow_y_scroll();
             for (i, target) in sources.iter().enumerate() {
@@ -365,17 +374,17 @@ impl Shell {
                 tool(
                     cx,
                     "send-text",
-                    tr!("Upload clipboard text", "Отправить текст из буфера"),
+                    tr!("Review clipboard upload", "Проверить и отправить из буфера"),
                     I::Clipboard,
-                    |s, cx| s.upload(None, s.config.text, cx),
+                    |s, cx| s.capture("ClipboardUpload", None, cx),
                 )
             } else {
                 btn(
                     cx,
                     "send-text",
-                    tr!("Clipboard text", "Текст из буфера"),
+                    tr!("Clipboard", "Из буфера"),
                     I::Clipboard,
-                    |s, cx| s.upload(None, s.config.text, cx),
+                    |s, cx| s.capture("ClipboardUpload", None, cx),
                 )
             });
         let mut list = col().flex_1().id("history").overflow_y_scroll();
@@ -490,7 +499,7 @@ impl Shell {
                     I::CloudUpload,
                     move |s, cx| {
                         s.upload(
-                            Some(s.config.history[i].path.clone()),
+                            s.config.history[i].path.clone(),
                             if video { s.config.file } else { s.config.image },
                             cx,
                         )
@@ -699,7 +708,7 @@ impl Shell {
                     "shorten-url",
                     tr!("Shorten clipboard URL", "Сократить ссылку из буфера"),
                     I::Link2,
-                    |s, cx| s.shorten(cx),
+                    |s, cx| s.capture("ShortenURL", None, cx),
                 ));
             }
             let remove = if self.confirm == Some(i) {
@@ -726,7 +735,12 @@ impl Shell {
                         s.workflow_key = None;
                         s.config.keys.retain(|b| b.profile != Some(i));
                         for key in &mut s.config.keys {
-                            shift(&mut key.profile)
+                            shift(&mut key.profile);
+                            if let Some(routes) = &mut key.workflow.clipboard_routes {
+                                for slot in routes {
+                                    shift(slot)
+                                }
+                            }
                         }
                         s.config.auto = false;
                         s.confirm = None;
@@ -1416,7 +1430,14 @@ impl Shell {
                     }),
             );
             if !c.profiles.is_empty()
-                && (workflow_panel::configurable(&key.job) || key.job == "FileUpload")
+                && (workflow_panel::configurable(&key.job)
+                    || matches!(
+                        key.job.as_str(),
+                        "FileUpload"
+                            | "ShortenURL"
+                            | "ClipboardUpload"
+                            | "ClipboardUploadWithContentViewer"
+                    ))
                 && !matches!(
                     key.job.as_str(),
                     "AutoCapture" | "StartAutoCapture" | "ScrollingCapture"
@@ -1429,20 +1450,39 @@ impl Shell {
                             .get(n)
                             .map(|p| format!("{} · {}", n + 1, p.name()))
                     })
-                    .unwrap_or_else(|| tr!("Default", "По умолчанию").into());
+                    .unwrap_or_else(|| {
+                        if key.workflow.clipboard_routes.is_some() {
+                            tr!("By type", "По типу").into()
+                        } else {
+                            tr!("Default", "По умолчанию").into()
+                        }
+                    });
                 item = item.child(
                     button(cx, ("key-server", i), profile.clone(), move |s, cx| {
                         let binding = &mut s.config.keys[i];
                         let n = binding.profile.map_or(0, |n| n + 1);
-                        let kind = if binding.job == "FileUpload"
+                        let kind = if binding.job == "ShortenURL" {
+                            "shorten"
+                        } else if matches!(
+                            binding.job.as_str(),
+                            "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+                        ) {
+                            "clipboard"
+                        } else if binding.job == "FileUpload"
                             || jobs::Recorder::from_job(&binding.job).is_some()
                         {
                             "file"
                         } else {
                             "img"
                         };
-                        binding.profile = (n..s.config.profiles.len())
-                            .find(|&index| s.config.profiles[index].supports(kind));
+                        binding.profile = (n..s.config.profiles.len()).find(|&index| {
+                            let profile = &s.config.profiles[index];
+                            if kind == "clipboard" {
+                                !profile.only_shortens()
+                            } else {
+                                profile.supports(kind)
+                            }
+                        });
                         s.config.auto = false;
                         s.listen(cx);
                         s.save(cx);
@@ -1650,6 +1690,7 @@ impl Render for Shell {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
                         s.new_binding = None;
                         s.new_server = false;
+                        s.clear_review(cx);
                         s.job_group = None;
                         s.workflow_key = None;
                         s.source_plan = None;
@@ -1826,6 +1867,16 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if s.review.is_some() {
+                    s.message(
+                        tr!(
+                            "Finish or cancel the clipboard review first",
+                            "Сначала подтвердите или отмените отправку из буфера"
+                        ),
+                        cx,
+                    );
+                    return;
+                }
                 if s.draft.is_some() {
                     s.fail(
                         tr!(
@@ -1855,7 +1906,10 @@ impl Render for Shell {
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                     _ if s.editing.is_some() => s.bind(&e.keystroke, cx),
-                    "v" if e.keystroke.modifiers.control && s.page == Page::Capture => {
+                    "v" if e.keystroke.modifiers.control
+                        && s.page == Page::Capture
+                        && s.review.is_none() =>
+                    {
                         s.paste_image(cx)
                     }
                     "tab" => {
@@ -1866,6 +1920,7 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        s.clear_review(cx);
                         s.new_server = false;
                         if let Some(rec) = &mut s.recording {
                             rec.confirm = false;
@@ -1915,7 +1970,7 @@ impl Render for Shell {
                             .child(status.clone())
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
-                    .when(!destination.is_empty(), |r| {
+                    .when(self.review.is_none() && !destination.is_empty(), |r| {
                         r.child(div().max_w(px(200.)).truncate().child(destination))
                     }),
             )

@@ -65,6 +65,10 @@ impl Hosted {
 
     pub fn label(self, p: &Profile) -> &'static str {
         match self {
+            Self::Seafile if p.0["Encrypted"] == true => tr!(
+                "Encrypted library unsupported",
+                "Шифрованная библиотека не поддерживается"
+            ),
             Self::OwnCloud
                 if p.field("Username").is_empty() || credential(&p.0["Password"]).is_empty() =>
             {
@@ -77,7 +81,9 @@ impl Hosted {
                 tr!("Enter access token", "Нужен токен доступа")
             }
             Self::Seafile
-                if p.0["RequirePassword"] == true && p.field("SharePassword").is_empty() =>
+                if p.0["Share"] == true
+                    && p.0["RequirePassword"] == true
+                    && p.field("SharePassword").is_empty() =>
             {
                 tr!("Enter share password", "Нужен пароль ссылки")
             }

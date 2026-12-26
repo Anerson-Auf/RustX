@@ -72,6 +72,7 @@ pub struct Workflow {
     pub copy_url: Option<bool>,
     pub review: Option<bool>,
     pub upload: Option<bool>,
+    pub clipboard_routes: Option<[Option<usize>; 3]>,
 }
 pub(crate) fn rectangle(value: &Value) -> Option<Remembered> {
     let [x, y, w, h] = if let Some(raw) = value.as_str() {
@@ -289,7 +290,15 @@ impl Config {
         };
         if let Some(key) = binding {
             key.workflow.apply(&mut cfg);
+            if let Some([image, file, text]) = key.workflow.clipboard_routes {
+                cfg.image = image;
+                cfg.file = file;
+                cfg.text = text;
+            }
             if key.profile.is_some() {
+                if key.job == "ShortenURL" {
+                    cfg.shortener = key.profile;
+                }
                 cfg.image = key.profile;
                 cfg.file = key.profile;
                 cfg.text = key.profile;

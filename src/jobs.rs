@@ -54,6 +54,9 @@ pub const GROUPS: [&[&str]; 5] = [
     ],
     &[
         "FileUpload",
+        "ClipboardUpload",
+        "ClipboardUploadWithContentViewer",
+        "ShortenURL",
         "OpenMainWindow",
         "OpenScreenshotsFolder",
         "OpenHistory",
