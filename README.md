@@ -14,6 +14,8 @@
 
 **Capture a region.** Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F8</kbd> to freeze the screen. Draw a rectangle, ellipse or freehand selection. Drag the selection to move it or pull a corner to resize it. Press Enter to save. Enable **Save selection on release** for a single-drag capture.
 
+**Select a window in one click.** Point at a window or a native control. Click the highlighted area to select it, or hold Alt to highlight the whole window. Drag to draw your own rectangle. The result includes any other windows covering that area. Turn detection off in Settings or for an individual shortcut.
+
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
 <details><summary>View the region editor</summary>
@@ -46,7 +48,25 @@ Press **M** and click an object. Drag a blue handle to resize it, or drag an end
 
 **Insert an image.** In the editor, press Ctrl + V to paste a picture. Drag to position it and use Shift + wheel over the picture to resize it. The editor limits retained picture layers to 32 MiB and scales down incoming images to fit the remaining space.
 
-**Keep a reference visible.** Press <kbd>P</kbd> to pin the selection above other windows. Drag the pin to move it, scroll to zoom, and right-click or press Esc to close it.
+**Keep a reference visible.** Press <kbd>P</kbd> to pin a selection. On the Capture page, use the pin icon for an image in History, a file or the clipboard. Drag to move it, scroll to zoom and hold Ctrl while scrolling to adjust opacity. Double-click to shrink it to a thumbnail or restore it.
+
+<details><summary>Pinned image controls</summary>
+
+<img src="docs/readme/pin.png" alt="Pinned reference with the toolbar visible" width="520">
+
+| Shortcut | Action |
+| --- | --- |
+| Ctrl + C | Copy the original image with transparency, at full resolution |
+| Arrow keys | Move one pixel, or ten with Shift |
+| + / − | Zoom. Hold Ctrl to change opacity |
+| Space | Switch between the thumbnail and the previous size |
+| Middle click or 0 | Reset zoom and opacity |
+| T / B | Toggle always on top or the border |
+| Right-click or Esc | Close this pin |
+
+Use **Settings → Pinned images** to adjust how new pins open. To dismiss all pins, choose **Capture → Pin to screen → Close all pins**.
+
+</details>
 
 **Combine regions.** Draw a selection, hold Ctrl and drag to include another area. The space between selections is transparent. Use **U** for rounded corners or **Shift + L** for a polygon. Click each vertex and press Enter to close the shape. Press Enter again to save. With quick capture enabled, hold Ctrl for the first selection too.
 

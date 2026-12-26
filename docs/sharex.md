@@ -14,6 +14,16 @@ Identical profiles are merged. Empty endpoints are skipped without shifting late
 
 A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts pointing to a skipped uploader are skipped too.
 
+## Region capture and pins
+
+RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
+
+`PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
+
+RustX reads `ToolsSettings.PinToScreenOptions` for the default task and shortcuts with their own tools settings. Supported options include initial scale and opacity, adjustment steps, topmost state, centered zoom, thumbnail size, placement, offset, border width and basic colors. Use opaque RGB triples or `#RRGGBB` for colors. Shadows and ShareX scaling filters are skipped.
+
+Screen selections open at their original coordinates. File and clipboard pins use the preferred position on the current monitor and shrink to fit. Zoom is normally 20–500%. RustX limits the displayed surface to 8,192 pixels per side and about 16 megapixels. Copying a pin uses the original pixels.
+
 ## Capture history
 
 On **Capture**, click the download icon beside **History** and choose ShareX's `History.json` separately. RustX streams the record list and fills free slots with the most recent local images, GIFs and MP4s. The limit is 100 entries including existing RustX captures. Paths, timestamps and web links are retained. The importer skips network shares and ignores deletion links. It does not open, move or upload media. Files must still exist at their original paths to be edited.
