@@ -1,0 +1,318 @@
+use super::*;
+use crate::workflow::{Output, Workflow};
+
+pub(super) fn configurable(job: &str) -> bool {
+    matches!(
+        job,
+        "RectangleRegion"
+            | "PrintScreen"
+            | "ActiveWindow"
+            | "Monitor"
+            | "CustomRegion"
+            | "WindowMenu"
+            | "LastRegion"
+            | "ScreenRecorder"
+            | "ScreenRecorderGIF"
+            | "ImageEditor"
+            | "ImageEditorFromClipboard"
+            | "ScrollingCapture"
+            | "AutoCapture"
+    )
+}
+impl Shell {
+    fn change_flow(&mut self, i: usize, cx: &mut Cx, edit: impl FnOnce(&mut Workflow)) {
+        if let Some(key) = self.config.keys.get_mut(i) {
+            edit(&mut key.workflow);
+            self.save(cx)
+        }
+    }
+    pub(super) fn workflow_panel(&self, i: usize, cx: &Cx) -> Div {
+        let key = &self.config.keys[i];
+        let flow = &key.workflow;
+        let applied = self.config.snapshot(Some(key));
+        let common = tr!("Default", "Общее");
+        let video = matches!(key.job.as_str(), "ScreenRecorder" | "ScreenRecorderGIF");
+        let sequence = matches!(key.job.as_str(), "ScrollingCapture" | "AutoCapture");
+        let editor = matches!(key.job.as_str(), "ImageEditor" | "ImageEditorFromClipboard");
+        let header = row()
+            .child(btn(
+                cx,
+                "back-prefs",
+                tr!("Back", "Назад"),
+                I::ChevronUp,
+                |s, cx| {
+                    s.workflow_key = None;
+                    cx.notify()
+                },
+            ))
+            .child(div().flex_1().truncate().child(title(label(&key.job))))
+            .child(muted(key.keys.replace(", ", " + ")));
+        let mut body = col().gap_1();
+        if !flow.name.is_empty() {
+            body = body.child(
+                div()
+                    .truncate()
+                    .text_color(rgb(ORANGE))
+                    .child(flow.name.clone()),
+            )
+        }
+        body = body.child(muted(tr!(
+            "Changes apply only to this shortcut. Default follows Settings.",
+            "Изменения действуют только для этой клавиши. «Общее» берётся из настроек."
+        )));
+        let choices =
+            |name: &'static str, buttons: Div| line().flex_wrap().child(name).child(buttons);
+        macro_rules! toggle_flow {
+            ($field:ident,$title:expr) => {{
+                let label = $title;
+                let mut buttons = row().gap_1().flex_wrap();
+                for (id, (choice, text)) in [
+                    (None, common),
+                    (Some(true), tr!("On", "Вкл.")),
+                    (Some(false), tr!("Off", "Выкл.")),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons = buttons.child(chip(
+                        cx,
+                        (label, id),
+                        text,
+                        flow.$field == choice,
+                        move |s, cx| s.change_flow(i, cx, |f| f.$field = choice),
+                    ));
+                }
+                body = body.child(choices(label, buttons));
+            }};
+        }
+        macro_rules! numbers {
+            ($field:ident,$title:expr,$values:expr,$scale:expr,$suffix:expr) => {{
+                let label = $title;
+                let mut buttons = row().gap_1().flex_wrap();
+                for (index, choice) in std::iter::once(None)
+                    .chain($values.into_iter().map(Some))
+                    .enumerate()
+                {
+                    let text = choice
+                        .map(|n| {
+                            if stringify!($field) == "record_ms" && n == 0 {
+                                tr!("Manual", "Вручную").to_owned()
+                            } else {
+                                format!("{}{}", n / $scale, $suffix)
+                            }
+                        })
+                        .unwrap_or_else(|| common.to_owned());
+                    buttons = buttons.child(chip(
+                        cx,
+                        (label, index),
+                        text,
+                        flow.$field == choice,
+                        move |s, cx| s.change_flow(i, cx, |f| f.$field = choice),
+                    ));
+                }
+                body = body.child(choices(label, buttons));
+            }};
+        }
+        if video {
+            if key.job == "ScreenRecorder" {
+                numbers!(video_fps, "MP4 · FPS", [15, 24, 30, 60], 1, "");
+            } else {
+                numbers!(gif_fps, "GIF · FPS", [5, 10, 15, 20], 1, "");
+            }
+            numbers!(
+                record_ms,
+                tr!("Stop after", "Остановить через"),
+                [0, 3000, 5000, 10000, 30000],
+                1000,
+                tr!(" s", " с")
+            );
+            let fps = if key.job == "ScreenRecorder" {
+                applied.video_fps
+            } else {
+                applied.gif_fps
+            };
+            let stop = if applied.record_ms == 0 {
+                tr!("manual stop", "вручную").into()
+            } else {
+                tr_format!("{} s", "{} с", applied.record_ms as f64 / 1000.)
+            };
+            body = body.child(muted(format!("{fps} FPS · {stop}")));
+        } else {
+            if !sequence {
+                let mut buttons = row().flex_wrap().gap_1();
+                for (index, choice) in [
+                    None,
+                    Some(Output::Save),
+                    Some(Output::Copy),
+                    Some(Output::Pin),
+                    Some(Output::Ocr),
+                    Some(Output::Qr),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    buttons = buttons.child(chip(
+                        cx,
+                        ("action", index),
+                        choice.map_or(common, Output::label),
+                        flow.output == choice,
+                        move |s, cx| s.change_flow(i, cx, |f| f.output = choice),
+                    ));
+                }
+                body = body.child(choices(tr!("Result", "Результат"), buttons));
+                if !editor {
+                    toggle_flow!(review, tr!("Review in editor", "Проверить в редакторе"));
+                }
+            }
+            let mut formats = row().gap_1().flex_wrap();
+            for (idx, fmt) in [None, Some("PNG"), Some("JPEG"), Some("WebP"), Some("BMP")]
+                .into_iter()
+                .enumerate()
+            {
+                formats = formats.child(chip(
+                    cx,
+                    ("format-task", idx),
+                    fmt.unwrap_or(common),
+                    flow.image_format.as_deref() == fmt,
+                    move |s, cx| s.change_flow(i, cx, |f| f.image_format = fmt.map(String::from)),
+                ));
+            }
+            body = body.child(choices(tr!("Format", "Формат"), formats));
+            if applied.format == "JPEG" {
+                numbers!(
+                    quality,
+                    tr!("JPEG quality", "Качество JPEG"),
+                    [70, 80, 90, 95, 100],
+                    1,
+                    "%"
+                );
+            }
+        }
+        if !editor {
+            numbers!(
+                delay,
+                tr!("Delay", "Задержка"),
+                [0, 2, 5, 10],
+                1,
+                tr!(" s", " с")
+            );
+            toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
+            if sequence || video || key.job == "RectangleRegion" {
+                toggle_flow!(quick, tr!("Finish on release", "Завершать при отпускании"));
+            }
+        }
+        if key.job == "CustomRegion" {
+            if let Some(saved) = applied.region {
+                let r = saved.rect;
+                body = body.child(muted(format!("{} × {} px  ·  {}, {}", r.w, r.h, r.x, r.y)));
+            }
+            let mut areas = row().gap_1().child(chip(
+                cx,
+                "default-area",
+                common,
+                flow.region.is_none(),
+                move |s, cx| s.change_flow(i, cx, |f| f.region = None),
+            ));
+            if let Some(last) = self.last {
+                areas = areas.child(btn(
+                    cx,
+                    "assign-area",
+                    tr!("Last selection", "Из выделения"),
+                    I::Crop,
+                    move |s, cx| s.change_flow(i, cx, |f| f.region = Some(last)),
+                ));
+            }
+            body = body.child(choices(tr!("Area", "Область"), areas))
+        }
+        body = body.child(
+            line()
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(applied.folder.display().to_string()),
+                )
+                .when(flow.folder.is_some(), |b| {
+                    b.child(btn(
+                        cx,
+                        "reset-folder",
+                        common,
+                        I::RotateCcw,
+                        move |s, cx| s.change_flow(i, cx, |f| f.folder = None),
+                    ))
+                })
+                .child(btn(
+                    cx,
+                    "flow-folder",
+                    tr!("Folder", "Папка"),
+                    I::FolderOpen,
+                    |s, cx| s.pick("flow-folder", cx),
+                )),
+        );
+        if !sequence && (video || applied.output == Output::Save) {
+            body = body.child(title(tr!("After saving", "После сохранения")));
+            let mut buttons = row().gap_1().flex_wrap();
+            use post::Clipboard;
+            for (idx, (v, name)) in [
+                (None, common),
+                (Some(None), tr!("Off", "Выкл.")),
+                (
+                    Some(Some(Clipboard::File)),
+                    tr!("File path", "Путь к файлу"),
+                ),
+                (Some(Some(Clipboard::Folder)), tr!("Folder", "Папка")),
+                (Some(Some(Clipboard::Image)), tr!("Image", "Снимок")),
+                (Some(Some(Clipboard::Ocr)), "OCR"),
+                (Some(Some(Clipboard::Qr)), "QR"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if video && idx > 3 {
+                    continue;
+                }
+                let selected = flow
+                    .copy
+                    .map(|enabled| if enabled { flow.clipboard } else { None })
+                    == v;
+                buttons = buttons.child(chip(
+                    cx,
+                    ("flow-clipboard", idx),
+                    name,
+                    selected,
+                    move |s, cx| {
+                        s.change_flow(i, cx, |f| {
+                            f.copy = v.map(|c| c.is_some());
+                            f.clipboard = v.flatten();
+                        })
+                    },
+                ));
+            }
+            body = body.child(choices(tr!("Clipboard", "Буфер обмена"), buttons));
+            if !video {
+                toggle_flow!(thumbnail, tr!("Save thumbnail", "Миниатюра"));
+                toggle_flow!(pin, tr!("Pin to screen", "Закрепить на экране"));
+            }
+            toggle_flow!(reveal, tr!("Show in folder", "Показать в папке"));
+            if !self.config.profiles.is_empty() {
+                toggle_flow!(upload, tr!("Allow auto-upload", "Разрешить автоотправку"));
+                if !self.config.auto {
+                    body = body.child(muted(tr!(
+                        "Automatic uploads are off in Servers.",
+                        "Автоотправка отключена в разделе «Серверы»."
+                    )));
+                }
+                toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));
+                toggle_flow!(link_qr, tr!("Show link QR", "Показать QR ссылки"));
+            }
+        }
+        col().gap_2().flex_1().child(header).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .id(("workflow-scroll", i))
+                .overflow_y_scroll()
+                .child(body),
+        )
+    }
+}

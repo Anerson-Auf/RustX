@@ -18,6 +18,7 @@ mod updates;
 mod upload;
 mod utilities;
 mod view;
+mod workflow;
 
 use anyhow::{Context as _, Result};
 use config::{Config, Entry};
@@ -27,7 +28,7 @@ use gpui_kit::{
 };
 #[cfg(feature = "visual-tests")]
 use native::Rect;
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
 #[derive(PartialEq, Clone, Copy)]
 enum Page {
@@ -77,7 +78,9 @@ struct Shell {
     confirm: Option<usize>,
     editing: Option<usize>,
     new_binding: Option<&'static str>,
-    recording_profile: Option<usize>,
+    recording_plan: Option<Arc<Config>>,
+    source_plan: Option<Arc<Config>>,
+    workflow_key: Option<usize>,
     history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
@@ -129,7 +132,19 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             while let Ok(binding) = rx.recv().await {
                 if weak
-                    .update(cx, |s, cx| s.capture(&binding.job, binding.profile, cx))
+                    .update(cx, |s, cx| {
+                        if binding.keys.is_empty() {
+                            s.capture(&binding.job, None, cx)
+                        } else if let Some(current) = s
+                            .config
+                            .keys
+                            .iter()
+                            .find(|b| b.keys == binding.keys && b.job == binding.job)
+                            .cloned()
+                        {
+                            s.capture(&current.job, Some(&current), cx)
+                        }
+                    })
                     .is_err()
                 {
                     break;
@@ -223,11 +238,11 @@ impl Shell {
         };
         let mut cfg = self.config.clone();
         if *i < cfg.profiles.len() {
-            cfg.profiles[*i] = profile
+            cfg.profiles[*i] = profile.into()
         } else {
             cfg.image.get_or_insert(cfg.profiles.len());
             cfg.file.get_or_insert(cfg.profiles.len());
-            cfg.profiles.push(profile);
+            cfg.profiles.push(profile.into());
         }
         cfg.auto = false;
         if self.locked {
@@ -262,6 +277,7 @@ impl Shell {
             move || cfg.import(&path),
             |s, (cfg, msg), cx| {
                 s.config = cfg;
+                s.workflow_key = None;
                 s.page = Page::Servers;
                 s.message(msg, cx);
                 s.listen(cx);
@@ -270,14 +286,18 @@ impl Shell {
         )
     }
     fn pick(&mut self, kind: &'static str, cx: &mut Cx) {
-        let folder = kind == "folder";
+        self.pick_with(kind, self.config.snapshot(None), cx)
+    }
+    fn pick_with(&mut self, kind: &'static str, plan: Arc<Config>, cx: &mut Cx) {
+        let folder = matches!(kind, "folder" | "flow-folder");
+        let workflow_key = self.workflow_key;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,
             multiple: false,
             prompt: Some(
                 match kind {
-                    "folder" => tr!("Capture folder", "Папка снимков"),
+                    "folder" | "flow-folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
                     "history" => tr!("ShareX History.json", "История ShareX · History.json"),
                     "edit" => tr!("Open image", "Открыть изображение"),
@@ -292,6 +312,15 @@ impl Shell {
             {
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
+                    "flow-folder" => {
+                        if let Some(i) = workflow_key
+                            && s.workflow_key == workflow_key
+                            && let Some(b) = s.config.keys.get_mut(i)
+                        {
+                            b.workflow.folder = Some(path);
+                            s.save(cx)
+                        }
+                    }
                     "history" => s.run(
                         tr!("Reading history…", "Читаю историю…"),
                         cx,
@@ -327,7 +356,7 @@ impl Shell {
                             }
                         },
                     ),
-                    "edit" => s.edit(path, cx),
+                    "edit" => s.edit_input(region::Input::File(path), plan, cx),
                     "folder" => {
                         s.config.folder = path;
                         s.save(cx)
@@ -376,6 +405,7 @@ impl Shell {
                 }
                 if let Some(job) = new_job {
                     self.config.keys.push(config::Binding {
+                        workflow: Default::default(),
                         keys,
                         job: job.into(),
                         profile: None,
@@ -430,7 +460,7 @@ impl Shell {
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, move |s, cx| {
-                    let cfg = s.config.clone();
+                    let cfg = s.config.snapshot(None);
                     s.run(
                         tr!("Processing…", "Обрабатываю…"),
                         cx,
@@ -500,6 +530,9 @@ impl Shell {
         )
     }
     fn paste_image(&mut self, cx: &mut Cx) {
+        self.paste_with(self.config.snapshot(None), cx)
+    }
+    fn paste_with(&mut self, plan: Arc<Config>, cx: &mut Cx) {
         if self.busy {
             return;
         }
@@ -513,7 +546,7 @@ impl Shell {
             })
         });
         if let Some(input) = image {
-            self.edit_input(input, cx)
+            self.edit_input(input, plan, cx)
         } else {
             self.fail(
                 tr!("Copy an image first", "Сначала скопируйте изображение"),
@@ -522,27 +555,54 @@ impl Shell {
         }
     }
     fn edit(&mut self, path: PathBuf, cx: &mut Cx) {
-        self.edit_input(region::Input::File(path), cx)
+        self.edit_input(region::Input::File(path), self.config.snapshot(None), cx)
     }
-    fn edit_input(&mut self, path: region::Input, cx: &mut Cx) {
+    fn edit_input(&mut self, path: region::Input, plan: Arc<Config>, cx: &mut Cx) {
         if self.busy {
             return;
         }
         self.busy = true;
         self.message(tr!("Opening editor…", "Открываю редактор…"), cx);
-        let task = region::select(cx, region::Finish::Save, false, false, 0, Some(path));
+        let task = region::select(cx, plan.output.finish(), false, false, 0, Some(path));
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok(Some(choice)) => s.finish_region(choice, None, false, cx),
+                    Ok(Some(choice)) => s.finish_region(choice, plan, false, cx),
                     Ok(None) => s.message(tr!("Editor closed", "Редактор закрыт"), cx),
                     Err(e) => s.fail(e, cx),
                 }
             });
         })
         .detach()
+    }
+    fn finish_frame(&mut self, out: post::FrameResult, plan: Arc<Config>, cx: &mut Cx) {
+        use post::FrameResult;
+        match out {
+            FrameResult::Saved(path) => self.add(path, plan, false, false, cx),
+            FrameResult::Review(frame) => self.edit_input(region::Input::Frame(frame), plan, cx),
+            FrameResult::Clipboard(item) => {
+                cx.write_to_clipboard(item);
+                self.message(
+                    tr!(
+                        "Copied without saving a file",
+                        "Скопировано без сохранения файла"
+                    ),
+                    cx,
+                )
+            }
+            FrameResult::Pin(image) => {
+                region::center_pin(image, cx);
+                self.message(
+                    tr!(
+                        "Pinned without saving a file",
+                        "Закреплено без сохранения файла"
+                    ),
+                    cx,
+                )
+            }
+        }
     }
     fn choose_source(&mut self, cx: &mut Cx) {
         self.sources = Some(native::sources(self.window));
@@ -562,7 +622,11 @@ impl Shell {
         self.sources = None;
         let id = self.window;
         let restore = native::hide(id);
-        let cfg = self.config.clone();
+        let plan = self
+            .source_plan
+            .take()
+            .unwrap_or_else(|| self.config.snapshot(None));
+        let cfg = plan.clone();
         let initial = source.activate();
         self.run(
             tr!("Capturing selection…", "Снимаю выбранную область…"),
@@ -580,17 +644,17 @@ impl Shell {
                             "Во время захвата область изменилась"
                         )
                     );
-                    media::save(frame, &cfg)
+                    post::finish_frame(frame, &cfg)
                 })();
                 if restore {
                     native::show(id)
                 }
                 result
             },
-            |s, path, cx| s.add(path, None, false, false, cx),
+            move |s, out, cx| s.finish_frame(out, plan, cx),
         )
     }
-    fn capture(&mut self, job: &str, profile: Option<usize>, cx: &mut Cx) {
+    fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
         if self.busy {
             return;
         }
@@ -598,19 +662,21 @@ impl Shell {
             native::show(self.window);
             return;
         }
+        let plan = self.config.snapshot(binding);
         match job {
             "WindowMenu" => {
+                self.source_plan = Some(plan);
                 native::show(self.window);
                 return self.choose_source(cx);
             }
             "QRCode" => return self.qr(cx),
-            "ImageEditor" => return self.pick("edit", cx),
-            "ImageEditorFromClipboard" => return self.paste_image(cx),
+            "ImageEditor" => return self.pick_with("edit", plan, cx),
+            "ImageEditorFromClipboard" => return self.paste_with(plan, cx),
             _ => {}
         }
         let video = matches!(job, "ScreenRecorder" | "ScreenRecorderGIF");
         if video && let Some(rec) = self.recording.take() {
-            let dest = self.recording_profile.take();
+            let dest = self.recording_plan.take().unwrap_or(plan);
             self.run(
                 tr!("Finishing recording…", "Завершаю запись…"),
                 cx,
@@ -635,10 +701,10 @@ impl Shell {
             "LastRegion" | "CustomRegion" => match if job == "LastRegion" {
                 self.last
             } else {
-                self.config.region
+                plan.region
             } {
                 Some(saved) => {
-                    review = saved.review_input(self.config.cursor, self.config.delay);
+                    review = saved.review_input(plan.cursor, plan.delay);
                     Some(saved.rect)
                 }
                 None => {
@@ -667,14 +733,14 @@ impl Shell {
                 "PinToScreen" => region::Finish::Pin,
                 "ScreenRecorder" => region::Finish::Video,
                 "ScreenRecorderGIF" => region::Finish::Gif,
-                _ => region::Finish::Save,
+                _ => plan.output.finish(),
             };
             let select = region::select(
                 cx,
                 action,
-                self.config.quick,
-                self.config.cursor,
-                self.config.delay,
+                plan.quick && !plan.review && review.is_none(),
+                plan.cursor,
+                plan.delay,
                 review,
             );
             self.busy = true;
@@ -691,7 +757,7 @@ impl Shell {
                         || native::minimize(id),
                     );
                     match result {
-                        Ok(Some(choice)) => s.finish_region(choice, profile, restore, cx),
+                        Ok(Some(choice)) => s.finish_region(choice, plan, restore, cx),
                         Err(e) => s.fail(e, cx),
                         Ok(None) => s.message(tr!("Selection cancelled", "Выделение отменено"), cx),
                     }
@@ -700,25 +766,26 @@ impl Shell {
             .detach();
             return;
         }
-        let cfg = self.config.clone();
+        let cfg = plan.clone();
         let id = self.window;
         self.run(
             tr!("Capturing screen…", "Снимаю экран…"),
             cx,
             move || {
-                let result = media::capture(target, &cfg);
+                let result = media::capture_frame(target, cfg.cursor, cfg.delay)
+                    .and_then(|frame| post::finish_frame(frame, &cfg));
                 if restore {
                     native::show(id)
                 }
                 result
             },
-            move |s, path, cx| s.add(path, profile, false, false, cx),
+            move |s, out, cx| s.finish_frame(out, plan, cx),
         )
     }
     fn finish_region(
         &mut self,
         choice: region::Choice,
-        profile: Option<usize>,
+        plan: Arc<Config>,
         restore: bool,
         cx: &mut Cx,
     ) {
@@ -729,7 +796,7 @@ impl Shell {
             rect,
             action,
         } = choice;
-        let cfg = self.config.clone();
+        let cfg = plan.clone();
         match action {
             Pick => {}
             Scroll | Interval => {
@@ -792,7 +859,7 @@ impl Shell {
                     },
                     move |s, rec, cx| {
                         s.last = Some(remembered);
-                        s.recording_profile = profile;
+                        s.recording_plan = Some(plan);
                         let pid = rec.pid();
                         s.recording = Some(rec);
                         cx.spawn(async move |weak, cx| {
@@ -862,19 +929,12 @@ impl Shell {
                 cx,
                 move || media::save_scene(&scene, &cfg),
                 move |s, path, cx| {
-                    s.add(path, profile, false, action == Upload, cx);
+                    s.add(path, plan, false, action == Upload, cx);
                 },
             ),
         }
     }
-    fn add(
-        &mut self,
-        path: PathBuf,
-        profile: Option<usize>,
-        video: bool,
-        upload: bool,
-        cx: &mut Cx,
-    ) {
+    fn add(&mut self, path: PathBuf, plan: Arc<Config>, video: bool, upload: bool, cx: &mut Cx) {
         self.config.history.insert(
             0,
             Entry {
@@ -895,17 +955,12 @@ impl Shell {
             cx,
         );
         self.save(cx);
-        let dest = profile.or(if video {
-            self.config.file
-        } else {
-            self.config.image
-        });
-        let send = self.config.auto || upload;
-        if self.config.tasks.reveal {
+        let send = plan.auto || upload;
+        if plan.tasks.reveal {
             cx.reveal_path(&path)
         }
-        if self.config.copy || (!video && (self.config.tasks.pin || self.config.tasks.thumbnail)) {
-            let cfg = self.config.clone();
+        if plan.copy || (!video && (plan.tasks.pin || plan.tasks.thumbnail)) {
+            let cfg = plan.clone();
             let original = path.clone();
             self.run(
                 tr!("Processing capture…", "Обрабатываю снимок…"),
@@ -922,12 +977,12 @@ impl Shell {
                         region::center_pin(image, cx)
                     }
                     if send {
-                        s.upload(Some(path), dest, cx)
+                        s.send_capture(path, plan, video, upload, cx)
                     }
                 },
             )
         } else if send {
-            self.upload(Some(path), dest, cx)
+            self.send_capture(path, plan, video, upload, cx)
         }
     }
     fn copy(&mut self, path: PathBuf, cx: &mut Cx) {
@@ -941,7 +996,37 @@ impl Shell {
             },
         )
     }
+    fn send_capture(
+        &mut self,
+        path: PathBuf,
+        plan: Arc<Config>,
+        video: bool,
+        manual: bool,
+        cx: &mut Cx,
+    ) {
+        if !manual && !self.config.auto {
+            return;
+        }
+        let dest = plan.checked_destination(&self.config, video);
+        self.upload_with(Some(path), dest, plan.copy_url, plan.tasks.link_qr, cx)
+    }
     fn upload(&mut self, path: Option<PathBuf>, dest: Option<usize>, cx: &mut Cx) {
+        self.upload_with(
+            path,
+            dest,
+            self.config.copy_url,
+            self.config.tasks.link_qr,
+            cx,
+        )
+    }
+    fn upload_with(
+        &mut self,
+        path: Option<PathBuf>,
+        dest: Option<usize>,
+        copy_url: bool,
+        link_qr: bool,
+        cx: &mut Cx,
+    ) {
         let Some(profile) = dest.and_then(|i| self.config.profiles.get(i)).cloned() else {
             self.page = Page::Servers;
             self.fail(
@@ -980,7 +1065,7 @@ impl Shell {
                     row.url = Some(url.clone());
                     s.save(cx);
                 }
-                if s.config.copy_url {
+                if copy_url {
                     cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                     s.message(
                         tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
@@ -989,7 +1074,7 @@ impl Shell {
                 } else {
                     s.message(url.clone(), cx)
                 }
-                if s.config.tasks.link_qr {
+                if link_qr {
                     s.show_qr(url, cx)
                 }
             },
@@ -1221,7 +1306,9 @@ fn main() {
                         confirm: None,
                         editing: None,
                         new_binding: None,
-                        recording_profile: None,
+                        recording_plan: None,
+                        source_plan: None,
+                        workflow_key: None,
                         history_filter: history::Filter::All,
                         draft: None,
                         open_profile: None,

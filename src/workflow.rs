@@ -1,0 +1,371 @@
+use crate::{
+    config::{Binding, Config},
+    native::Rect,
+    post::{Clipboard, Tasks},
+    region::{Finish, Remembered},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{path::PathBuf, sync::Arc};
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Output {
+    #[default]
+    Save,
+    Copy,
+    Pin,
+    Ocr,
+    Qr,
+}
+impl Output {
+    pub fn finish(self) -> Finish {
+        match self {
+            Self::Save => Finish::Save,
+            Self::Copy => Finish::Copy,
+            Self::Pin => Finish::Pin,
+            Self::Ocr => Finish::Ocr,
+            Self::Qr => Finish::ScanQr,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Save => tr!("Save", "Сохранить"),
+            Self::Copy => tr!("Copy only", "Только в буфер"),
+            Self::Pin => tr!("Pin only", "Закрепить"),
+            Self::Ocr => tr!("Copy text", "Распознать текст"),
+            Self::Qr => tr!("Read QR", "Прочитать QR"),
+        }
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Workflow {
+    pub name: String,
+    pub folder: Option<PathBuf>,
+    pub image_format: Option<String>,
+    pub quality: Option<u8>,
+    pub region: Option<Remembered>,
+    pub delay: Option<u32>,
+    pub cursor: Option<bool>,
+    pub quick: Option<bool>,
+    pub video_fps: Option<u8>,
+    pub gif_fps: Option<u8>,
+    pub record_ms: Option<u32>,
+    pub output: Option<Output>,
+    pub copy: Option<bool>,
+    pub clipboard: Option<Clipboard>,
+    pub reveal: Option<bool>,
+    pub pin: Option<bool>,
+    pub thumbnail: Option<bool>,
+    pub link_qr: Option<bool>,
+    pub copy_url: Option<bool>,
+    pub review: Option<bool>,
+    pub upload: Option<bool>,
+}
+fn rectangle(value: &Value) -> Option<Remembered> {
+    let [x, y, w, h] = if let Some(raw) = value.as_str() {
+        let mut coords = raw.split(',').map(|n| n.trim().parse::<i32>().ok());
+        let result = [
+            coords.next()??,
+            coords.next()??,
+            coords.next()??,
+            coords.next()??,
+        ];
+        if coords.next().is_some() {
+            return None;
+        }
+        result
+    } else {
+        let get = |field: &str| i32::try_from(value[field].as_i64()?).ok();
+        [get("X")?, get("Y")?, get("Width")?, get("Height")?]
+    };
+    if w < 2 || h < 2 || x.checked_add(w).is_none() || y.checked_add(h).is_none() {
+        return None;
+    }
+    Some(Remembered::imported(Rect { x, y, w, h }))
+}
+fn local_folder(path: &str) -> Option<PathBuf> {
+    let b = path.as_bytes();
+    if b.len() < 3
+        || !b[0].is_ascii_alphabetic()
+        || b[1] != b':'
+        || !matches!(b[2], b'/' | b'\\')
+        || path[2..].contains([':', '*', '?', '|', '<', '>', '"', '%'])
+        || path.chars().any(char::is_control)
+        || path.split(['\\', '/']).any(|s| s == "..")
+    {
+        return None;
+    }
+    Some(PathBuf::from(path))
+}
+fn action(list: &str, name: &str) -> bool {
+    list.split(',').any(|s| s.trim() == name)
+}
+impl Workflow {
+    pub fn import(task: &Value, global: bool, skipped: &mut usize) -> Self {
+        let overrides = |key: &str| global || task[key] == false;
+        let mut flow = Self::default();
+        if !global {
+            flow.name = task["Description"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            if task["OverrideScreenshotsFolder"] == true {
+                flow.folder = local_folder(task["ScreenshotsFolder"].as_str().unwrap_or_default());
+                *skipped += usize::from(flow.folder.is_none());
+            }
+        }
+        if overrides("UseDefaultImageSettings") {
+            let img = &task["ImageSettings"];
+            if let Some(fmt) = img["ImageFormat"].as_str() {
+                if matches!(fmt, "PNG" | "JPEG" | "BMP" | "WebP") {
+                    flow.image_format = Some(fmt.into())
+                } else {
+                    *skipped += 1
+                }
+            }
+            flow.quality = img["ImageJPEGQuality"]
+                .as_u64()
+                .map(|q| q.clamp(1, 100) as u8);
+        }
+        if overrides("UseDefaultCaptureSettings") {
+            let c = &task["CaptureSettings"];
+            flow.cursor = c["ShowCursor"].as_bool();
+            flow.delay = c["ScreenshotDelay"]
+                .as_f64()
+                .map(|n| n.clamp(0., 60.) as u32);
+            flow.video_fps = c["ScreenRecordFPS"].as_u64().map(|v| v.clamp(1, 60) as u8);
+            flow.gif_fps = c["GIFFPS"].as_u64().map(|v| v.clamp(1, 30) as u8);
+            flow.record_ms = c["ScreenRecordFixedDuration"].as_bool().map(|fixed| {
+                if fixed {
+                    (1000.
+                        * c["ScreenRecordDuration"]
+                            .as_f64()
+                            .unwrap_or(3.)
+                            .clamp(1., 3600.))
+                    .round() as u32
+                } else {
+                    0
+                }
+            });
+            flow.region = rectangle(&c["CaptureCustomRegion"]);
+        }
+        if overrides("UseDefaultAfterCaptureJob")
+            && let Some(list) = task["AfterCaptureJob"].as_str()
+        {
+            let mut tasks = Tasks::default();
+            let copy = tasks.apply_sharex_actions(list);
+            flow.copy = Some(copy);
+            flow.clipboard = Some(tasks.clipboard);
+            flow.pin = Some(tasks.pin);
+            flow.thumbnail = Some(tasks.thumbnail);
+            flow.reveal = Some(tasks.reveal);
+            flow.review = Some(action(list, "AnnotateImage") || action(list, "ShowImageEditor"));
+            let upload = action(list, "UploadImageToHost");
+            flow.upload = Some(upload);
+            let save = action(list, "SaveImageToFile")
+                || action(list, "SaveImageToFileWithDialog")
+                || upload
+                || tasks.reveal
+                || tasks.thumbnail;
+            flow.output = Some(if save {
+                Output::Save
+            } else if tasks.pin {
+                Output::Pin
+            } else if copy {
+                match tasks.clipboard {
+                    Clipboard::Image => Output::Copy,
+                    Clipboard::Ocr => Output::Ocr,
+                    Clipboard::Qr => Output::Qr,
+                    _ => Output::Save,
+                }
+            } else {
+                Output::Save
+            });
+        }
+        if overrides("UseDefaultAfterUploadJob")
+            && let Some(list) = task["AfterUploadJob"].as_str()
+        {
+            flow.link_qr = Some(action(list, "ShowQRCode"));
+            flow.copy_url = Some(action(list, "CopyURLToClipboard"));
+        }
+        flow
+    }
+    pub fn apply(&self, cfg: &mut Config) {
+        macro_rules! assign{
+            ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
+        }
+        assign!(
+            quality, delay, cursor, quick, video_fps, gif_fps, record_ms, copy, copy_url, review,
+            output
+        );
+        if let Some(folder) = &self.folder {
+            cfg.folder.clone_from(folder)
+        }
+        if let Some(format) = &self.image_format {
+            cfg.format.clone_from(format)
+        }
+        if self.region.is_some() {
+            cfg.region = self.region
+        }
+        cfg.auto &= self.upload.unwrap_or(true);
+        if let Some(v) = self.clipboard {
+            cfg.tasks.clipboard = v
+        }
+        if let Some(v) = self.reveal {
+            cfg.tasks.reveal = v
+        }
+        if let Some(v) = self.pin {
+            cfg.tasks.pin = v
+        }
+        if let Some(v) = self.thumbnail {
+            cfg.tasks.thumbnail = v
+        }
+        if let Some(v) = self.link_qr {
+            cfg.tasks.link_qr = v
+        }
+    }
+    pub fn default_folder(raw: &Value) -> Option<PathBuf> {
+        local_folder(raw.as_str()?)
+    }
+}
+impl Config {
+    // Capture workers share immutable profiles and never copy history or the hotkey table.
+    pub fn snapshot(&self, binding: Option<&Binding>) -> Arc<Self> {
+        let mut cfg = Self {
+            profiles: self.profiles.clone(),
+            image: self.image,
+            file: self.file,
+            text: self.text,
+            folder: self.folder.clone(),
+            format: self.format.clone(),
+            quality: self.quality,
+            region: self.region,
+            cursor: self.cursor,
+            delay: self.delay,
+            quick: self.quick,
+            video_fps: self.video_fps,
+            gif_fps: self.gif_fps,
+            record_ms: self.record_ms,
+            audio: self.audio.clone(),
+            count: self.count,
+            interval: self.interval,
+            tasks: self.tasks,
+            auto: self.auto,
+            copy: self.copy,
+            copy_url: self.copy_url,
+            output: self.output,
+            review: self.review,
+            language: self.language,
+            updates: false,
+            history: Vec::new(),
+            keys: Vec::new(),
+        };
+        if let Some(key) = binding {
+            key.workflow.apply(&mut cfg);
+            if key.profile.is_some() {
+                cfg.image = key.profile;
+                cfg.file = key.profile;
+                cfg.text = key.profile;
+            }
+        }
+        Arc::new(cfg)
+    }
+    pub fn checked_destination(&self, current: &Config, video: bool) -> Option<usize> {
+        let index = if video { self.file } else { self.image }?;
+        let expected = self.profiles.get(index)?;
+        current
+            .profiles
+            .iter()
+            .position(|p| Arc::ptr_eq(p, expected))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Entry, Profile};
+    use serde_json::json;
+    #[test]
+    fn old_bindings_inherit_changes_and_do_not_copy_secrets() {
+        let mut cfg:Config=serde_json::from_value(json!({"keys":[{"keys":"Alt, F6","job":"PrintScreen","profile":null}],"format":"JPEG","profiles":[{"RequestURL":"https://example.org/"}],"image":0})).unwrap();
+        cfg.history.push(Entry {
+            path: "test.png".into(),
+            url: None,
+            when: "".into(),
+        });
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert!(plan.history.is_empty() && plan.keys.is_empty());
+        assert_eq!(plan.format, "JPEG");
+        assert!(Arc::ptr_eq(&plan.profiles[0], &cfg.profiles[0]));
+        assert_eq!(plan.checked_destination(&cfg, false), Some(0));
+        cfg.profiles[0] = Profile(json!({"RequestURL":"https://another.example.org/"})).into();
+        assert_eq!(plan.checked_destination(&cfg, false), None);
+        cfg.format = "WebP".into();
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).format, "WebP");
+    }
+    #[test]
+    fn tasks_only_override_enabled_sections() {
+        let mut skipped = 0;
+        let task = json!({
+            "Description":"Animation", "UseDefaultImageSettings":true,"ImageSettings":{"ImageFormat":"BMP"},
+            "UseDefaultAfterCaptureJob":false,"AfterCaptureJob":"SaveImageToFile, CopyFilePathToClipboard, AnnotateImage, UploadImageToHost",
+            "UseDefaultAfterUploadJob":false,"AfterUploadJob":"ShowQRCode",
+            "UseDefaultCaptureSettings":false,"CaptureSettings":{"ShowCursor":false,"GIFFPS":17,"ScreenshotDelay":3,"ScreenRecordFixedDuration":true,"ScreenRecordDuration":2.2,"CaptureCustomRegion":"-420, 4, 240, 180"},
+            "OverrideScreenshotsFolder":true,"ScreenshotsFolder":"D:\\Local"
+        });
+        let flow = Workflow::import(&task, false, &mut skipped);
+        let mut cfg = Config {
+            cursor: true,
+            ..Default::default()
+        };
+        flow.apply(&mut cfg);
+        assert_eq!(skipped, 0);
+        assert!(!cfg.auto && !cfg.cursor && cfg.review && cfg.tasks.link_qr && !cfg.copy_url);
+        assert_eq!(cfg.format, "PNG");
+        assert_eq!(cfg.folder, PathBuf::from("D:\\Local"));
+        assert_eq!((cfg.gif_fps, cfg.record_ms, cfg.delay), (17, 2200, 3));
+        assert!(cfg.tasks.clipboard == Clipboard::File);
+        assert!(cfg.region.unwrap().review_input(false, 0).is_some());
+        assert_eq!(cfg.region.unwrap().rect.x, -420);
+        assert!(rectangle(&json!({"X":1,"Y":0,"Width":8,"Height":9})).is_some());
+        assert!(rectangle(&json!("0,0,42,-1")).is_none());
+        for invalid in [
+            r"\\host\foo",
+            r"C:\..\x",
+            r"\\?\C:\x",
+            "D:folder",
+            "D:\\%name%",
+        ] {
+            assert!(local_folder(invalid).is_none())
+        }
+    }
+    #[test]
+    fn clipboard_only_has_no_file_side_effects() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config {
+            folder: dir.path().into(),
+            auto: true,
+            ..Default::default()
+        };
+        let flow = Workflow::import(
+            &json!({"AfterCaptureJob":"CopyImageToClipboard"}),
+            true,
+            &mut 0,
+        );
+        flow.apply(&mut cfg);
+        assert!(cfg.output == Output::Copy && !cfg.auto);
+        let image = image::RgbImage::new(32, 16);
+        let result = crate::post::finish_frame(image.clone(), &cfg).unwrap();
+        assert!(matches!(result, crate::post::FrameResult::Clipboard(_)));
+        cfg.review = true;
+        let pending = crate::post::finish_frame(image, &cfg).unwrap();
+        assert!(matches!(pending, crate::post::FrameResult::Review(_)));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0)
+    }
+}

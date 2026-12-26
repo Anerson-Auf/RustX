@@ -1,4 +1,5 @@
 use super::*;
+mod workflow_panel;
 use gpui_kit::{
     assets::IconName as I,
     component::{Icon, tooltip::Tooltip},
@@ -204,6 +205,7 @@ impl Shell {
                             I::X,
                             |s, cx| {
                                 s.sources = None;
+                                s.source_plan = None;
                                 s.message("", cx)
                             },
                         )),
@@ -635,7 +637,7 @@ impl Shell {
                         shift(&mut s.config.image);
                         shift(&mut s.config.file);
                         shift(&mut s.config.text);
-                        shift(&mut s.recording_profile);
+                        s.workflow_key = None;
                         s.config.keys.retain(|b| b.profile != Some(i));
                         for key in &mut s.config.keys {
                             shift(&mut key.profile)
@@ -966,6 +968,51 @@ impl Shell {
     fn task_settings(&self, cx: &Cx) -> Div {
         use post::Clipboard;
         let c = &self.config;
+        use workflow::Output;
+        let mut modes = row().gap_1().flex_wrap();
+        for (idx, mode) in [
+            Output::Save,
+            Output::Copy,
+            Output::Pin,
+            Output::Ocr,
+            Output::Qr,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            modes = modes.child(chip(
+                cx,
+                ("mode", idx),
+                mode.label(),
+                c.output == mode,
+                move |s, cx| {
+                    s.config.output = mode;
+                    s.save(cx)
+                },
+            ));
+        }
+        let block = col()
+            .mt_3()
+            .gap_1()
+            .child(title(tr!("After capture", "После захвата")))
+            .child(
+                line()
+                    .flex_wrap()
+                    .child(tr!("Result", "Результат"))
+                    .child(modes),
+            )
+            .child(toggle(
+                cx,
+                tr!("Review in editor", "Проверить в редакторе"),
+                c.review,
+                |c| c.review = !c.review,
+            ));
+        if c.output != Output::Save {
+            return block.child(muted(tr!(
+                "Screenshots stay in memory. Ctrl+S in the editor saves a file.",
+                "Снимки остаются в памяти. Ctrl+S в редакторе сохранит файл."
+            )));
+        }
         let mut choices = row().gap_1().flex_wrap();
         for (kind, name) in [
             (None, tr!("Off", "Выкл.")),
@@ -989,10 +1036,7 @@ impl Shell {
                 },
             ))
         }
-        col()
-            .mt_3()
-            .gap_1()
-            .child(title(tr!("After capture", "После захвата")))
+        block
             .child(
                 line()
                     .flex_wrap()
@@ -1029,6 +1073,11 @@ impl Shell {
     }
     fn settings(&self, cx: &Cx) -> Div {
         let c = &self.config;
+        if let Some(i) = self.workflow_key
+            && i < c.keys.len()
+        {
+            return self.workflow_panel(i, cx);
+        }
         let mut formats = row().gap_1().flex_wrap();
         for f in ["PNG", "JPEG", "WebP", "BMP"] {
             formats = formats.child(chip(cx, f, f, f == c.format, move |s, cx| {
@@ -1226,19 +1275,18 @@ impl Shell {
                     key.keys.replace(", ", " + ")
                 )
             };
-            let mut item = line().flex_wrap().child(label(&key.job));
+            let mut item = line().flex_wrap().child(
+                col()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(label(&key.job))
+                    .when(!key.workflow.name.is_empty(), |d| {
+                        d.child(muted(key.workflow.name.clone()))
+                    }),
+            );
             if !c.profiles.is_empty()
-                && matches!(
-                    key.job.as_str(),
-                    "RectangleRegion"
-                        | "PrintScreen"
-                        | "ActiveWindow"
-                        | "Monitor"
-                        | "LastRegion"
-                        | "CustomRegion"
-                        | "ScreenRecorder"
-                        | "ScreenRecorderGIF"
-                )
+                && workflow_panel::configurable(&key.job)
+                && !matches!(key.job.as_str(), "AutoCapture" | "ScrollingCapture")
             {
                 let profile = key
                     .profile
@@ -1273,6 +1321,22 @@ impl Shell {
                 item.child(
                     row()
                         .gap_1()
+                        .when(workflow_panel::configurable(&key.job), |b| {
+                            b.child(tool(
+                                cx,
+                                ("workflow", i),
+                                tr!("Shortcut settings", "Параметры сочетания"),
+                                I::Settings2,
+                                move |s, cx| {
+                                    s.workflow_key = Some(i);
+                                    if s.editing.take().is_some() {
+                                        s.new_binding = None;
+                                        s.listen(cx)
+                                    }
+                                    cx.notify()
+                                },
+                            ))
+                        })
                         .child(btn(cx, ("key", i), name, I::Keyboard, move |s, cx| {
                             s.keys.take();
                             s.new_binding = None;
@@ -1383,6 +1447,8 @@ impl Render for Shell {
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
                         s.new_binding = None;
+                        s.workflow_key = None;
+                        s.source_plan = None;
                         if s.editing.take().is_some() {
                             s.listen(cx)
                         }
@@ -1540,6 +1606,8 @@ impl Render for Shell {
                     }
                     "escape" => {
                         s.confirm = None;
+                        s.workflow_key = None;
+                        s.source_plan = None;
                         s.sources = None;
                         s.inputs.clear();
                         s.message("", cx);

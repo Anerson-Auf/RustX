@@ -57,6 +57,9 @@ impl Choice {
     }
 }
 impl Remembered {
+    pub fn imported(rect: Rect) -> Self {
+        Self { rect, review: true }
+    }
     pub fn review_input(self, cursor: bool, delay: u32) -> Option<Input> {
         self.review.then_some(Input::Review {
             rect: self.rect,
@@ -220,6 +223,7 @@ fn popup() -> WindowOptions {
     }
 }
 pub enum Input {
+    Frame(image::RgbImage),
     File(std::path::PathBuf),
     Clipboard(Vec<u8>),
     Review {
@@ -235,6 +239,7 @@ impl Input {
         limits.max_image_height = Some(16384);
         limits.max_alloc = Some(160_000_000);
         let img = match self {
+            Self::Frame(frame) => image::DynamicImage::ImageRgb8(frame),
             Self::Review {
                 rect,
                 cursor,

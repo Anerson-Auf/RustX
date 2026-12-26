@@ -14,9 +14,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
+                s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
                         s.config.history.push(Entry{path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
@@ -27,9 +28,9 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 if name=="draft"{s.open_profile=Some(0)}
                 if name=="servers"{
-                    s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})));
-                    s.config.profiles.push(config::Profile(serde_json::json!({"Protocol":"SFTP","Host":"storage.example.org","Name":"Archive"})));
-                    s.config.profiles.push(config::Profile(serde_json::json!({"Endpoint":"s3.amazonaws.com","Bucket":"images","SetPublicACL":true})));
+                    s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})).into());
+                    s.config.profiles.push(config::Profile(serde_json::json!({"Protocol":"SFTP","Host":"storage.example.org","Name":"Archive"})).into());
+                    s.config.profiles.push(config::Profile(serde_json::json!({"Endpoint":"s3.amazonaws.com","Bucket":"images","SetPublicACL":true})).into());
                     s.config.image=Some(0);
                     s.config.file=Some(0)
                 }

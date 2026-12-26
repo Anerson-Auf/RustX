@@ -541,6 +541,7 @@ pub fn register(
                     _ => continue,
                 };
                 let _ = sender.try_send(Binding {
+                    workflow: Default::default(),
                     keys: String::new(),
                     profile: None,
                     job: job.into(),

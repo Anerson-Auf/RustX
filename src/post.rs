@@ -4,6 +4,39 @@ use gpui_kit::{ClipboardItem, RenderImage};
 use serde::{Deserialize, Serialize};
 use std::{path::Path, sync::Arc};
 
+pub enum FrameResult {
+    Saved(std::path::PathBuf),
+    Clipboard(ClipboardItem),
+    Pin(Arc<RenderImage>),
+    Review(image::RgbImage),
+}
+
+pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult> {
+    use crate::workflow::Output;
+    if cfg.review {
+        return Ok(FrameResult::Review(frame));
+    }
+    let rgba = |img| image::DynamicImage::ImageRgb8(img).into_rgba8();
+    Ok(match cfg.output {
+        Output::Pin => FrameResult::Pin(editor::render(rgba(frame))),
+        Output::Ocr => {
+            FrameResult::Clipboard(ClipboardItem::new_string(recognize::text(rgba(frame))?))
+        }
+        Output::Qr => {
+            FrameResult::Clipboard(ClipboardItem::new_string(recognize::qr(rgba(frame))?))
+        }
+        Output::Save => FrameResult::Saved(media::save(frame, cfg)?),
+        Output::Copy => {
+            let mut buffer = std::io::Cursor::new(Vec::new());
+            frame.write_to(&mut buffer, image::ImageFormat::Png)?;
+            FrameResult::Clipboard(ClipboardItem::new_image(&gpui_kit::Image::from_bytes(
+                gpui_kit::ImageFormat::Png,
+                buffer.into_inner(),
+            )))
+        }
+    })
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Clipboard {

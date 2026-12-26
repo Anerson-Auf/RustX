@@ -21,9 +21,6 @@ pub fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
         chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
     )))
 }
-pub fn capture(area: Option<Rect>, cfg: &Config) -> Result<PathBuf> {
-    save(capture_frame(area, cfg.cursor, cfg.delay)?, cfg)
-}
 pub fn capture_frame(area: Option<Rect>, cursor: bool, delay: u32) -> Result<image::RgbImage> {
     thread::sleep(Duration::from_millis(170 + delay as u64 * 1000));
     let rect = match area {

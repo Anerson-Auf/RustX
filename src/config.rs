@@ -1,4 +1,5 @@
 use crate::storage::Storage;
+use crate::workflow::{Output, Workflow};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -39,6 +40,8 @@ pub const JOBS: &[&str] = &[
 ];
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Binding {
+    #[serde(default)]
+    pub workflow: Workflow,
     pub job: String,
     pub keys: String,
     pub profile: Option<usize>,
@@ -190,7 +193,9 @@ pub struct Entry {
 pub struct Config {
     pub language: crate::i18n::Language,
     pub tasks: crate::post::Tasks,
-    pub profiles: Vec<Profile>,
+    pub profiles: Vec<std::sync::Arc<Profile>>,
+    pub review: bool,
+    pub output: Output,
     pub image: Option<usize>,
     pub file: Option<usize>,
     pub text: Option<usize>,
@@ -220,6 +225,8 @@ impl Default for Config {
             language: crate::i18n::Language::System,
             tasks: crate::post::Tasks::default(),
             profiles: vec![],
+            review: false,
+            output: Output::Save,
             image: None,
             file: None,
             text: None,
@@ -249,6 +256,7 @@ impl Default for Config {
             ]
             .into_iter()
             .map(|(job, keys)| Binding {
+                workflow: Workflow::default(),
                 job: job.into(),
                 keys: keys.into(),
                 profile: None,
@@ -377,7 +385,7 @@ impl Config {
         if let Some(i) = self.profiles.iter().position(|v| v.0 == p.0) {
             return Ok(i);
         }
-        self.profiles.push(p);
+        self.profiles.push(p.into());
         Ok(self.profiles.len() - 1)
     }
     pub fn import(self, path: &Path) -> Result<(Self, String)> {
@@ -531,59 +539,28 @@ impl Config {
                 ))
             }
         }
+        let accounts = docs.iter().find(|v| {
+            v.get("RequestURL").is_none()
+                && [
+                    "FTPAccountList",
+                    "CustomUploadersList",
+                    "AmazonS3Settings",
+                    "CustomUploaders",
+                ]
+                .iter()
+                .any(|k| v.get(k).is_some())
+        });
         for v in &docs {
             // A standalone uploader may contain extension fields named like app settings.
             if v.get("RequestURL").is_some() {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
-                let img = &t["ImageSettings"];
-                match img["ImageFormat"].as_str() {
-                    Some(f @ ("PNG" | "JPEG" | "WebP" | "BMP")) => self.format = f.into(),
-                    Some(_) => skipped += 1,
-                    None => {}
-                }
-                if let Some(q) = img["ImageJPEGQuality"].as_u64() {
-                    self.quality = q.clamp(1, 100) as u8
-                }
-                if let Some(s) = t["AfterCaptureJob"].as_str() {
-                    self.copy = self.tasks.apply_sharex_actions(s);
-                    upload = s.contains("UploadImageToHost")
-                }
-                if let Some(s) = t["AfterUploadJob"].as_str() {
-                    self.tasks.link_qr = s.contains("ShowQRCode");
-                    self.copy_url = s.contains("CopyURLToClipboard")
-                }
-                if let Some(s) = t["CaptureSettings"]["ShowCursor"].as_bool() {
-                    self.cursor = s
-                }
-                let capture = &t["CaptureSettings"];
-                if let Some(n) = capture["ScreenRecordFPS"].as_u64() {
-                    self.video_fps = n.clamp(1, 60) as u8;
-                }
-                if let Some(n) = capture["GIFFPS"].as_u64() {
-                    self.gif_fps = n.clamp(1, 30) as u8;
-                }
-                if let Some(fixed) = capture["ScreenRecordFixedDuration"].as_bool() {
-                    self.record_ms = if fixed {
-                        (1000.
-                            * capture["ScreenRecordDuration"]
-                                .as_f64()
-                                .unwrap_or(3.)
-                                .clamp(1., 3600.))
-                        .round() as u32
-                    } else {
-                        0
-                    };
-                }
-                if let Some(n) = t["CaptureSettings"]["ScreenshotDelay"].as_f64() {
-                    self.delay = n.clamp(0., 60.) as u32
-                }
-                if v["UseCustomScreenshotsPath"] == true
-                    && let Some(s) = v["CustomScreenshotsPath"].as_str()
-                {
-                    let p = PathBuf::from(s);
-                    if p.is_absolute() && !s.starts_with(r"\\") {
+                let global = Workflow::import(t, true, &mut skipped);
+                upload |= global.upload == Some(true);
+                global.apply(&mut self);
+                if v["UseCustomScreenshotsPath"] == true {
+                    if let Some(p) = Workflow::default_folder(&v["CustomScreenshotsPath"]) {
                         self.folder = p
                     } else {
                         skipped += 1
@@ -604,11 +581,27 @@ impl Config {
                         skipped += 1;
                         continue;
                     }
-                    let Some(profile) = destinations.override_for(t) else {
+                    let Some(mut profile) = destinations.override_for(t) else {
                         skipped += 1;
                         continue;
                     };
+                    let mut workflow = Workflow::import(t, false, &mut skipped);
+                    if t["UseDefaultDestinations"] == false && profile.is_none() {
+                        let target = if matches!(job, "ScreenRecorder" | "ScreenRecorderGIF") {
+                            "File"
+                        } else {
+                            "Image"
+                        };
+                        profile =
+                            accounts.and_then(|values| destinations.resolve(values, t, target));
+                        if profile.is_none() {
+                            workflow.upload = Some(false);
+                            skipped += 1;
+                        }
+                    }
+                    upload |= workflow.upload == Some(true);
                     keys.push(Binding {
+                        workflow,
                         keys: combo,
                         job: job.into(),
                         profile,
@@ -651,6 +644,29 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn workflows_resolve_in_any_file_order_without_enabling_uploads() {
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F5"},"TaskSettings":{
+            "Description":"Short clip","Job":"ScreenRecorderGIF",
+            "UseDefaultCaptureSettings":false,"CaptureSettings":{"GIFFPS":13},
+            "UseDefaultAfterCaptureJob":false,"AfterCaptureJob":"UploadImageToHost, SaveImageToFile",
+            "UseDefaultDestinations":false,"FileDestination":"FTP"
+        }}]});
+        let global = json!({"DefaultTaskSettings":{"CaptureSettings":{"GIFFPS":10},"FileDestination":"CustomFileUploader"}});
+        let profiles = json!({"CustomUploadersList":[{"RequestURL":"https://demo.invalid"}],"FTPAccountList":[{"Host":"ftp.example.org","Protocol":"FTPS"}]});
+        for docs in [
+            vec![profiles.clone(), global.clone(), keys.clone()],
+            vec![keys, global, profiles],
+        ] {
+            let (cfg, _) = Config::default().merge(docs).unwrap();
+            assert_eq!(cfg.file, Some(0));
+            let clip = cfg.snapshot(Some(&cfg.keys[0]));
+            assert_eq!(clip.file, Some(1));
+            assert!(!clip.auto);
+            assert_eq!((cfg.gif_fps, clip.gif_fps), (10, 13));
+            assert_eq!(cfg.keys[0].workflow.name, "Short clip");
+        }
+    }
     #[test]
     fn providers_follow_task_destinations_and_preserve_ftp_indices() {
         let docs = vec![
