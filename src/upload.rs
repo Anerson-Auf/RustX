@@ -29,48 +29,91 @@ fn field(json: &Value, path: &str) -> Result<String> {
             &node[part]
         };
     }
-    node.as_str()
-        .map(str::to_owned)
-        .context("В ответе сервера нет ссылки по этому JSON-пути")
+    match node {
+        Value::String(s) => Ok(s.to_owned()),
+        Value::Number(n) => Ok(n.to_string()),
+        _ => bail!("В ответе сервера нет ссылки по этому JSON-пути"),
+    }
 }
-fn link(p: &Profile, body: &str) -> Result<String> {
+struct Reply<'a> {
+    text: &'a str,
+    headers: &'a reqwest::header::HeaderMap,
+    url: &'a str,
+}
+fn extract(pattern: &str, group: &str, text: &str) -> Result<String> {
+    ensure!(pattern.len() <= 4096, "Слишком длинное правило Regex");
+    let re = regex::RegexBuilder::new(pattern)
+        .size_limit(2 << 20)
+        .build()
+        .map_err(|_| anyhow::anyhow!("Проверьте синтаксис Regex"))?;
+    let caps = re.captures(text).context("Regex не нашёл совпадений")?;
+    let capture = match group.parse() {
+        Ok(n) => caps.get(n),
+        Err(_) => caps.name(group),
+    };
+    Ok(capture
+        .context("Нет такой группы Regex")?
+        .as_str()
+        .to_owned())
+}
+fn link(p: &Profile, reply: Reply<'_>) -> Result<String> {
     let template = p.field("URL");
     let mut url = String::new();
     if template.is_empty() {
-        url = body.trim().to_owned()
+        url = reply.text.trim().to_owned()
     } else {
+        ensure!(template.len() <= 8192, "Слишком длинный шаблон ссылки");
         let token = Regex::new(
-            r"(?i)\{(json:[^}]+|response|regex:[^}]+)\}|\$(json:[^$]+|response|[0-9]+(?:,[0-9]+)?)\$",
+            r"(?i)\{(json:[^}]+|responseurl|header:[^}]+|response|regex:[^}]+)\}|\$(json:[^$]+|response|[0-9]+(?:,[0-9]+)?)\$",
         )?;
         let mut last = 0;
-        for cap in token.captures_iter(template) {
+        for (i, cap) in token.captures_iter(template).enumerate() {
+            ensure!(i < 32, "Слишком много подстановок в ссылке");
             let span = cap.get(0).unwrap();
             url.push_str(&template[last..span.start()]);
             let key = cap.get(1).or_else(|| cap.get(2)).unwrap().as_str();
-            if key.eq_ignore_ascii_case("response") {
-                url.push_str(body.trim())
-            } else if key.to_ascii_lowercase().starts_with("json:") {
-                url.push_str(&field(
-                    &serde_json::from_str(body).context("Ожидался JSON")?,
-                    &key[5..],
-                )?)
-            } else {
-                let mut parts = key.trim_start_matches("regex:").split([',', '|']);
-                let n = parts
-                    .next()
-                    .unwrap()
-                    .parse::<usize>()?
-                    .checked_sub(1)
-                    .context("Номер Regex начинается с 1")?;
-                let group = parts.next().unwrap_or("0").parse::<usize>()?;
-                let re = Regex::new(p.0["RegexList"][n].as_str().context("Нет правила Regex")?)?;
-                url.push_str(
-                    re.captures(body)
-                        .and_then(|c| c.get(group))
-                        .context("Regex не нашёл ссылку")?
-                        .as_str(),
-                )
+            let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
+            match kind.to_ascii_lowercase().as_str() {
+                "response" => url.push_str(reply.text.trim()),
+                "responseurl" => url.push_str(reply.url),
+                "header" => url.push_str(
+                    reply
+                        .headers
+                        .get(arg)
+                        .and_then(|v| v.to_str().ok())
+                        .context("В ответе нет нужного заголовка")?,
+                ),
+                "json" => url.push_str(&field(
+                    &serde_json::from_str(reply.text).context("Ожидался JSON")?,
+                    arg,
+                )?),
+                "regex"
+                    if !arg
+                        .split(['|', ','])
+                        .next()
+                        .is_some_and(|s| s.parse::<usize>().is_ok()) =>
+                {
+                    let (pattern, group) = arg
+                        .rsplit_once('|')
+                        .filter(|(_, name)| {
+                            name.parse::<usize>().is_ok() || arg.contains(&format!("<{name}>"))
+                        })
+                        .unwrap_or((arg, "0"));
+                    url.push_str(&extract(pattern, group, reply.text)?);
+                }
+                _ => {
+                    let mut parts = if arg.is_empty() { key } else { arg }.split([',', '|']);
+                    let n = parts
+                        .next()
+                        .unwrap()
+                        .parse::<usize>()?
+                        .checked_sub(1)
+                        .context("Номер Regex начинается с 1")?;
+                    let pattern = p.0["RegexList"][n].as_str().context("Нет правила Regex")?;
+                    url.push_str(&extract(pattern, parts.next().unwrap_or("0"), reply.text)?)
+                }
             }
+            ensure!(url.len() <= 8192, "Слишком длинная ссылка");
             last = span.end();
         }
         url.push_str(&template[last..]);
@@ -190,16 +233,57 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
         "Сервер ответил {}",
         response.status()
     );
+    let headers = response.headers().clone();
+    let response_url = response.url().as_str().to_owned();
     let mut out = String::new();
     response.take(1_048_577).read_to_string(&mut out)?;
     ensure!(out.len() <= 1_048_576, "Ответ сервера больше 1 МБ");
-    link(p, &out)
+    link(
+        p,
+        Reply {
+            text: &out,
+            headers: &headers,
+            url: &response_url,
+        },
+    )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     use std::{io::Write, net::TcpListener};
+    fn link(p: &Profile, text: &str) -> Result<String> {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("location", "https://example.org/i".parse().unwrap());
+        super::link(
+            p,
+            Reply {
+                text,
+                headers: &headers,
+                url: "https://example.org/original",
+            },
+        )
+    }
+    #[test]
+    fn named_groups_headers_and_numeric_ids() {
+        for (tpl, response) in [
+            ("{header:location}", ""),
+            (
+                r"{regex:src=(?<link>\S+)|link}",
+                "src=https://example.org/i",
+            ),
+            (r"{regex:src=(\S+)|1}", "src=https://example.org/i"),
+            ("$1,1$", "src=https://example.org/i"),
+        ] {
+            let p = Profile(json!({"URL":tpl,"RegexList":[r"src=(\S+)"]}));
+            assert_eq!(link(&p, response).unwrap(), "https://example.org/i")
+        }
+        let p = Profile(json!({"URL":"https://example.org/{json:id}"}));
+        assert_eq!(
+            link(&p, r#"{"id":123}"#).unwrap(),
+            "https://example.org/123"
+        );
+    }
     #[test]
     fn response_templates() {
         for tpl in [
