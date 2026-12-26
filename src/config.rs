@@ -59,37 +59,57 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
         ))
     })?;
     let p = Profile(v);
-    p.endpoint()?;
-    for key in ["Headers", "Parameters", "Arguments"] {
-        ensure!(
-            p.0[key].is_null()
-                || p.0[key]
-                    .as_object()
-                    .is_some_and(|o| o.values().all(Value::is_string)),
-            tr_format!(
-                "{key} needs text keys and values",
-                "В поле {key} нужны текстовые пары ключ и значение"
-            )
-        );
-    }
-    ensure!(
-        matches!(
-            p.field("RequestMethod").to_ascii_uppercase().as_str(),
-            "" | "GET" | "PUT" | "POST" | "PATCH"
-        ),
-        tr!("Unsupported method", "Метод не поддерживается")
-    );
+    p.validate()?;
     Ok(p)
 }
 impl Profile {
-    pub fn export(&self, path: &Path) -> Result<()> {
+    fn validate(&self) -> Result<()> {
         self.endpoint()?;
+        for key in ["Headers", "Parameters", "Arguments"] {
+            ensure!(
+                self.0[key].is_null()
+                    || self.0[key]
+                        .as_object()
+                        .is_some_and(|o| o.values().all(Value::is_string)),
+                tr_format!(
+                    "{key} needs text keys and values",
+                    "В поле {key} нужны текстовые пары ключ и значение"
+                )
+            );
+        }
+        ensure!(
+            (self.0["RequestMethod"].is_null() || self.0["RequestMethod"].is_string())
+                && matches!(
+                    self.field("RequestMethod").to_ascii_uppercase().as_str(),
+                    "" | "GET" | "PUT" | "POST" | "PATCH"
+                ),
+            tr!("Unsupported method", "Метод не поддерживается")
+        );
+        Ok(())
+    }
+
+    pub fn json(&self) -> String {
+        let pretty = serde_json::to_string_pretty(&self.0).unwrap();
+        if pretty.len() > MAX as usize {
+            self.0.to_string()
+        } else {
+            pretty
+        }
+    }
+
+    pub fn export(&self, path: &Path) -> Result<()> {
+        self.validate()?;
+        let json = self.json();
+        ensure!(
+            json.len() <= MAX as usize,
+            tr!("Profile exceeds 8 MB", "Профиль больше 8 МБ")
+        );
         let path = path.with_extension("sxcu");
         let dir = path
             .parent()
             .context(tr!("Choose a folder", "Укажите папку"))?;
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut f, &self.0)?;
+        f.write_all(json.as_bytes())?;
         f.as_file().sync_all()?;
         f.persist_noclobber(path).context(tr!(
             "Could not save this profile. Choose an unused file name",
@@ -263,13 +283,13 @@ impl Config {
         f.persist(dir.join("config.dpapi"))?;
         Ok(())
     }
-    fn add(&mut self, p: Profile) -> Option<usize> {
-        p.endpoint().ok()?;
+    fn add(&mut self, p: Profile) -> Result<usize> {
+        p.validate()?;
         if let Some(i) = self.profiles.iter().position(|v| v.0 == p.0) {
-            return Some(i);
+            return Ok(i);
         }
         self.profiles.push(p);
-        Some(self.profiles.len() - 1)
+        Ok(self.profiles.len() - 1)
     }
     pub fn import(self, path: &Path) -> Result<(Self, String)> {
         let mut docs = vec![];
@@ -313,7 +333,17 @@ impl Config {
                 }
             }
         } else {
-            docs.push(parse(fs::File::open(path)?)?)
+            let doc = parse(fs::File::open(path)?)?;
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("sxcu"))
+            {
+                ensure!(
+                    doc.get("RequestURL").is_some(),
+                    tr!("Invalid RequestURL", "Неверный RequestURL")
+                );
+            }
+            docs.push(doc)
         }
         self.merge(docs)
     }
@@ -327,17 +357,16 @@ impl Config {
         let mut upload = false;
         for v in &docs {
             if v.get("RequestURL").is_some() {
-                let i = self
-                    .add(Profile(v.clone()))
-                    .context(tr!("Invalid RequestURL", "Неверный RequestURL"))?;
-                let dest = v["DestinationType"].as_str().unwrap_or("");
-                if dest.is_empty() || dest == "None" || dest.contains("ImageUploader") {
+                let i = self.add(Profile(v.clone()))?;
+                let dest = v["DestinationType"].as_str().unwrap_or("").trim();
+                let has = |kind| dest.split(',').any(|item| item.trim() == kind);
+                if dest.is_empty() || dest == "None" || has("ImageUploader") {
                     self.image = Some(i)
                 }
-                if dest.is_empty() || dest == "None" || dest.contains("FileUploader") {
+                if dest.is_empty() || dest == "None" || has("FileUploader") {
                     self.file = Some(i)
                 }
-                if dest.contains("TextUploader") {
+                if has("TextUploader") {
                     self.text = Some(i)
                 }
             } else if let Some(list) = v["CustomUploadersList"]
@@ -350,15 +379,16 @@ impl Config {
                 );
                 indices = list
                     .iter()
-                    .map(|raw| self.add(Profile(raw.clone())))
+                    .map(|raw| self.add(Profile(raw.clone())).ok())
                     .collect();
                 skipped += indices.iter().filter(|v| v.is_none()).count()
                     + v["FTPAccountList"].as_array().map_or(0, Vec::len);
                 let pick = |key: &str| {
-                    indices
-                        .get(v[key].as_u64().unwrap_or(0) as usize)
-                        .copied()
-                        .flatten()
+                    let index = match v.get(key) {
+                        None => 0,
+                        Some(value) => usize::try_from(value.as_u64()?).ok()?,
+                    };
+                    indices.get(index).copied().flatten()
                 };
                 self.image = pick("CustomImageUploaderSelected");
                 self.file = pick("CustomFileUploaderSelected");
@@ -373,6 +403,10 @@ impl Config {
             }
         }
         for v in &docs {
+            // A standalone uploader may contain extension fields named like app settings.
+            if v.get("RequestURL").is_some() {
+                continue;
+            }
             if let Some(t) = v.get("DefaultTaskSettings") {
                 let img = &t["ImageSettings"];
                 match img["ImageFormat"].as_str() {
@@ -493,6 +527,104 @@ mod tests {
         );
         assert_eq!(cfg.merge(docs).unwrap().0.profiles.len(), 2);
     }
+    #[test]
+    fn sxcu_export_is_readable_at_the_import_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.sxcu");
+        let mut v = json!({"RequestURL":"https://demo.invalid", "Extra":""});
+        v["Extra"] = Value::String("x".repeat(MAX as usize - v.to_string().len()));
+        let p = parse_profile(&v.to_string()).unwrap();
+        p.export(&path).unwrap();
+        assert!(path.metadata().unwrap().len() <= MAX);
+        assert_eq!(Config::default().import(&path).unwrap().0.profiles[0].0, v);
+    }
+
+    #[test]
+    fn sxcu_invalid_indices_never_redirect_to_another_server() {
+        let profiles = json!({
+            "CustomUploadersList":[
+                {"RequestURL":"https://first.invalid"},
+                {"RequestURL":""},
+                {"RequestURL":"https://second.invalid"},
+                {"RequestURL":"https://second.invalid"}
+            ],
+            "CustomImageUploaderSelected":-1,
+            "CustomFileUploaderSelected":1,
+            "CustomTextUploaderSelected":3
+        });
+        let keys = json!({"Hotkeys":[
+            {"TaskSettings":{"Job":"LastRegion","OverrideCustomUploader":true,"CustomUploaderIndex":2},
+             "HotkeyInfo":{"Hotkey":"Control, F6"}},
+            {"TaskSettings":{"Job":"ScreenRecorder","OverrideCustomUploader":true,"CustomUploaderIndex":1},
+             "HotkeyInfo":{"Hotkey":"Control, F7"}}
+        ]});
+        let (cfg, _) = Config::default().merge(vec![keys, profiles]).unwrap();
+        assert_eq!((cfg.image, cfg.file, cfg.text), (None, None, Some(1)));
+        assert_eq!(cfg.profiles.len(), 2);
+        assert_eq!(cfg.keys.len(), 1);
+        assert_eq!(cfg.keys[0].profile, Some(1));
+    }
+
+    #[test]
+    fn sxcu_unknown_fields_stay_in_profile_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.sxcu");
+        let original = json!({
+            "RequestURL": "https://demo.invalid/private/path?key=fictional",
+            "RequestMethod": "PATCH",
+            "DestinationType": "ImageUploader, TextUploader",
+            "Headers": {"Authorization": "demo-only"},
+            "Arguments": {"caption": "{input}"},
+            "URL": "https://demo.invalid/{json:id}",
+            "Hotkeys": [],
+            "DefaultTaskSettings": {"ImageSettings": {"ImageFormat": "JPEG"}},
+            "Extra": {"a": [1, false]}
+        });
+        let p = parse_profile(&original.to_string()).unwrap();
+        p.export(&path).unwrap();
+        let saved = fs::read(&path).unwrap();
+        let cfg = Config {
+            auto: true,
+            ..Config::default()
+        };
+        let key_count = cfg.keys.len();
+        let (cfg, _) = cfg.import(&path).unwrap();
+        assert_eq!(cfg.keys.len(), key_count);
+        assert_eq!(cfg.format, "PNG");
+        assert!(!cfg.auto);
+        assert_eq!((cfg.image, cfg.file, cfg.text), (Some(0), None, Some(0)));
+        assert_eq!(cfg.profiles[0].name(), "https://demo.invalid");
+        assert_eq!(cfg.profiles[0].0, original);
+        let (cfg, _) = cfg.import(&path).unwrap();
+        assert_eq!(cfg.profiles.len(), 1);
+        assert_eq!(fs::read(path).unwrap(), saved);
+    }
+
+    #[test]
+    fn sxcu_rejects_settings_and_invalid_profiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("input.SXCU");
+        for doc in [
+            json!({"Hotkeys":[]}),
+            json!({"RequestURL":"https://demo.invalid", "Headers":["bad"]}),
+            json!({"RequestURL":"https://demo.invalid", "RequestMethod":"DELETE"}),
+            json!({"RequestURL":"https://demo.invalid", "RequestMethod":123}),
+            json!({"RequestURL":"file:///test"}),
+            json!({"RequestURL":"https://user:test@demo.invalid"}),
+        ] {
+            fs::write(&path, doc.to_string()).unwrap();
+            assert!(Config::default().import(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn sxcu_does_not_guess_destinations_from_partial_names() {
+        let cfg = Config::default().merge(vec![json!({
+            "RequestURL":"https://demo.invalid","DestinationType":"NotImageUploader, TextUploader"
+        })]).unwrap().0;
+        assert_eq!((cfg.image, cfg.file, cfg.text), (None, None, Some(0)));
+    }
+
     #[test]
     fn sxcu_roundtrip_does_not_replace_existing_files() {
         let dir = tempfile::tempdir().unwrap();

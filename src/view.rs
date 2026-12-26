@@ -1252,7 +1252,7 @@ impl Render for Shell {
                "Name":"","RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
                "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"
             }));
-            let json = serde_json::to_string_pretty(&value).unwrap();
+            let json = config::Profile(value).json();
             self.draft = Some((
                 i,
                 cx.new(|cx| {

@@ -12,6 +12,8 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 
 Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
 
+A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts pointing to a skipped uploader are skipped too.
+
 ## Actions
 
 The default task can copy an image, file path, folder path, OCR text or QR contents, pin the image, reveal the file and save a thumbnail. The clipboard holds one result at a time. After upload, RustX can copy the link and display a QR code. Automatic uploads always require a separate opt-in. Audio input is selected locally and is never enabled by an import.
@@ -21,6 +23,8 @@ The default task can copy an image, file path, folder path, OCR text or QR conte
 Choose **New** or click the pencil to edit JSON. **Export .sxcu** saves the current profile, including unknown fields, to a new file. Credentials appear in plain text in both the editor and exported files. Choose a new name to avoid overwriting an existing file.
 
 Assign a profile to images, files or text. In Settings, the server button beside a shortcut cycles through individual profiles and the default destination.
+
+The profile size limit is 8 MiB. RustX exports compact JSON when indentation would push the file over this limit.
 
 ## Requests and responses
 
