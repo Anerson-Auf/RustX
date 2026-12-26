@@ -283,6 +283,32 @@ mod tests {
         assert!(newer("v999.0.0").unwrap().is_some());
     }
     #[test]
+    #[ignore = "requires a signed newer RustX release and an isolated installer layout"]
+    fn stage_private_release_and_cancel() {
+        let target = std::env::var("RUSTX_TEST_RELEASE").expect("expected newer version");
+        let dir = directory().unwrap();
+        assert_eq!(dir.file_name().unwrap(), "update-probe");
+        assert_eq!(std::env::current_exe().unwrap(), dir.join("rustx.exe"));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let latest = rt.block_on(check(true)).unwrap().unwrap();
+        assert_eq!(latest, target);
+        let (sender, progress) = watch::channel(UpdateProgress::Connecting);
+        let apply = rt.block_on(prepare(latest, sender)).unwrap();
+        assert!(matches!(*progress.borrow(), UpdateProgress::Verifying));
+        let staging_count = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(".rustx-"))
+                .count()
+        };
+        assert_eq!(staging_count(), 1);
+        drop(apply);
+        assert_eq!(staging_count(), 0);
+    }
+    #[test]
     fn accepts_only_the_exact_payload_signed_by_release_ps1() {
         let version = Version::new(0, 0, 0);
         let fixture = b"RustX verification fixture";
