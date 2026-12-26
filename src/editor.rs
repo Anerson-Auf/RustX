@@ -310,6 +310,13 @@ fn draw_text(
         x += m.advance_width.round() as i32;
     }
 }
+pub fn clear_transparent(img: &mut RgbaImage) {
+    for p in img.pixels_mut() {
+        if p.0[3] == 0 {
+            p.0 = [0; 4];
+        }
+    }
+}
 pub fn render(mut img: RgbaImage) -> Arc<RenderImage> {
     for p in img.pixels_mut() {
         if p.0[3] == 0 {
@@ -392,11 +399,7 @@ impl Scene {
                 p.0[3] = p.0[3].min(a);
             }
         }
-        for p in img.pixels_mut() {
-            if p.0[3] == 0 {
-                p.0 = [0; 4];
-            }
-        }
+        clear_transparent(&mut img);
         img
     }
 }

@@ -44,12 +44,16 @@ pub fn save_scene(scene: &Scene, cfg: &Config) -> Result<PathBuf> {
             .any(|m| matches!(m.tool, Tool::Cut | Tool::Lift(_)))
         || rgba.pixels().any(|p| p.0[3] != 255)
     {
-        save_alpha(rgba, cfg)
+        write_png(rgba, cfg)
     } else {
         save(image::DynamicImage::ImageRgba8(rgba).into_rgb8(), cfg)
     }
 }
-pub fn save_alpha(img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
+pub fn save_alpha(mut img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
+    crate::editor::clear_transparent(&mut img);
+    write_png(img, cfg)
+}
+fn write_png(img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
     let path = output(&cfg.folder, "png")?;
     let mut tmp = tempfile::NamedTempFile::new_in(&cfg.folder)?;
     let mut writer = BufWriter::new(tmp.as_file_mut());

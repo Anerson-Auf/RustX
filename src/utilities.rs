@@ -56,7 +56,7 @@ pub fn read(path: &Path) -> Result<RgbaImage> {
     limits.max_image_height = Some(size.1);
     limits.max_alloc = Some(128 << 20);
     reader.limits(limits);
-    let frame = reader.decode()?.into_rgba8();
+    let mut frame = reader.decode()?.into_rgba8();
     ensure!(
         frame.dimensions() == size,
         tr!(
@@ -64,6 +64,8 @@ pub fn read(path: &Path) -> Result<RgbaImage> {
             "Файл изменился во время чтения"
         )
     );
+    // Drop invisible RGB before resampling or converting to an opaque format.
+    crate::editor::clear_transparent(&mut frame);
     Ok(frame)
 }
 fn join(paths: &[PathBuf], vertical: bool) -> Result<RgbaImage> {
@@ -236,6 +238,39 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hidden_rgb_does_not_reappear_in_local_exports() {
+        let export = |op, hidden| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("input.png");
+            let mut input = RgbaImage::from_pixel(8, 8, image::Rgba([1, 2, 3, 255]));
+            input[(2, 2)] = image::Rgba(hidden);
+            input.save(&path).unwrap();
+            let cfg = Config {
+                folder: dir.path().to_owned(),
+                ..Default::default()
+            };
+            let Output::File(out) = apply(op, &[path], &cfg).unwrap() else {
+                panic!()
+            };
+            image::open(out).unwrap().into_rgba8()
+        };
+        for op in [
+            Operation::Convert,
+            Operation::Strip,
+            Operation::Half,
+            Operation::Invert,
+        ] {
+            let a = export(op, [90, 201, 88, 0]);
+            let b = export(op, [0; 4]);
+            assert!(
+                a == b,
+                "a transparent source pixel affected the exported file"
+            );
+            assert!(a.pixels().all(|p| p[3] != 0 || p.0 == [0; 4]));
+        }
+    }
+
     #[test]
     fn joins_and_compares_pixels_in_selection_order() {
         let dir = tempfile::tempdir().unwrap();
