@@ -148,8 +148,18 @@ pub fn devices() -> Result<Vec<String>> {
 pub struct Recording {
     child: Child,
     path: PathBuf,
+    started: Instant,
 }
 impl Recording {
+    pub fn elapsed(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn finished(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
     pub fn start(rect: Rect, cfg: &Config, gif: bool) -> Result<Self> {
         let path = output(&cfg.folder, if gif { "gif" } else { "mp4" })?;
         let size = format!("{}x{}", rect.w & !1, rect.h & !1);
@@ -162,7 +172,12 @@ impl Recording {
             "-f",
             "gdigrab",
             "-framerate",
-            if gif { "10" } else { "30" },
+            &if gif {
+                cfg.gif_fps.clamp(1, 30)
+            } else {
+                cfg.video_fps.clamp(1, 60)
+            }
+            .to_string(),
             "-draw_mouse",
             if cfg.cursor { "1" } else { "0" },
             "-offset_x",
@@ -185,9 +200,15 @@ impl Recording {
                 &format!("audio={device}"),
             ]);
         }
-        Self::encode(cmd, path, gif, audio.is_some())
+        Self::encode(cmd, path, gif, audio.is_some(), cfg.record_ms)
     }
-    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool) -> Result<Self> {
+    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool, limit: u32) -> Result<Self> {
+        if limit > 0 {
+            cmd.args([
+                "-t",
+                &format!("{:.3}", limit.clamp(1000, 3_600_000) as f64 / 1000.),
+            ]);
+        }
         if audio && !gif {
             cmd.args([
                 "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k",
@@ -212,6 +233,7 @@ impl Recording {
                 "+frag_keyframe+empty_moov",
             ]);
         }
+        let started = Instant::now();
         let mut child = cmd
             .arg(&path)
             .stdin(Stdio::piped())
@@ -230,7 +252,11 @@ impl Recording {
                 "FFmpeg не смог начать запись"
             )
         );
-        Ok(Self { child, path })
+        Ok(Self {
+            child,
+            path,
+            started,
+        })
     }
     pub fn stop(mut self) -> Result<PathBuf> {
         if let Some(mut pipe) = self.child.stdin.take() {
@@ -309,8 +335,16 @@ mod tests {
                     "5",
                 ]);
             }
-            let rec = Recording::encode(cmd, path, gif, !gif).unwrap();
-            thread::sleep(Duration::from_millis(650));
+            let mut rec =
+                Recording::encode(cmd, path, gif, !gif, if gif { 1000 } else { 0 }).unwrap();
+            if gif {
+                while !rec.finished() && rec.elapsed() < 4 {
+                    thread::sleep(Duration::from_millis(100))
+                }
+                assert!(rec.finished());
+            } else {
+                thread::sleep(Duration::from_millis(650));
+            }
             let saved = rec.stop().unwrap();
             let out = fs::read(&saved).unwrap();
             let cfg = Config {

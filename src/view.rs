@@ -831,6 +831,69 @@ impl Shell {
             .flex_1()
             .child(div().id("utilities").overflow_y_scroll().child(content))
     }
+    fn recording_settings(&self, cx: &Cx) -> Div {
+        let cfg = &self.config;
+        let mut block = col()
+            .mt_3()
+            .gap_1()
+            .child(title(tr!("Recording", "Запись")));
+        for (gif, label, current, rates) in [
+            (false, "MP4", cfg.video_fps, [15, 24, 30, 60]),
+            (true, "GIF", cfg.gif_fps, [5, 10, 15, 20]),
+        ] {
+            let mut options = row().gap_1().flex_wrap();
+            for fps in rates {
+                options = options.child(chip(
+                    cx,
+                    (label, fps as usize),
+                    fps.to_string(),
+                    current == fps,
+                    move |s, cx| {
+                        if gif {
+                            s.config.gif_fps = fps
+                        } else {
+                            s.config.video_fps = fps
+                        }
+                        s.save(cx)
+                    },
+                ));
+            }
+            block = block.child(
+                line()
+                    .flex_wrap()
+                    .child(format!("{label} · {current} FPS"))
+                    .child(options),
+            );
+        }
+        let mut options = row().gap_1().flex_wrap();
+        for seconds in [0, 3, 5, 10, 30, 60] {
+            let name = if seconds == 0 {
+                tr!("Manual", "Вручную").to_owned()
+            } else {
+                tr_format!("{seconds} s", "{seconds} с")
+            };
+            options = options.child(chip(
+                cx,
+                ("limit", seconds as usize),
+                name,
+                cfg.record_ms == seconds * 1000,
+                move |s, cx| {
+                    s.config.record_ms = seconds * 1000;
+                    s.save(cx)
+                },
+            ));
+        }
+        let label = if cfg.record_ms == 0 {
+            tr!("Stop", "Остановка").to_owned()
+        } else {
+            tr_format!(
+                "Stop after {} s",
+                "Остановка через {} с",
+                cfg.record_ms as f64 / 1000.
+            )
+        };
+        block.child(line().flex_wrap().child(label).child(options))
+    }
     fn audio_settings(&self, cx: &Cx) -> Div {
         let c = &self.config;
         let mut inputs = col().gap_1().child(
@@ -1120,6 +1183,7 @@ impl Shell {
                 c.cursor,
                 |c| c.cursor = !c.cursor,
             ))
+            .child(self.recording_settings(cx))
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
             .child(toggle(
@@ -1373,11 +1437,17 @@ impl Render for Shell {
                         )
                     },
                 ))
-        } else if self.recording.is_some() {
+        } else if let Some(recording) = &self.recording {
+            let seconds = recording.elapsed();
+            let timer = format!("{:02}:{:02}", seconds / 60, seconds % 60);
             nav = nav.child(
-                btn(cx, "stop", tr!("Stop", "Стоп"), I::Square, |s, cx| {
-                    s.capture("ScreenRecorder", None, cx)
-                })
+                btn(
+                    cx,
+                    "stop",
+                    tr_format!("Stop · {timer}", "Стоп · {timer}"),
+                    I::Square,
+                    |s, cx| s.capture("ScreenRecorder", None, cx),
+                )
                 .text_color(rgb(0xff7777)),
             )
         } else {

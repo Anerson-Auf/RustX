@@ -770,7 +770,30 @@ impl Shell {
                     },
                     move |s, rec, cx| {
                         s.recording_profile = profile;
+                        let pid = rec.pid();
                         s.recording = Some(rec);
+                        cx.spawn(async move |weak, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(500))
+                                    .await;
+                                let Ok(true) = weak.update(cx, |s, cx| {
+                                    let Some(rec) = s.recording.as_mut().filter(|r| r.pid() == pid)
+                                    else {
+                                        return false;
+                                    };
+                                    if rec.finished() && !s.busy {
+                                        s.capture("ScreenRecorder", None, cx);
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                }) else {
+                                    break;
+                                };
+                            }
+                        })
+                        .detach();
                         s.message(
                             tr!(
                                 "Recording · press Stop to save",
