@@ -133,6 +133,17 @@ fn image_coordinate(pos: i32, length: i32, zoom: f32, boundary: bool) -> i32 {
     }
 }
 
+fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
+    // A one-pixel stroke along an exclusive edge belongs inside the frame.
+    if start.0 == frame.w && end.0 == frame.w {
+        end.0 -= 1;
+    }
+    if start.1 == frame.h && end.1 == frame.h {
+        end.1 -= 1;
+    }
+    end
+}
+
 struct Selection {
     scene: Scene,
     preview: Option<Arc<RenderImage>>,
@@ -593,7 +604,7 @@ impl Selection {
                         m.points.push(p)
                     }
                 } else {
-                    m.points[1] = p
+                    m.points[1] = drag_endpoint(m.points[0], p, self.desktop)
                 }
             }
             Drag::Move(start, m, index) => {
@@ -1178,7 +1189,7 @@ impl Render for Selection {
 #[cfg(test)]
 mod tests {
     use super::{
-        Choice, Finish, History, Input, Mark, Rect, Remembered, Scene, Tool, editor,
+        Choice, Finish, History, Input, Mark, Rect, Remembered, Scene, Tool, drag_endpoint, editor,
         image_coordinate,
     };
 
@@ -1219,6 +1230,20 @@ mod tests {
         assert_eq!(image_coordinate(199, 100, 2., true), 100);
         assert_eq!(image_coordinate(99, 100, 1., false), 99);
         assert_eq!(image_coordinate(-1, 100, 1., true), 0);
+
+        scene.marks.clear();
+        let frame = scene.crop.bounds();
+        for start in [(last.0, 0), (0, last.1)] {
+            scene.marks.push(Mark {
+                tool: Tool::Hide,
+                points: vec![start, drag_endpoint(start, last, frame)],
+                ..scene.crop.clone()
+            });
+        }
+        let out = scene.flatten();
+        assert_eq!(out[(99, 54)].0, [16, 17, 20, 255]);
+        assert_eq!(out[(53, 79)].0, [16, 17, 20, 255]);
+        assert_eq!(out[(98, 78)].0, [90, 68, 51, 255]);
     }
 
     #[test]
