@@ -43,6 +43,14 @@ foreach ($path in @($binary,$setup)) {
     if ($file.Length -lt 1MB -or $file.Length -gt 256MB -or $file.LinkType) { throw 'Unexpected release file' }
 }
 if ([Diagnostics.FileVersionInfo]::GetVersionInfo($binary).ProductVersion -cne $Version) { throw 'Wrong executable version' }
+$visibility = gh repo view $repo --json visibility --jq '.visibility'
+if ($visibility -cnotin @('PUBLIC', 'PRIVATE', 'INTERNAL')) { throw 'Unknown repository visibility' }
+if ($visibility -ceq 'PUBLIC') {
+    foreach ($path in $setup,$binary) {
+        gh attestation verify $path --repo $repo --source-ref "refs/tags/$tag" --source-digest $Commit --signer-workflow "$repo/.github/workflows/windows-release.yml" --deny-self-hosted-runners
+        if ($LASTEXITCODE) { throw "Cannot verify build provenance for $path" }
+    }
+}
 Assert-CandidateRevision
 & "$PSScriptRoot/signing.ps1" -Version $Version -Binary $binary
 $paths = @($setup,$binary,"$binary.sig")

@@ -96,7 +96,7 @@ Change shortcuts in Settings if another app has registered them. You can assign 
 
 Screenshots go to `Pictures\RustX` by default. History stores the last 100 paths and links. Removing a history entry leaves the file on disk. Windows DPAPI protects settings and history in `%LOCALAPPDATA%\RustX\config.dpapi`.
 
-Private updates require [GitHub CLI](https://cli.github.com/) signed in with `gh auth login` and access to this repository. Installed copies check for updates at startup. Click the update button to download the new executable, verify its signature and restart. RustX restores the previous version if startup fails.
+In-app updates use [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`. Installed copies check for updates at startup. Click the update button to download the new executable, verify its signature and restart. RustX restores the previous version if startup fails. You can also download the latest installer from Releases.
 
 </details>
 

@@ -1,0 +1,12 @@
+name = "RustX"
+repository = "https://github.com/Anerson-Auf/RustX"
+description = "Capture and annotate screenshots, redact sensitive areas and stitch scrolling pages on Windows. GIF and MP4 recording needs FFmpeg. Uploads are optional."
+category = "productivity"
+gui = true
+icon = "https://raw.githubusercontent.com/Anerson-Auf/RustX/HEAD/assets/icon.png"
+keywords = ["ShareX", "SXCU", "screen capture", "hotkeys", "clipboard", "image editor"]
+
+[install.windows]
+type = "exe"
+asset_pattern = "RustX-*-windows-x64-setup.exe"
+arches = ["x86_64"]
