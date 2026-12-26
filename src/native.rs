@@ -70,7 +70,7 @@ pub fn overlay(id: isize, r: Rect) {
         SetForegroundWindow(id as _);
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -78,6 +78,19 @@ pub struct Rect {
     pub h: i32,
 }
 impl Rect {
+    pub fn validate(self) -> Result<()> {
+        let d = desktop();
+        ensure!(
+            self.w > 1
+                && self.h > 1
+                && self.x >= d.x
+                && self.y >= d.y
+                && self.x.saturating_add(self.w) <= d.x + d.w
+                && self.y.saturating_add(self.h) <= d.y + d.h,
+            "Границы экрана изменились. Выберите область заново"
+        );
+        Ok(())
+    }
     pub fn from_points(a: (i32, i32), b: (i32, i32)) -> Self {
         Self {
             x: a.0.min(b.0),
@@ -129,6 +142,126 @@ pub fn monitor() -> Rect {
     }
     Rect::clip(info.rcMonitor)
 }
+#[derive(Clone)]
+pub enum CaptureSource {
+    Display(Rect),
+    Window {
+        handle: isize,
+        pid: u32,
+        title: String,
+    },
+}
+impl CaptureSource {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Display(r) => format!("Монитор · {} × {} · ({}, {})", r.w, r.h, r.x, r.y),
+            Self::Window { title, .. } => title.clone(),
+        }
+    }
+    pub fn current(&self) -> Result<Rect> {
+        match self {
+            Self::Window { handle, pid, .. } => unsafe {
+                let hwnd = *handle as HWND;
+                let mut owner = 0;
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                ensure!(
+                    owner == *pid
+                        && IsWindowVisible(hwnd) != 0
+                        && IsIconic(hwnd) == 0
+                        && GetForegroundWindow() == hwnd,
+                    "Выбранное окно больше не активно"
+                );
+                active()
+            },
+            Self::Display(r) => {
+                r.validate()?;
+                Ok(*r)
+            }
+        }
+    }
+    pub fn activate(&self) -> Result<Rect> {
+        match self {
+            Self::Display(r) => {
+                r.validate()?;
+                Ok(*r)
+            }
+            Self::Window { handle, pid, .. } => unsafe {
+                let hwnd = *handle as HWND;
+                let mut owner = 0;
+                GetWindowThreadProcessId(hwnd, &mut owner);
+                ensure!(
+                    owner == *pid && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0,
+                    "Окно закрыто или свёрнуто"
+                );
+                SetForegroundWindow(hwnd);
+                ensure!(
+                    GetForegroundWindow() == hwnd,
+                    "Не удалось вывести окно на передний план"
+                );
+                active()
+            },
+        }
+    }
+}
+pub fn sources(own: isize) -> Vec<CaptureSource> {
+    unsafe extern "system" fn display(_: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> i32 {
+        unsafe {
+            let out = &mut *(data as *mut Vec<CaptureSource>);
+            out.push(CaptureSource::Display(Rect::clip(*r)));
+        }
+        1
+    }
+    unsafe extern "system" fn window(hwnd: HWND, data: LPARAM) -> i32 {
+        unsafe {
+            let (own, out) = &mut *(data as *mut (isize, Vec<CaptureSource>));
+            if hwnd as isize == *own
+                || IsWindowVisible(hwnd) == 0
+                || IsIconic(hwnd) != 0
+                || GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0
+            {
+                return 1;
+            }
+            let mut cloaked: u32 = 0;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast(),
+                size_of::<u32>() as u32,
+            );
+            if cloaked != 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 512];
+            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if n > 0 {
+                let mut pid = 0;
+                GetWindowThreadProcessId(hwnd, &mut pid);
+                let title = String::from_utf16_lossy(&buf[..n as usize]);
+                out.push(CaptureSource::Window {
+                    handle: hwnd as isize,
+                    pid,
+                    title,
+                });
+            }
+        }
+        1
+    }
+    let mut list = (own, Vec::<CaptureSource>::new());
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(display),
+            (&mut list.1 as *mut Vec<CaptureSource>) as isize,
+        );
+        EnumWindows(
+            Some(window),
+            (&mut list as *mut (isize, Vec<CaptureSource>)) as isize,
+        );
+    }
+    list.1
+}
+
 pub fn active() -> Result<Rect> {
     let mut rect = RECT::default();
     unsafe {

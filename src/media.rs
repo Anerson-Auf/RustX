@@ -23,7 +23,10 @@ fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
 pub fn capture(area: Option<Rect>, cfg: &Config) -> Result<PathBuf> {
     thread::sleep(Duration::from_millis(170 + cfg.delay as u64 * 1000));
     let rect = match area {
-        Some(r) => r,
+        Some(r) => {
+            r.validate()?;
+            r
+        }
         None => native::active()?,
     };
     let frame = native::grab(rect, cfg.cursor)?;

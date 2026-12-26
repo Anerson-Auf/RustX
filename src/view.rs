@@ -126,6 +126,8 @@ fn label(job: &str) -> &'static str {
         "PinToScreen" => "Закрепление",
         "ScreenRecorder" => "Запись MP4",
         "Monitor" => "Монитор",
+        "CustomRegion" => "Сохранённая область",
+        "WindowMenu" => "Окна и мониторы",
         "ScanQR" => "Прочитать QR",
         "ColorPicker" => "Пипетка",
         "QRCode" => "Создать QR",
@@ -158,6 +160,51 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
 }
 impl Shell {
     fn home(&self, cx: &Cx) -> Div {
+        if let Some(sources) = &self.sources {
+            let mut list = col().flex_1().id("targets").overflow_y_scroll();
+            for (i, target) in sources.iter().enumerate() {
+                let name = target.label();
+                let target = target.clone();
+                let glyph = match &target {
+                    native::CaptureSource::Window { .. } => I::AppWindow,
+                    _ => I::Monitor,
+                };
+                list = list.child(
+                    button(cx, ("source", i), name.clone(), move |s, cx| {
+                        s.capture_source(target.clone(), cx)
+                    })
+                    .justify_start()
+                    .child(icon(glyph))
+                    .child(div().truncate().child(name)),
+                );
+            }
+            return col()
+                .flex_1()
+                .gap_2()
+                .child(
+                    row()
+                        .child(title("Окна и мониторы"))
+                        .child(div().flex_1())
+                        .child(tool(
+                            cx,
+                            "refresh-targets",
+                            "Обновить список",
+                            I::RefreshCw,
+                            |s, cx| s.choose_source(cx),
+                        ))
+                        .child(tool(
+                            cx,
+                            "close-targets",
+                            "Закрыть список",
+                            I::X,
+                            |s, cx| {
+                                s.sources = None;
+                                s.message("", cx)
+                            },
+                        )),
+                )
+                .child(list);
+        }
         let mut actions = row().gap_2().flex_wrap();
         for (job, i) in [
             ("RectangleRegion", I::Scan),
@@ -203,6 +250,13 @@ impl Shell {
             .child(btn(cx, "monitor", "Монитор", I::Monitor, |s, cx| {
                 s.capture("Monitor", None, cx)
             }))
+            .child(tool(
+                cx,
+                "choose-target",
+                "Выбрать окно или монитор",
+                I::Ellipsis,
+                |s, cx| s.choose_source(cx),
+            ))
             .child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
                 s.capture("ScreenRecorderGIF", None, cx)
             }))
@@ -619,6 +673,36 @@ impl Shell {
             )
             .child(line().child("Формат").child(formats))
             .child(
+                line().flex_wrap().child("Сохранённая область").child(
+                    row()
+                        .gap_1()
+                        .when_some(self.config.region, |b, r| {
+                            b.child(btn(
+                                cx,
+                                "region",
+                                format!("{} × {} · {}, {}", r.w, r.h, r.x, r.y),
+                                I::Scan,
+                                |s, cx| s.capture("CustomRegion", None, cx),
+                            ))
+                        })
+                        .child(btn(
+                            cx,
+                            "set-region",
+                            "Из последнего выделения",
+                            I::Pin,
+                            |s, cx| {
+                                if let Some(r) = s.last {
+                                    s.config.region = Some(r);
+                                    s.save(cx);
+                                    s.message("Координаты сохранены", cx)
+                                } else {
+                                    s.fail("Сначала выделите область экрана", cx)
+                                }
+                            },
+                        )),
+                ),
+            )
+            .child(
                 line().child("Серия снимков").child(
                     row()
                         .child(btn(
@@ -724,6 +808,7 @@ impl Shell {
                         | "ActiveWindow"
                         | "Monitor"
                         | "LastRegion"
+                        | "CustomRegion"
                         | "ScreenRecorder"
                         | "ScreenRecorderGIF"
                 )
@@ -853,6 +938,7 @@ impl Render for Shell {
                         if s.editing.take().is_some() {
                             s.listen(cx)
                         }
+                        s.sources = None;
                         s.page = page;
                         s.confirm = None;
                         s.message("", cx)
@@ -988,6 +1074,7 @@ impl Render for Shell {
                     }
                     "escape" => {
                         s.confirm = None;
+                        s.sources = None;
                         s.message("", cx);
                         w.focus(&s.focus, cx)
                     }

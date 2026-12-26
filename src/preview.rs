@@ -8,13 +8,16 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Tools,"tools")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
                         s.config.history.push(Entry{path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
                     }
+                }
+                if name=="targets"{
+                    s.sources=Some(vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}]);
                 }
                 if name=="draft"{s.open_profile=Some(0)}
                 if name=="servers"{

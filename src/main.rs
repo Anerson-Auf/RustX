@@ -38,6 +38,7 @@ struct Shell {
     error: bool,
     busy: bool,
     last: Option<Rect>,
+    sources: Option<Vec<native::CaptureSource>>,
     recording: Option<media::Recording>,
     keys: Option<native::Hotkeys>,
     failed: Vec<usize>,
@@ -361,6 +362,43 @@ impl Shell {
         })
         .detach()
     }
+    fn choose_source(&mut self, cx: &mut Cx) {
+        self.sources = Some(native::sources(self.window));
+        self.page = Page::Capture;
+        self.message("Выберите монитор или открытое окно · Esc для отмены", cx);
+    }
+    fn capture_source(&mut self, source: native::CaptureSource, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        self.sources = None;
+        let id = self.window;
+        let restore = native::hide(id);
+        let cfg = self.config.clone();
+        let initial = source.activate();
+        self.run(
+            "Снимаю выбранную область…",
+            cx,
+            move || {
+                let result = (|| {
+                    initial?;
+                    std::thread::sleep(Duration::from_millis(170 + cfg.delay as u64 * 1000));
+                    let r = source.current()?;
+                    let frame = native::grab(r, cfg.cursor)?;
+                    anyhow::ensure!(
+                        source.current()? == r,
+                        "Во время захвата область изменилась"
+                    );
+                    media::save(frame, &cfg)
+                })();
+                if restore {
+                    native::show(id)
+                }
+                result
+            },
+            |s, path, cx| s.add(path, None, false, false, cx),
+        )
+    }
     fn capture(&mut self, job: &str, profile: Option<usize>, cx: &mut Cx) {
         if self.busy {
             return;
@@ -370,6 +408,10 @@ impl Shell {
             return;
         }
         match job {
+            "WindowMenu" => {
+                native::show(self.window);
+                return self.choose_source(cx);
+            }
             "QRCode" => return self.qr(cx),
             "ImageEditor" => return self.pick("edit", cx),
             _ => {}
@@ -397,10 +439,14 @@ impl Shell {
                     | "ColorPicker"
             );
         let target = match job {
-            "LastRegion" => match self.last {
+            "LastRegion" | "CustomRegion" => match if job == "LastRegion" {
+                self.last
+            } else {
+                self.config.region
+            } {
                 Some(r) => Some(r),
                 None => {
-                    self.fail("Сначала выделите область", cx);
+                    self.fail("Сначала выделите область и сохраните её координаты", cx);
                     return;
                 }
             },
@@ -488,7 +534,9 @@ impl Shell {
             rect,
             action,
         } = choice;
-        self.last = Some(rect);
+        if action != Pick {
+            self.last = Some(rect);
+        }
         let mut cfg = self.config.clone();
         match action {
             Pick => {}
@@ -871,6 +919,7 @@ fn main() {
                         error: false,
                         busy: false,
                         last: None,
+                        sources: None,
                         recording: None,
                         keys: None,
                         failed: vec![],
