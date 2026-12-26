@@ -92,7 +92,7 @@ impl Selection {
             return;
         }
         let factor = if delta > px(0.) { 1.15 } else { 1. / 1.15 };
-        if e.modifiers.shift {
+        if e.modifiers.shift && !self.typing {
             let p = self.point();
             let limit = self.scene.bounds();
             let Some((index, pic)) =
@@ -121,8 +121,7 @@ impl Selection {
                 (scale * factor).max(minimum),
             );
             if before != next {
-                self.history.undo.push(Change::Size(index, before));
-                self.history.redo.clear();
+                self.history.record(Change::Size(index, before));
                 set_area(pic, next);
                 self.hint = format!("{} × {} px", next.w, next.h);
                 self.refresh(cx);
@@ -150,13 +149,8 @@ impl Selection {
             cx.notify();
             return;
         };
-        let used: usize = self
-            .scene
-            .marks
-            .iter()
-            .filter_map(|m| m.picture.as_ref())
-            .map(|img| img.len())
-            .sum();
+        self.layer_clipboard = None;
+        let used = self.history.picture_bytes(self.scene.marks.iter());
         let budget = (32usize << 20).saturating_sub(used);
         if budget < 4096 {
             self.hint = tr!(
@@ -225,7 +219,7 @@ impl Selection {
                 };
                 set_area(&mut m, dest);
                 s.history.add(&mut s.scene.marks, m);
-                s.typing = false;
+                s.selected = Some(s.scene.marks.len() - 1);
                 s.tool = Tool::Move;
                 s.hint = tr!(
                     "Drag to move · Shift+wheel over the image to resize",

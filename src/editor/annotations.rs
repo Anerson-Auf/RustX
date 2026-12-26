@@ -99,6 +99,44 @@ pub(super) fn cursor(img: &mut RgbaImage, at: Pt, weight: i32) {
     pix.fill_path(&path, &p, FillRule::Winding, Transform::identity(), None);
 }
 
+pub(super) fn label_bounds(
+    (x, y): Pt,
+    text: &str,
+    weight: i32,
+    font: Option<&fontdue::Font>,
+    balloon: Option<(u32, u32)>,
+) -> Rect {
+    let size = 14 + 3 * weight;
+    let length = |line: &str| {
+        line.chars()
+            .map(|c| {
+                font.map_or(size * 3 / 5, |f| {
+                    f.metrics(c, size as f32).advance_width.round() as i32
+                })
+            })
+            .sum::<i32>()
+    };
+    let w = text.lines().map(length).max().unwrap_or(0);
+    let h = (size + 6) * text.lines().count().max(1) as i32;
+    let Some((width, height)) = balloon else {
+        return Rect {
+            x,
+            y,
+            w: w.max(1),
+            h,
+        };
+    };
+    let w = w + 24;
+    let h = h + 12;
+    let x = (x - w / 3).clamp(0, (width as i32 - w).max(0));
+    let y = if y >= h + 16 {
+        y - h - 16
+    } else {
+        (y + 16).min(height as i32 - h).max(0)
+    };
+    Rect { x, y, w, h }
+}
+
 pub(super) fn balloon(
     img: &mut RgbaImage,
     (x, y): Pt,
@@ -107,20 +145,12 @@ pub(super) fn balloon(
     weight: i32,
     font: &fontdue::Font,
 ) {
-    let size = 14 + 3 * weight;
-    let length = |line: &str| {
-        line.chars()
-            .map(|c| font.metrics(c, size as f32).advance_width.round() as i32)
-            .sum::<i32>()
-    };
-    let width = text.lines().map(length).max().unwrap_or(0) + 24;
-    let height = (size + 6) * text.lines().count() as i32 + 12;
-    let l = (x - width / 3).clamp(0, (img.width() as i32 - width).max(0));
-    let top = if y >= height + 16 {
-        y - height - 16
-    } else {
-        (y + 16).min(img.height() as i32 - height).max(0)
-    };
+    let Rect {
+        x: l,
+        y: top,
+        w: width,
+        h: height,
+    } = label_bounds((x, y), text, weight, Some(font), Some(img.dimensions()));
     let bottom = top + height;
     let base = (x + 5).clamp(l + 10, l + width - 10);
     let mut path = PathBuilder::new();

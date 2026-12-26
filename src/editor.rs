@@ -160,7 +160,7 @@ impl Mark {
         &self,
         img: &mut RgbaImage,
         origin: Rect,
-        font: &std::cell::OnceCell<Option<fontdue::Font>>,
+        font: &std::sync::OnceLock<Option<fontdue::Font>>,
     ) {
         let (w, h) = img.dimensions();
         let mut r = self.bounds();
@@ -400,11 +400,48 @@ pub fn render(mut img: RgbaImage) -> Arc<RenderImage> {
 }
 #[derive(Clone)]
 pub struct Scene {
+    pub font: Arc<std::sync::OnceLock<Option<fontdue::Font>>>,
     pub frame: Arc<RenderImage>,
     pub crop: Mark,
     pub marks: Vec<Mark>,
 }
 impl Scene {
+    pub fn object_bounds(&self, m: &Mark) -> Rect {
+        let mut r = m.bounds();
+        match m.tool {
+            Tool::Balloon | Tool::Text => {
+                let area = self.bounds();
+                let balloon = (m.tool == Tool::Balloon).then_some((area.w as u32, area.h as u32));
+                let font = self.font.get().and_then(Option::as_ref);
+                let mut label = annotations::label_bounds(
+                    (r.x - area.x, r.y - area.y),
+                    &m.text,
+                    m.width,
+                    font,
+                    balloon,
+                );
+                label.x += area.x;
+                label.y += area.y;
+                let bottom = r.y.max(label.y + label.h);
+                label.y = label.y.min(r.y);
+                label.h = bottom - label.y;
+                return label;
+            }
+            Tool::Pointer => {
+                let scale = 0.75 + m.width as f32 / 8.;
+                r.w = (19. * scale).ceil() as i32;
+                r.h = (27. * scale).ceil() as i32;
+            }
+            Tool::Step => {
+                r.x -= 16;
+                r.y -= 16;
+                r.w = 32;
+                r.h = 32;
+            }
+            _ => {}
+        }
+        r
+    }
     pub fn plain(&self) -> bool {
         self.crop.tool == Tool::Crop && self.marks.is_empty()
     }
@@ -535,7 +572,7 @@ impl Scene {
             }
             mask
         });
-        let font = std::cell::OnceCell::new();
+        let font = &self.font;
         if let Some(first) = self.marks.iter().position(|m| {
             matches!(
                 m.tool,
@@ -551,11 +588,11 @@ impl Scene {
                 .iter()
                 .filter(|m| m.tool == Tool::Hide)
             {
-                hide.draw(&mut img, r, &font);
+                hide.draw(&mut img, r, font);
             }
         }
         for mark in self.marks.iter().filter(|m| !m.tool.selects()) {
-            mark.draw(&mut img, r, &font)
+            mark.draw(&mut img, r, font)
         }
         if let Some(mask) = mask {
             for (p, &a) in img.pixels_mut().zip(mask.data()) {
@@ -571,6 +608,7 @@ mod tests {
     use super::*;
     fn scene(tool: Tool) -> Scene {
         Scene {
+            font: Default::default(),
             frame: render(RgbaImage::from_pixel(
                 100,
                 80,
