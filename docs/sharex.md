@@ -32,6 +32,10 @@ A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and 
 
 **Recording shortcuts.** `ScreenRecorderActiveWindow`, `ScreenRecorderGIFActiveWindow` and their `CustomRegion` counterparts show the proposed recording area for review. Press Enter to record the fixed screen rectangle. `StartScreenRecorder` and `StartScreenRecorderGIF` leave an ongoing recording running. `StopScreenRecording` only stops an active recording.
 
+`PauseScreenRecording` toggles pause and resume. `AbortScreenRecording` pauses and opens a confirmation in RustX. Only **Delete** discards the recording. While paused you can save the completed parts. RustX joins MP4 parts without re-encoding and processes GIF frames in sequence. If joining fails, look for a `RustX-parts-` folder in the capture directory. Only a successfully saved recording can trigger an automatic upload.
+
+**Timed screenshots.** `AutoCapture` toggles a series. `StartAutoCapture` starts one and `StopAutoCapture` ends it early. RustX reads `AutoCaptureRepeatTime` (1 second to 24 hours) and `AutoCaptureRegion` from ApplicationConfig.json. Review the proposed area before starting. Clear it under **Settings → Timed capture area** if your display layout changes. The series uses the RustX frame count and saves locally.
+
 ## Editing and exporting
 
 Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP uploader as `.sxcu` or a storage account as a single-account JSON configuration. Credentials appear in plain text in the editor and in exported files. Choose a new name to avoid overwriting an existing file.

@@ -50,7 +50,9 @@
 
 If you marked up the original or used a shaped or combined selection, RustX opens the new bounding rectangle for review before saving or uploading. Redact it again or press Esc to cancel. A plain rectangle still captures immediately.
 
-**Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Audio is off by default.
+**Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
+
+**Pause and resume.** Use the top bar or assign a shortcut in **Settings → Shortcuts → Record**. Pausing releases the screen and audio inputs. Resume uses the same coordinates. Choose **Save** or press the original toggle shortcut to finish. The trash button pauses the recording and asks for confirmation. **Keep** leaves it paused.
 
 Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX pads odd frame dimensions with black pixels without capturing outside the selection.
 
@@ -58,7 +60,9 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Record the active window or a saved area.** Assign the corresponding MP4 or GIF shortcut under **Record**. Check the preview and press Enter to start. Recording uses the marked screen coordinates. If you move the window, the recording area stays put. A separate **Stop recording** shortcut ends either format without starting another recording.
 
-**Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
+**Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish.
+
+**Take timed screenshots.** Set the interval and frame count in Settings. Select a region and press <kbd>I</kbd>. Press Esc or use the **Stop timed captures** shortcut to finish early. Completed screenshots stay in History.
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
