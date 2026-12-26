@@ -1,3 +1,4 @@
+mod interaction;
 use crate::{
     editor::{self, Mark, Pt, Scene, Tool},
     native::{self, Rect},
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Finish {
+    Measure,
     Save,
     Copy,
     Pin,
@@ -69,11 +71,13 @@ impl Remembered {
     }
 }
 enum Drag {
+    Pan(Pt, Pt),
     Draw(Mark),
     Move(Pt, Mark, Option<usize>),
     Resize(Pt, Mark),
 }
 enum Change {
+    Size(usize, Rect),
     Remove,
     Restore(Mark),
     Shift(usize, i32, i32),
@@ -109,7 +113,7 @@ impl History {
                 added += 1;
                 keep
             }
-            Change::Shift(index, _, _) => {
+            Change::Shift(index, _, _) | Change::Size(index, _) => {
                 if let Some(new) = indices[*index] {
                     *index = new;
                     true
@@ -152,6 +156,12 @@ impl History {
         };
         let Some(change) = source.pop() else { return };
         dest.push(match change {
+            Change::Size(index, area) => {
+                let m = &mut marks[index];
+                let before = m.bounds();
+                m.points = vec![(area.x, area.y), (area.x + area.w, area.y + area.h)];
+                Change::Size(index, before)
+            }
             Change::Remove => Change::Restore(marks.pop().unwrap()),
             Change::Restore(m) => {
                 marks.push(m);
@@ -186,6 +196,9 @@ fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
 }
 
 struct Selection {
+    viewport: Option<(f32, i32, i32)>,
+    loading: bool,
+    ruler: Option<Mark>,
     scene: Scene,
     preview: Option<Arc<RenderImage>>,
     desktop: Rect,
@@ -233,6 +246,17 @@ pub enum Input {
     },
 }
 impl Input {
+    pub fn clipboard(cx: &mut App) -> Option<Self> {
+        cx.read_from_clipboard().and_then(|item| {
+            item.entries.into_iter().find_map(|e| match e {
+                ClipboardEntry::Image(img) => Some(Self::Clipboard(img.bytes)),
+                ClipboardEntry::ExternalPaths(files) if files.paths().len() == 1 => {
+                    Some(Self::File(files.paths()[0].clone()))
+                }
+                _ => None,
+            })
+        })
+    }
     fn decode(self) -> anyhow::Result<image::RgbaImage> {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
@@ -327,6 +351,7 @@ pub fn select(
                         })
                         .detach();
                         let crop = Mark {
+                            picture: None,
                             tool: Tool::Crop,
                             points: vec![(0, 0), (pixels.w, pixels.h)],
                             width: 2,
@@ -334,6 +359,9 @@ pub fn select(
                             text: String::new(),
                         };
                         Selection {
+                            viewport: None,
+                            loading:false,
+                            ruler:None,
                             scene: Scene {
                                 frame,
                                 crop,
@@ -344,7 +372,7 @@ pub fn select(
                             file,
                             monitor: m,
                             preview: None,
-                            tool: if default == Finish::Pick {
+                            tool: if default==Finish::Measure{Tool::Ruler}else if default == Finish::Pick {
                                 Tool::Pick
                             } else if review.is_some() {
                                 Tool::Move
@@ -394,7 +422,18 @@ pub fn select(
                 s.scene.crop.points = vec![(12, 45), (r.w - 12, r.h - 50)];
                 s.scene.marks.push(Mark {
                     tool: Tool::Arrow,
-                    points: vec![(270, 215), (159, 155)],
+                    points: vec![(275, 175), (181, 135)],
+                    ..s.scene.crop.clone()
+                });
+                s.scene.marks.push(Mark{
+                    tool:Tool::Balloon,
+                    points:vec![(300,203);2],
+                    text:tr!("Drag to select","Протяните рамку").into(),
+                    ..s.scene.crop.clone()
+                });
+                s.scene.marks.push(Mark{
+                    tool:Tool::Pointer,
+                    points:vec![(148,148);2],
                     ..s.scene.crop.clone()
                 });
                 s.preview = Some(editor::render(s.scene.flatten()));
@@ -412,6 +451,7 @@ pub fn select(
             })?;
             _selection.update(cx, |s, cx| {
                 let area = s.scene.crop.bounds();
+                s.scene.marks.truncate(1);
                 s.scene.crop.tool = Tool::Rounded;
                 s.scene.crop.points = vec![(20, 50), (area.w / 2, area.h - 12)];
                 s.scene.marks.push(Mark {
@@ -437,6 +477,22 @@ pub fn select(
                     .unwrap();
             })?;
             _selection.update(cx, |s, cx| {
+                s.bottom=true;
+                s.tool=Tool::Ruler;
+                s.ruler=Some(Mark{tool:Tool::Ruler,points:vec![(250,178),(395,235)],..s.scene.crop.clone()});
+                s.hint=interaction::measured((250,178),(395,235));
+                s.viewport=Some((1.6,-168,-136));
+                s.monitor.w=610;
+                s.monitor.h=620;
+                cx.notify();
+            });
+            _handle.update(cx, |_,w,_|w.resize(size(px(610.),px(620.))))?;
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            _handle.update(cx, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/ruler.png").unwrap();
+            })?;
+            _selection.update(cx, |s, cx| {
                 s.scene.crop.shift(1, 1);
                 s.refresh(cx);
             });
@@ -451,6 +507,9 @@ pub fn select(
 type Cx<'a> = Context<'a, Selection>;
 impl Selection {
     fn layout(&self) -> (f32, i32, i32) {
+        if let Some(viewport) = self.viewport {
+            return viewport;
+        }
         if !self.file {
             return (1., 0, 0);
         }
@@ -472,7 +531,7 @@ impl Selection {
         let boundary = self.tool.selects()
             || matches!(
                 self.tool,
-                Tool::Hide | Tool::Cut | Tool::Lift(_) | Tool::Clone(_)
+                Tool::Hide | Tool::Cut | Tool::Lift(_) | Tool::Clone(_) | Tool::Erase | Tool::Ruler
             )
             || matches!(self.drag, Some(Drag::Resize(..)));
         (
@@ -481,6 +540,9 @@ impl Selection {
         )
     }
     fn finish(&mut self, action: Finish, w: &mut Window) {
+        if self.loading {
+            return;
+        }
         if !action.allowed(self.file, &self.scene) {
             self.hint = tr!(
                 "Live capture requires a rectangle without annotations",
@@ -569,6 +631,13 @@ impl Selection {
     }
     fn begin(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Cx) {
         w.focus(&self.focus, cx);
+        if self.loading || matches!(self.drag, Some(Drag::Pan(..))) {
+            return;
+        }
+        if self.tool == Tool::Pan && self.drag.is_none() {
+            self.start_pan(cx);
+            return;
+        }
         self.typing = false;
         let p = self.point();
         if let Some(Drag::Draw(m)) = &mut self.drag
@@ -588,6 +657,7 @@ impl Selection {
             self.tool = Tool::Crop
         }
         let r = self.scene.crop.bounds();
+        let radius = (9. / self.layout().0).round().max(1.) as i32;
         let inside = |r: Rect| p.0 >= r.x && p.1 >= r.y && p.0 <= r.x + r.w && p.1 <= r.y + r.h;
         if self.tool == Tool::Pick {
             let Some(value) = self.sample(p) else { return };
@@ -616,7 +686,7 @@ impl Selection {
                 (r.x, r.y + r.h),
                 (r.x + r.w, r.y + r.h),
             ] {
-                if (p.0 - x).abs() <= 10 && (p.1 - y).abs() <= 10 {
+                if (p.0 - x).abs() <= radius && (p.1 - y).abs() <= radius {
                     self.drag = Some(Drag::Resize(
                         (2 * r.x + r.w - x, 2 * r.y + r.h - y),
                         self.scene.crop.clone(),
@@ -625,12 +695,40 @@ impl Selection {
                 }
             }
             if let Some((i, mark)) = self.scene.marks.iter().enumerate().rev().find(|(_, m)| {
-                let b = m.bounds();
+                let mut b = m.bounds();
+                if matches!(m.tool, Tool::Text | Tool::Balloon) {
+                    let font = 14 + m.width * 3;
+                    let lines = m.text.lines().count().max(1) as i32;
+                    let length = m
+                        .text
+                        .lines()
+                        .map(|line| line.chars().count())
+                        .max()
+                        .unwrap_or(0) as i32;
+                    b.w = length * font * 3 / 5;
+                    b.h = (font + 6) * lines;
+                    if m.tool == Tool::Balloon {
+                        b.w += 24;
+                        b.h += 28;
+                        b.x -= b.w / 3;
+                        if b.y - self.scene.bounds().y >= b.h {
+                            b.y -= b.h
+                        }
+                    }
+                } else if m.tool == Tool::Pointer {
+                    b.w = 24;
+                    b.h = 30;
+                } else if m.tool == Tool::Step {
+                    b.x -= 16;
+                    b.y -= 16;
+                    b.w = 32;
+                    b.h = 32;
+                }
                 inside(Rect {
-                    x: b.x - 8,
-                    y: b.y - 8,
-                    w: b.w + 16,
-                    h: b.h + 16,
+                    x: b.x - radius,
+                    y: b.y - radius,
+                    w: b.w + radius * 2,
+                    h: b.h + radius * 2,
                 })
             }) {
                 self.drag = Some(Drag::Move(p, mark.clone(), Some(i)));
@@ -643,13 +741,17 @@ impl Selection {
             self.tool = Tool::Crop;
         }
         let mut m = Mark {
+            picture: None,
             tool: self.tool,
             points: vec![p, p],
             color: self.color,
             width: self.width,
             text: String::new(),
         };
-        if matches!(m.tool, Tool::Text | Tool::Step) {
+        if matches!(
+            m.tool,
+            Tool::Text | Tool::Step | Tool::Pointer | Tool::Balloon
+        ) {
             if m.tool == Tool::Step {
                 m.text = (1 + self
                     .scene
@@ -658,11 +760,13 @@ impl Selection {
                     .filter(|v| v.tool == Tool::Step)
                     .count())
                 .to_string()
+            } else if m.tool == Tool::Pointer {
+                self.tool = Tool::Move;
             } else {
                 self.typing = true;
                 self.hint = tr!(
-                    "Type a label · Enter to finish",
-                    "Введите текст · Enter для завершения"
+                    "Type or paste · Shift+Enter for a line break · Enter to finish",
+                    "Введите или вставьте текст · Shift+Enter для переноса · Enter — готово"
                 )
                 .into()
             }
@@ -674,6 +778,11 @@ impl Selection {
         cx.notify()
     }
     fn motion(&mut self, cx: &mut Cx) {
+        if let Some(Drag::Pan(start, origin)) = self.drag {
+            self.pan(start, origin);
+            cx.notify();
+            return;
+        }
         let p = self.point();
         let Some(drag) = &mut self.drag else {
             if self.tool == Tool::Pick {
@@ -685,6 +794,7 @@ impl Selection {
             return;
         };
         match drag {
+            Drag::Pan(..) => return,
             Drag::Draw(m) => {
                 if m.tool == Tool::Polygon {
                     *m.points.last_mut().unwrap() = p;
@@ -759,10 +869,24 @@ impl Selection {
         }
         self.motion(cx);
         let drag = self.drag.take();
+        if matches!(drag, Some(Drag::Pan(..))) {
+            cx.notify();
+            return;
+        }
         if let Some(Drag::Move(_, before, Some(index))) = &drag {
             self.history.moved(&self.scene.marks, *index, before);
         }
         if let Some(Drag::Draw(mut m)) = drag {
+            if m.tool == Tool::Ruler {
+                let dimensions = interaction::measured(m.points[0], m.points[1]);
+                self.hint = tr_format!(
+                    "{dimensions} · Ctrl+C to copy",
+                    "{dimensions} · Ctrl+C для копирования"
+                );
+                self.ruler = Some(m);
+                cx.notify();
+                return;
+            }
             let r = m.bounds();
             if m.tool.selects() {
                 self.accept_region(m, w, cx);
@@ -792,6 +916,13 @@ impl Selection {
         }
         self.refresh(cx)
     }
+    fn start_pan(&mut self, cx: &mut Cx) {
+        if self.drag.is_none() {
+            let (_, x, y) = self.layout();
+            self.drag = Some(Drag::Pan(native::cursor(), (x, y)));
+            cx.notify();
+        }
+    }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control;
@@ -800,19 +931,36 @@ impl Selection {
             return;
         }
         if self.typing {
-            if matches!(key, "enter" | "escape") {
+            if key == "enter" && e.keystroke.modifiers.shift {
+                if let Some(m) = self.scene.marks.last_mut() {
+                    interaction::insert_text(&mut m.text, "\n")
+                }
+            } else if matches!(key, "enter" | "escape") {
                 self.typing = false;
                 self.hint.clear();
-                self.tool = Tool::Move
+                self.tool = Tool::Move;
+                if self
+                    .scene
+                    .marks
+                    .last()
+                    .is_some_and(|m| m.text.is_empty() || key == "escape")
+                {
+                    self.history.apply(&mut self.scene.marks, false);
+                    self.history.redo.clear();
+                }
             } else if let Some(m) = self.scene.marks.last_mut() {
                 if key == "backspace" {
                     m.text.pop();
+                } else if ctrl && key == "v" {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        interaction::insert_text(&mut m.text, &text)
+                    }
                 } else if key == "space" {
-                    m.text.push(' ')
+                    interaction::insert_text(&mut m.text, " ")
                 } else if let Some(s) = &e.keystroke.key_char
-                    && m.text.len() < 1024
+                    && !ctrl
                 {
-                    m.text.push_str(s)
+                    interaction::insert_text(&mut m.text, s)
                 }
             }
             self.refresh(cx);
@@ -840,6 +988,15 @@ impl Selection {
         }
         match key {
             "escape" => w.remove_window(),
+            "0" => {
+                self.viewport = None;
+                self.hint.clear();
+            }
+            "v" if ctrl => self.paste(cx),
+            "c" if ctrl && self.tool == Tool::Ruler => self.copy_measurement(false, w, cx),
+            "enter" if self.default == Finish::Measure || self.tool == Tool::Ruler => {
+                self.copy_measurement(true, w, cx)
+            }
             "enter" if self.default == Finish::Pick => {
                 let Some(rgb) = self.sample(self.point()) else {
                     return;
@@ -866,7 +1023,12 @@ impl Selection {
             "b" => self.tool = Tool::Blur,
             "r" => self.tool = Tool::Box,
             "f" => self.tool = Tool::Pen,
+            "t" if e.keystroke.modifiers.shift => self.tool = Tool::Balloon,
             "t" => self.tool = Tool::Text,
+            "d" => self.tool = Tool::Ruler,
+            "j" => self.tool = Tool::Pan,
+            "k" => self.tool = Tool::Pointer,
+            "w" => self.tool = Tool::Erase,
             "m" => self.tool = Tool::Move,
             "l" if e.keystroke.modifiers.shift => self.tool = Tool::Polygon,
             "l" => self.tool = Tool::Lasso,
@@ -936,12 +1098,33 @@ fn strip() -> Div {
         .border_color(rgb(0x34363e))
 }
 impl Selection {
+    fn copy_measurement(&mut self, close: bool, w: &mut Window, cx: &mut Cx) {
+        if let Some(m) = &self.ruler {
+            let value = interaction::measured(m.points[0], m.points[1]);
+            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            self.hint = tr_format!("{value} · Copied", "{value} · Скопировано");
+            if close {
+                self.finish(Finish::Measure, w)
+            }
+        } else {
+            self.tool = Tool::Ruler;
+            self.hint = tr!("Drag to measure a distance", "Протяните линию для замера").into();
+        }
+    }
     fn bar(&self, cx: &Cx, scale: f32) -> Div {
         use Tool::*;
         let limit = px((self.monitor.w as f32 / scale - 16.).max(60.));
         let mut tools = strip().max_w(limit);
         for (t, name, icon) in [
             (Move, tr!("Move · M", "Перемещение · M"), I::Move),
+            (
+                Pan,
+                tr!(
+                    "Pan · J or middle drag · 0 to reset zoom",
+                    "Сдвиг · J или средняя кнопка · 0 для сброса"
+                ),
+                I::Hand,
+            ),
             (Crop, tr!("Region · Tab", "Выделение · Tab"), I::Crop),
             (Oval, tr!("Ellipse · E", "Эллипс · E"), I::Circle),
             (
@@ -965,6 +1148,16 @@ impl Selection {
             (Line, tr!("Line", "Линия"), I::Minus),
             (Arrow, tr!("Arrow · A", "Стрелка · A"), I::ArrowUpRight),
             (Text, tr!("Text · T", "Текст · T"), I::Type),
+            (
+                Balloon,
+                tr!("Speech balloon · Shift+T", "Выноска · Shift+T"),
+                I::MessageSquare,
+            ),
+            (
+                Pointer,
+                tr!("Cursor · K", "Указатель · K"),
+                I::MousePointer2,
+            ),
             (Step, tr!("Step", "Нумерация"), I::Plus),
             (Highlight, tr!("Highlight", "Маркер"), I::Highlighter),
             (Hide, tr!("Redact", "Закрыть данные"), I::EyeOff),
@@ -986,7 +1179,13 @@ impl Selection {
                 I::Copy,
             ),
             (Cut, tr!("Clear pixels", "Очистить фрагмент"), I::Trash),
+            (
+                Erase,
+                tr!("Smart eraser · W", "Умный ластик · W"),
+                I::Eraser,
+            ),
             (Pick, tr!("Copy color", "Цвет в буфер"), I::Pipette),
+            (Ruler, tr!("Ruler · D", "Линейка · D"), I::Ruler),
         ] {
             tools = tools.child(button(cx, name, icon, self.tool == t, move |s, _, _| {
                 s.tool = t
@@ -1016,6 +1215,16 @@ impl Selection {
             );
         }
         actions = actions
+            .child(button(
+                cx,
+                tr!(
+                    "Insert clipboard image · Ctrl+V",
+                    "Вставить изображение · Ctrl+V"
+                ),
+                I::ImagePlus,
+                false,
+                |s, _, cx| s.paste(cx),
+            ))
             .child(button(
                 cx,
                 tr!("Stroke width", "Толщина"),
@@ -1094,8 +1303,18 @@ impl Selection {
             if self.file && a.live() {
                 continue;
             }
-            actions = actions.child(button(cx, n, i, self.default == a, move |s, w, _| {
-                s.finish(a, w)
+            let ruler = a == Finish::Copy && self.tool == Ruler;
+            let name = if ruler {
+                tr!("Copy measurement · Ctrl+C", "Копировать размеры · Ctrl+C")
+            } else {
+                n
+            };
+            actions = actions.child(button(cx, name, i, self.default == a, move |s, w, cx| {
+                if ruler {
+                    s.copy_measurement(false, w, cx)
+                } else {
+                    s.finish(a, w)
+                }
             }))
         }
         actions = actions
@@ -1117,7 +1336,19 @@ impl Selection {
             Some(Drag::Draw(m)) => m.bounds(),
             _ => self.scene.bounds(),
         };
-        let hint = if self.tool == Polygon {
+        let hint = if self.tool == Ruler && self.hint.is_empty() {
+            tr!(
+                "Drag to measure · Ctrl+C to copy · Esc to close",
+                "Протяните линию · Ctrl+C для копирования · Esc для выхода"
+            )
+            .into()
+        } else if self.tool == Pan && self.hint.is_empty() {
+            tr!(
+                "Drag to pan · Wheel to zoom · 0 to reset",
+                "Тяните для сдвига · Колесо — масштаб · 0 — сброс"
+            )
+            .into()
+        } else if self.tool == Polygon {
             tr!(
                 "Click vertices · double-click or Enter to close · Backspace to remove a vertex",
                 "Нажимайте в вершинах · двойной клик или Enter замыкает · Backspace удаляет точку"
@@ -1157,17 +1388,16 @@ impl Selection {
             .absolute()
             .left(px((m.x - d.x) as f32 / scale))
             .w(px(m.w as f32 / scale))
-            .top(px((m.y - d.y) as f32 / scale
-                + if self.bottom {
-                    m.h as f32 / scale
-                        - if m.w as f32 / scale < 770. {
-                            208.
-                        } else {
-                            135.
-                        }
-                } else {
+            .when(!self.bottom, |b| {
+                b.top(px((m.y - d.y) as f32 / scale + 14.))
+            })
+            .when(self.bottom, |b| {
+                b.bottom(px(if self.file {
                     14.
+                } else {
+                    (d.y + d.h - m.y - m.h) as f32 / scale + 14.
                 }))
+            })
             .flex()
             .flex_col()
             .items_center()
@@ -1199,9 +1429,6 @@ impl Render for Selection {
             .track_focus(&self.focus)
             .bg(rgb(0x121212))
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_down(MouseButton::Right, |_, w, _| w.remove_window())
-            .on_mouse_move(cx.listener(|s, _, _, cx| s.motion(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, w, cx| s.end(w, cx)))
             .child(
                 img(self.scene.frame.clone())
                     .absolute()
@@ -1249,8 +1476,10 @@ impl Render for Selection {
             }
         }
         if let Some(image) = &self.preview
-            && (matches!(&self.drag, None | Some(Drag::Move(_, _, Some(_))))
-                || draft.is_some_and(|m| !m.tool.selects()))
+            && (matches!(
+                &self.drag,
+                None | Some(Drag::Pan(..)) | Some(Drag::Move(_, _, Some(_)))
+            ) || draft.is_some_and(|m| !m.tool.selects()))
         {
             layer = layer.child(
                 rect(sx, sy, sw, sh)
@@ -1261,7 +1490,7 @@ impl Render for Selection {
         let moving = match &self.drag {
             Some(Drag::Move(_, prev, Some(i))) => {
                 let current = &self.scene.marks[*i];
-                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_))
+                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_) | Tool::Picture)
                     && let Some(image) = &self.preview
                 {
                     let before = prev.bounds();
@@ -1283,7 +1512,7 @@ impl Render for Selection {
             _ => None,
         };
         let latest = self.scene.marks.last().filter(|m| {
-            matches!(m.tool, Tool::Lift(_) | Tool::Clone(_))
+            matches!(m.tool, Tool::Lift(_) | Tool::Clone(_) | Tool::Picture)
                 && self.tool == Tool::Move
                 && self.drag.is_none()
         });
@@ -1291,6 +1520,9 @@ impl Render for Selection {
             Some(crop),
             draft.filter(|m| !m.tool.selects()),
             moving.or(latest),
+            self.ruler
+                .as_ref()
+                .filter(|_| self.tool == Tool::Ruler && draft.is_none()),
         ]
         .into_iter()
         .flatten()
@@ -1322,24 +1554,41 @@ impl Render for Selection {
         }
         if self.active && self.tool == Tool::Move {
             for (a, b) in [(x, y), (x + width, y), (x, y + h), (x + width, y + h)] {
-                layer = layer.child(rect(a - 4, b - 4, 9, 9).rounded_sm().bg(rgb(0xff8a30)));
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .left(to_px(a) - px(4.))
+                        .top(to_px(b) - px(4.))
+                        .size(px(9.))
+                        .rounded_sm()
+                        .bg(rgb(0xff8a30)),
+                );
             }
         }
-        if self.drag.is_some() {
+        if self.drag.is_some() && !matches!(self.drag, Some(Drag::Pan(..))) {
             let polygon = draft.is_some_and(|m| m.tool == Tool::Polygon);
+            let ruler = draft.filter(|m| m.tool == Tool::Ruler);
             let (a, b) = self.point();
             let bounds = draft.unwrap_or(crop).bounds();
-            let x = (a + 16).min(d.w - (155. * scale / zoom) as i32).max(0);
-            let y = (b + 16).min(d.h - (40. * scale / zoom) as i32).max(0);
+            let tooltip_width = if ruler.is_some() { 300. } else { 155. };
+            let view = if self.file { self.monitor } else { d };
+            let x = (a as f32 * zoom + 16.)
+                .min(view.w as f32 - left as f32 - tooltip_width * scale)
+                .max(-left as f32);
+            let y = (b as f32 * zoom + 16.)
+                .min(view.h as f32 - top as f32 - 40. * scale)
+                .max(-top as f32);
             layer = layer.child(
                 strip()
                     .absolute()
-                    .left(to_px(x))
-                    .top(to_px(y))
+                    .left(px(x / scale))
+                    .top(px(y / scale))
                     .text_size(px(12.))
                     .text_color(rgb(0xffffff))
                     .px_2()
-                    .child(if polygon {
+                    .child(if let Some(r) = ruler {
+                        interaction::measured(r.points[0], r.points[1])
+                    } else if polygon {
                         tr!("Enter · Esc", "Enter · Esc").to_owned()
                     } else {
                         format!("{} × {} px", bounds.w, bounds.h)
@@ -1350,13 +1599,34 @@ impl Render for Selection {
             div()
                 .absolute()
                 .size_full()
-                .cursor(CursorStyle::Crosshair)
+                .cursor(if self.tool == Tool::Pan {
+                    CursorStyle::OpenHand
+                } else {
+                    CursorStyle::Crosshair
+                })
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::begin)),
         );
         div()
             .size_full()
             .relative()
             .bg(rgb(0x0c0d10))
+            .overflow_hidden()
+            .on_mouse_down(MouseButton::Right, |_, w, _| w.remove_window())
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| s.wheel(e, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|s, _, _, cx| s.start_pan(cx)),
+            )
+            .on_mouse_move(cx.listener(|s, _, _, cx| s.motion(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|s, _, w, cx| s.end(w, cx)))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|s, _, w, cx| {
+                    if matches!(s.drag, Some(Drag::Pan(..))) {
+                        s.end(w, cx)
+                    }
+                }),
+            )
             .child(layer)
             .when(self.drag.is_none(), |b| b.child(self.bar(cx, scale)))
     }
@@ -1376,6 +1646,7 @@ mod tests {
                 image::Rgba([90, 68, 51, 255]),
             )),
             crop: Mark {
+                picture: None,
                 tool: Tool::Crop,
                 points: vec![(70, 60), (20, 10)],
                 text: String::new(),
@@ -1386,6 +1657,39 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pasted_pixels_are_shared_across_resize_undo_and_redo() {
+        let mut scene = selection();
+        let mut history = History::default();
+        let src = std::sync::Arc::new(image::RgbaImage::from_pixel(
+            8,
+            8,
+            image::Rgba([1, 2, 3, 255]),
+        ));
+        let mark = Mark {
+            tool: Tool::Picture,
+            points: vec![(24, 14), (32, 22)],
+            picture: Some(src.clone()),
+            ..scene.crop.clone()
+        };
+        let old = mark.bounds();
+        history.add(&mut scene.marks, mark);
+        scene.marks[0].points[1] = (40, 30);
+        history.undo.push(super::Change::Size(0, old));
+        let resized = scene.flatten();
+        assert_eq!(resized[(16, 16)].0, [1, 2, 3, 255]);
+        history.apply(&mut scene.marks, false);
+        assert_eq!(scene.marks[0].bounds(), old);
+        assert_ne!(scene.flatten(), resized);
+        history.apply(&mut scene.marks, false);
+        history.apply(&mut scene.marks, true);
+        history.apply(&mut scene.marks, true);
+        assert_eq!(scene.flatten(), resized);
+        assert!(std::sync::Arc::ptr_eq(
+            scene.marks[0].picture.as_ref().unwrap(),
+            &src
+        ));
+    }
     #[test]
     fn outer_pixel_reaches_exclusive_crop_and_redaction_edges() {
         let mut scene = selection();

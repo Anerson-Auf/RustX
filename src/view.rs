@@ -131,6 +131,7 @@ fn label(job: &str) -> &'static str {
         "WindowMenu" => tr!("Windows and displays", "Окна и мониторы"),
         "ScanQR" => tr!("Scan QR code", "Прочитать QR"),
         "ColorPicker" => tr!("Color picker", "Пипетка"),
+        "Ruler" => tr!("Ruler", "Линейка"),
         "QRCode" => tr!("Create QR code", "Создать QR"),
         "ImageEditor" => tr!("Editor", "Редактор"),
         "ImageEditorFromClipboard" => tr!("Edit clipboard image", "Изображение из буфера"),

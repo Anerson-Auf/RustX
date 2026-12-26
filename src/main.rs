@@ -50,7 +50,7 @@ fn selection_finished(
     let live = choice.is_some_and(|c| c.action.live());
     if let Some(c) = choice
         && !live
-        && c.action != region::Finish::Pick
+        && !matches!(c.action, region::Finish::Pick | region::Finish::Measure)
     {
         *last = Some(c.remembered());
     }
@@ -553,15 +553,7 @@ impl Shell {
         if self.busy {
             return;
         }
-        let image = cx.read_from_clipboard().and_then(|item| {
-            item.entries.into_iter().find_map(|e| match e {
-                ClipboardEntry::Image(img) => Some(region::Input::Clipboard(img.bytes)),
-                ClipboardEntry::ExternalPaths(files) if files.paths().len() == 1 => {
-                    Some(region::Input::File(files.paths()[0].clone()))
-                }
-                _ => None,
-            })
-        });
+        let image = region::Input::clipboard(cx);
         if let Some(input) = image {
             self.edit_input(input, plan, cx)
         } else {
@@ -712,6 +704,7 @@ impl Shell {
                     | "PinToScreen"
                     | "ScanQR"
                     | "ColorPicker"
+                    | "Ruler"
             );
         let mut review = None;
         let target = match job {
@@ -747,6 +740,7 @@ impl Shell {
                 "OCR" => region::Finish::Ocr,
                 "ScanQR" => region::Finish::ScanQr,
                 "ColorPicker" => region::Finish::Pick,
+                "Ruler" => region::Finish::Measure,
                 "PinToScreen" => region::Finish::Pin,
                 "ScreenRecorder" => region::Finish::Video,
                 "ScreenRecorderGIF" => region::Finish::Gif,
@@ -816,6 +810,7 @@ impl Shell {
         let cfg = plan.clone();
         match action {
             Pick => {}
+            Measure => self.message(tr!("Measurement copied", "Размеры скопированы"), cx),
             Scroll | Interval => {
                 let id = self.window;
                 self.run(
@@ -1235,6 +1230,12 @@ gpui_kit::assets::icon_assets!(
         CloudUpload,
         Link2,
         KeyRound,
+        MousePointer2,
+        MessageSquare,
+        Eraser,
+        ImagePlus,
+        Hand,
+        Ruler,
         Plus,
         RotateCcw,
         X,

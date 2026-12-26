@@ -350,6 +350,7 @@ mod tests {
                 })
             });
             let mark = |tool, start, end| Mark {
+                picture: None,
                 tool,
                 points: vec![start, end],
                 text: String::new(),
@@ -409,6 +410,7 @@ mod tests {
         let scene = Scene {
             frame: crate::editor::render(input),
             crop: crate::editor::Mark {
+                picture: None,
                 tool: Tool::Crop,
                 points: vec![(3, 4), (30, 20)],
                 text: String::new(),

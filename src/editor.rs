@@ -1,3 +1,4 @@
+mod annotations;
 use crate::native::Rect;
 use gpui_kit::RenderImage;
 use image::{Frame, Pixel, RgbaImage};
@@ -25,6 +26,12 @@ pub enum Tool {
     Spot,
     Step,
     Text,
+    Balloon,
+    Pointer,
+    Erase,
+    Picture,
+    Pan,
+    Ruler,
     Pick,
     Cut,
     Lift(Option<Rect>),
@@ -40,6 +47,7 @@ impl Tool {
 }
 #[derive(Clone)]
 pub struct Mark {
+    pub picture: Option<Arc<RgbaImage>>,
     pub tool: Tool,
     pub points: Vec<Pt>,
     pub color: u32,
@@ -103,7 +111,7 @@ impl Mark {
                 }
                 points.push(points[0])
             }
-            Tool::Line | Tool::Pen => {}
+            Tool::Line | Tool::Pen | Tool::Ruler => {}
             Tool::Arrow => {
                 let (x, y) = points[0];
                 let (a, b) = *points.last().unwrap();
@@ -164,6 +172,36 @@ impl Mark {
         let height = ((r.y + r.h).clamp(0, h as i32) as u32).saturating_sub(y);
         let fill = matches!(self.tool, Tool::Highlight | Tool::Step);
         match self.tool {
+            Tool::Erase => {
+                annotations::erase(img, x, y, width, height);
+                return;
+            }
+            Tool::Pointer => {
+                annotations::cursor(img, (r.x, r.y), self.width);
+                return;
+            }
+            Tool::Picture => {
+                if let Some(pic) = &self.picture {
+                    annotations::paste(img, r, pic);
+                }
+                return;
+            }
+            Tool::Balloon => {
+                if !self.text.is_empty()
+                    && let Some(font) = font.get_or_init(load_font)
+                {
+                    let [_, red, green, blue] = self.color.to_be_bytes();
+                    annotations::balloon(
+                        img,
+                        (r.x, r.y),
+                        &self.text,
+                        [red, green, blue],
+                        self.width,
+                        font,
+                    );
+                }
+                return;
+            }
             Tool::Pixel | Tool::Blur | Tool::Zoom => {
                 if width == 0 || height == 0 {
                     return;
@@ -313,7 +351,7 @@ fn load_font() -> Option<fontdue::Font> {
 }
 fn draw_text(
     image: &mut RgbaImage,
-    (mut x, y): Pt,
+    (mut x, mut y): Pt,
     text: &str,
     color: [u8; 3],
     step: bool,
@@ -324,7 +362,13 @@ fn draw_text(
     if step {
         x -= (text.len() as i32) * 5
     }
+    let start = x;
     for c in text.chars() {
+        if c == '\n' {
+            x = start;
+            y += size as i32 + 6;
+            continue;
+        }
         let (m, alpha) = font.rasterize(c, size);
         for (i, a) in alpha.iter().enumerate() {
             let px = x + m.xmin + (i % m.width) as i32;
@@ -429,7 +473,12 @@ impl Scene {
         if let Some(first) = self.marks.iter().position(|m| {
             matches!(
                 m.tool,
-                Tool::Lift(_) | Tool::Clone(_) | Tool::Pixel | Tool::Zoom | Tool::Blur
+                Tool::Lift(_)
+                    | Tool::Clone(_)
+                    | Tool::Pixel
+                    | Tool::Zoom
+                    | Tool::Blur
+                    | Tool::Erase
             )
         }) {
             for hide in self.marks[first + 1..]
@@ -462,6 +511,7 @@ mod tests {
                 image::Rgba([233, 54, 10, 255]),
             )),
             crop: Mark {
+                picture: None,
                 tool,
                 points: vec![(10, 10), (80, 70)],
                 color: 0,
@@ -469,6 +519,47 @@ mod tests {
                 width: 3,
             },
             marks: vec![],
+        }
+    }
+    #[test]
+    fn eraser_continues_rows_and_respects_later_masks() {
+        let mut s = scene(Tool::Crop);
+        let mut image = RgbaImage::from_fn(100, 80, |_, y| image::Rgba([y as u8, 60, 55, 255]));
+        image[(24, 24)] = image::Rgba([255, 0, 0, 255]);
+        s.frame = render(image);
+        s.marks.push(Mark {
+            tool: Tool::Erase,
+            points: vec![(20, 20), (30, 30)],
+            ..s.crop.clone()
+        });
+        assert_eq!(s.flatten()[(14, 14)].0, [24, 60, 55, 255]);
+        let mut s = scene(Tool::Crop);
+        s.marks.push(Mark {
+            tool: Tool::Erase,
+            points: vec![(10, 10), (79, 70)],
+            ..s.crop.clone()
+        });
+        s.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(79, 10), (80, 70)],
+            ..s.crop.clone()
+        });
+        assert!(s.flatten().pixels().all(|p| p.0 == [16, 17, 20, 255]));
+    }
+    #[test]
+    fn pointer_and_balloon_stay_inside_shaped_crop() {
+        for tool in [Tool::Pointer, Tool::Balloon] {
+            let mut s = scene(Tool::Oval);
+            let before = s.flatten();
+            s.marks.push(Mark {
+                tool,
+                points: vec![(32, 25); 2],
+                text: "A\nB".into(),
+                ..s.crop.clone()
+            });
+            let result = s.flatten();
+            assert_ne!(result, before);
+            assert_eq!(result[(0, 0)].0, [0; 4]);
         }
     }
     #[test]

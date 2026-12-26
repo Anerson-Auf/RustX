@@ -35,6 +35,7 @@ pub const JOBS: &[&str] = &[
     "PinToScreen",
     "ScanQR",
     "ColorPicker",
+    "Ruler",
     "ImageEditor",
     "ImageEditorFromClipboard",
     "QRCode",
