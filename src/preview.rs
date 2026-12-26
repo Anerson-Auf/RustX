@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
                 s.recording=recording::Controls::preview(name);
@@ -37,6 +37,11 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 if name=="targets"{
                     s.sources=Some(vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}]);
                 }
+                s.new_server=name=="providers";
+                if name=="owncloud"{
+                    s.new_template=Some(view::Template::Nextcloud);
+                    s.open_profile=Some(s.config.profiles.len());
+                }
                 if name=="draft"{s.open_profile=Some(0)}
                 if name=="servers"{
                     s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})).into());
@@ -47,7 +52,8 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.config.profiles.swap(3,1);
                     s.config.shortener=Some(1);
                     s.config.profiles.push(config::Profile(serde_json::json!({"RustXService":"GoogleDrive","Name":"Drive"})).into());
-                    s.config.file=Some(0)
+                    s.config.file=Some(0);
+                    s.config.profiles.push(config::Profile(serde_json::json!({"RustXService":"Hastebin","Name":"Hastebin","Server":"https://paste.example.org"})).into());
                 }
                 cx.notify()
             });

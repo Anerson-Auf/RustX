@@ -7,6 +7,7 @@ mod config;
 mod editor;
 mod file_clipboard;
 mod history;
+mod hosted;
 mod jobs;
 mod media;
 mod native;
@@ -89,6 +90,8 @@ struct Shell {
     history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
+    new_server: bool,
+    new_template: Option<view::Template>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
 impl Shell {
@@ -246,11 +249,13 @@ impl Shell {
             if !profile.shortens_urls() && cfg.shortener == Some(*i) {
                 cfg.shortener = None;
             }
-            if profile.only_shortens() {
-                for slot in [&mut cfg.image, &mut cfg.file, &mut cfg.text] {
-                    if *slot == Some(*i) {
-                        *slot = None;
-                    }
+            for (kind, slot) in [
+                ("img", &mut cfg.image),
+                ("file", &mut cfg.file),
+                ("text", &mut cfg.text),
+            ] {
+                if *slot == Some(*i) && !profile.supports(kind) {
+                    *slot = None;
                 }
             }
             cfg.profiles[*i] = profile.into()
@@ -258,7 +263,10 @@ impl Shell {
             if profile.shortens_urls() {
                 cfg.shortener.get_or_insert(cfg.profiles.len());
             }
-            if !profile.only_shortens() && cloud::Service::of(&profile).is_none() {
+            if !profile.only_shortens()
+                && cloud::Service::of(&profile).is_none()
+                && hosted::Hosted::of(&profile).is_none()
+            {
                 cfg.image.get_or_insert(cfg.profiles.len());
                 cfg.file.get_or_insert(cfg.profiles.len());
             }
@@ -1507,6 +1515,8 @@ fn main() {
                         history_filter: history::Filter::All,
                         draft: None,
                         open_profile: None,
+                        new_server: false,
+                        new_template: None,
                         clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {

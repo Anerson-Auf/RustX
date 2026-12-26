@@ -1,0 +1,203 @@
+use super::*;
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Template {
+    Custom,
+    Shortener,
+    Nextcloud,
+    OwnCloud,
+    Seafile,
+    Chevereto,
+    Pomf,
+    Hastebin,
+    Sftp,
+    Ftps,
+    Ftp,
+    S3,
+    Dropbox,
+    GoogleDrive,
+    OneDrive,
+    Imgur,
+    Gist,
+}
+
+use Template::*;
+const GROUPS: [&[Template]; 4] = [
+    &[Custom, Shortener],
+    &[Nextcloud, OwnCloud, Seafile, Chevereto, Pomf, Hastebin],
+    &[Sftp, Ftps, Ftp, S3],
+    &[Dropbox, GoogleDrive, OneDrive, Imgur, Gist],
+];
+
+impl Template {
+    fn title(self) -> &'static str {
+        match self {
+            Custom => tr!("Custom HTTP", "Свой HTTP"),
+            Shortener => tr!("URL shortener", "Короткие ссылки"),
+            Nextcloud => "Nextcloud",
+            OwnCloud => "ownCloud",
+            Seafile => "Seafile",
+            Chevereto => "Chevereto",
+            Pomf => "Pomf",
+            Hastebin => "Hastebin",
+            Sftp => "SFTP",
+            Ftps => "FTPS",
+            Ftp => "FTP",
+            S3 => "Amazon S3",
+            Dropbox => "Dropbox",
+            GoogleDrive => "Google Drive",
+            OneDrive => "OneDrive",
+            Imgur => "Imgur",
+            Gist => "GitHub Gist",
+        }
+    }
+
+    pub(super) fn profile(self) -> Value {
+        let mut v = match self {
+            Custom => {
+                json!({"RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
+               "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"})
+            }
+            Shortener => {
+                json!({"RequestURL":"https://","RequestMethod":"POST","Body":"FormUrlEncoded","DestinationType":"URLShortener","Arguments":{"url":"{input}"},"URL":"{json:url}"})
+            }
+            OwnCloud | Nextcloud => {
+                json!({"RustXService":"OwnCloud","Server":"https://","Username":"","Password":"","Folder":"/","Share":false,"Direct":false,"Preview":false,"ExpireDays":0,"LegacyWebDAV":self==OwnCloud})
+            }
+            Seafile => {
+                json!({"RustXService":"Seafile","Server":"https://","Library":"","Token":"","Folder":"/","Share":false,"Direct":false,"SharePassword":"","ExpireDays":0})
+            }
+            Chevereto => {
+                json!({"RustXService":"Chevereto","Server":"https://","APIKey":"","Direct":true})
+            }
+            Pomf => json!({"RustXService":"Pomf","Server":"https://","ResultURL":""}),
+            Hastebin => {
+                json!({"RustXService":"Hastebin","Server":"https://","Token":"","Syntax":"","UseExtension":true})
+            }
+            Sftp | Ftps | Ftp => {
+                let mut v = json!({"Host":"","Protocol":self.title(),"Port":if self==Sftp{22}else{21},"Username":"","Password":"","SubFolderPath":"","BrowserProtocol":"https","HttpHomePath":"","HttpHomePathAutoAddSubFolderPath":true});
+                match self {
+                    Sftp => v["HostKeySHA256"] = "".into(),
+                    Ftps => v["FTPSEncryption"] = "Explicit".into(),
+                    _ => v["AllowPlainFTP"] = false.into(),
+                }
+                v
+            }
+            S3 => {
+                json!({"Endpoint":"s3.amazonaws.com","Bucket":"","Region":"us-east-1","AccessKeyID":"","SecretAccessKey":"","ObjectPrefix":"","SetPublicACL":false})
+            }
+            Dropbox => {
+                json!({"RustXService":"Dropbox","AccessToken":"","Folder":"","Share":false,"Direct":false})
+            }
+            GoogleDrive | OneDrive => {
+                json!({"RustXService":if self==GoogleDrive{"GoogleDrive"}else{"OneDrive"},"AccessToken":"","FolderID":"","Share":false})
+            }
+            Imgur => {
+                json!({"RustXService":"Imgur","AccessToken":"","ClientID":"","Album":"","Direct":true})
+            }
+            Gist => json!({"RustXService":"Gist","AccessToken":"","Share":false,"Direct":false}),
+        };
+        v["Name"] = if matches!(self, Custom | Shortener) {
+            ""
+        } else {
+            self.title()
+        }
+        .into();
+        v
+    }
+}
+
+pub(super) fn picker(cx: &Cx) -> Div {
+    let labels = [
+        tr!("HTTP profiles", "HTTP-профили"),
+        tr!("Self-hosted", "Свой сервер"),
+        tr!("Storage", "Хранилища"),
+        tr!("Cloud accounts", "Облачные сервисы"),
+    ];
+    let mut list = col()
+        .id("new-provider")
+        .overflow_y_scroll()
+        .flex_1()
+        .gap_3();
+    for (group, items) in labels.into_iter().zip(GROUPS) {
+        let mut choices = row().flex_wrap().gap_1();
+        for &template in items {
+            let name = template.title();
+            let symbol = match template {
+                Shortener => I::Link2,
+                Chevereto | Imgur => I::Image,
+                Hastebin | Gist => I::Type,
+                Sftp | Ftps | Ftp | S3 => I::FolderOpen,
+                Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive => I::CloudUpload,
+                _ => I::Server,
+            };
+            choices = choices.child(
+                btn(cx, name, name, symbol, move |s, cx| {
+                    s.new_server = false;
+                    s.new_template = Some(template);
+                    s.open_profile = Some(s.config.profiles.len());
+                    cx.notify()
+                })
+                .bg(rgb(PANEL))
+                .text_color(rgb(TEXT)),
+            );
+        }
+        list = list.child(
+            col()
+                .flex_shrink_0()
+                .gap_1()
+                .child(muted(group))
+                .child(choices),
+        );
+    }
+    col()
+        .flex_1()
+        .gap_2()
+        .child(
+            row()
+                .child(btn(
+                    cx,
+                    "cancel-new",
+                    tr!("Back", "Назад"),
+                    I::ChevronUp,
+                    |s, cx| {
+                        s.new_server = false;
+                        cx.notify()
+                    },
+                ))
+                .child(title(tr!("Choose a server", "Выберите сервер"))),
+        )
+        .child(muted(tr!(
+            "Choose a template, then edit its JSON. Saving does not upload a file.",
+            "Выберите шаблон и заполните JSON. При сохранении файлы не отправляются."
+        )))
+        .child(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::GROUPS;
+    use crate::config;
+    #[test]
+    fn templates_can_be_saved_after_setting_the_host() {
+        for &kind in GROUPS.into_iter().flatten() {
+            let mut profile = kind.profile();
+            for key in ["Server", "RequestURL", "Host", "Bucket"] {
+                if profile.get(key).is_some() {
+                    profile[key] = match key {
+                        "Bucket" => "sample",
+                        "Host" => "example.org",
+                        _ => "https://example.org",
+                    }
+                    .into();
+                }
+            }
+            let parsed = config::parse_profile(&profile.to_string()).unwrap();
+            assert!(parsed.endpoint().is_ok());
+            if profile.get("Share").is_some() {
+                assert_eq!(profile["Share"], false);
+            }
+        }
+    }
+}

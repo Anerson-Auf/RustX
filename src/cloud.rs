@@ -150,14 +150,14 @@ impl Service {
             .any(|s| raw.get(s.account_key()).is_some_and(Value::is_object))
     }
 }
-struct Content {
-    name: String,
-    mime: &'static str,
-    reader: Box<dyn Read + Send>,
-    len: u64,
+pub(crate) struct Content {
+    pub name: String,
+    pub mime: &'static str,
+    pub reader: Box<dyn Read + Send>,
+    pub len: u64,
 }
 impl Content {
-    fn new(source: Source<'_>) -> Result<Self> {
+    pub fn new(source: Source<'_>) -> Result<Self> {
         match source {
             Source::Text(s) => {
                 ensure!(

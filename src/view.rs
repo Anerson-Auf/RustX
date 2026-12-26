@@ -1,4 +1,6 @@
 use super::*;
+mod profile_picker;
+pub(crate) use profile_picker::Template;
 mod workflow_panel;
 use gpui_kit::{
     assets::IconName as I,
@@ -599,6 +601,9 @@ impl Shell {
             .child(list)
     }
     fn servers(&self, cx: &Cx) -> Div {
+        if self.new_server {
+            return profile_picker::picker(cx);
+        }
         if let Some((index, state)) = &self.draft {
             return col()
                 .flex_1()
@@ -660,9 +665,7 @@ impl Shell {
                 ("text", tr!("Text", "Текст"), self.config.text),
                 ("shorten", tr!("Links", "Ссылки"), self.config.shortener),
             ] {
-                if (kind == "shorten" && !p.shortens_urls())
-                    || (kind != "shorten" && p.only_shortens())
-                {
+                if !p.supports(kind) {
                     continue;
                 }
                 controls = controls.child(chip(
@@ -786,7 +789,7 @@ impl Shell {
         }
         col().flex_1().gap_3()
             .child(row().flex_wrap().child(title(tr!("Profiles", "Профили"))).child(div().flex_1())
-                .child(btn(cx,"new",tr!("New", "Создать"),I::Plus,|s,cx|{s.open_profile=Some(s.config.profiles.len());cx.notify()}))
+                .child(btn(cx,"new",tr!("New", "Создать"),I::Plus,|s,cx|{s.new_server=true;s.confirm=None;cx.notify()}))
                 .child(btn(cx,"local",tr!("From ShareX", "Из ShareX"),I::Download,|s,cx|{
                     if let Some(dir)=dirs::document_dir(){s.import(dir.join("ShareX"),cx)}
                 }).bg(rgb(PANEL)))
@@ -1431,7 +1434,15 @@ impl Shell {
                     button(cx, ("key-server", i), profile.clone(), move |s, cx| {
                         let binding = &mut s.config.keys[i];
                         let n = binding.profile.map_or(0, |n| n + 1);
-                        binding.profile = (n < s.config.profiles.len()).then_some(n);
+                        let kind = if binding.job == "FileUpload"
+                            || jobs::Recorder::from_job(&binding.job).is_some()
+                        {
+                            "file"
+                        } else {
+                            "img"
+                        };
+                        binding.profile = (n..s.config.profiles.len())
+                            .find(|&index| s.config.profiles[index].supports(kind));
                         s.config.auto = false;
                         s.listen(cx);
                         s.save(cx);
@@ -1608,10 +1619,13 @@ impl Render for Shell {
             }));
         }
         if let Some(i) = self.open_profile.take() {
-            let value=self.config.profiles.get(i).map(|p|p.0.clone()).unwrap_or_else(||serde_json::json!({
-               "Name":"","RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
-               "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"
-            }));
+            let template = self.new_template.take().unwrap_or(Template::Custom);
+            let value = self
+                .config
+                .profiles
+                .get(i)
+                .map(|p| p.0.clone())
+                .unwrap_or_else(|| template.profile());
             let json = config::Profile(value).json();
             self.draft = Some((
                 i,
@@ -1635,6 +1649,7 @@ impl Render for Shell {
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
                         s.new_binding = None;
+                        s.new_server = false;
                         s.job_group = None;
                         s.workflow_key = None;
                         s.source_plan = None;
@@ -1851,6 +1866,7 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        s.new_server = false;
                         if let Some(rec) = &mut s.recording {
                             rec.confirm = false;
                         }

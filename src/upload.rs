@@ -293,6 +293,9 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(180))
         .build()?;
+    if let Some(provider) = crate::hosted::Hosted::of(p) {
+        return provider.send(&client, p, source);
+    }
     if let Some(service) = crate::cloud::Service::of(p) {
         return service.send(&client, p, source);
     }

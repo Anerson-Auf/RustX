@@ -1,4 +1,5 @@
 use crate::cloud::Service;
+use crate::hosted::Hosted;
 use crate::storage::Storage;
 use crate::workflow::{Output, Workflow};
 use anyhow::{Context, Result, bail, ensure};
@@ -48,6 +49,15 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     Ok(p)
 }
 impl Profile {
+    pub fn supports(&self, kind: &str) -> bool {
+        if kind == "shorten" {
+            return self.shortens_urls();
+        }
+        if let Some(provider) = Hosted::of(self) {
+            return provider.accepts(kind);
+        }
+        !self.only_shortens()
+    }
     pub fn shortens_urls(&self) -> bool {
         self.0.get("RequestURL").is_some()
             && self
@@ -124,6 +134,9 @@ impl Profile {
         self.0[key].as_str().unwrap_or_default()
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
+        if let Some(provider) = Hosted::of(self) {
+            return provider.endpoint(self);
+        }
         if let Some(service) = Service::of(self) {
             return Ok(reqwest::Url::parse(service.endpoint())?);
         }
@@ -159,6 +172,9 @@ impl Profile {
             .unwrap_or_default()
     }
     pub fn label(&self) -> &str {
+        if let Some(provider) = Hosted::of(self) {
+            return provider.label(self);
+        }
         if let Some(service) = Service::of(self) {
             return service.label(self);
         }
@@ -481,11 +497,12 @@ impl Config {
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
                 ensure!(
-                    Service::of(&profile).is_some(),
+                    Service::of(&profile).is_some() || Hosted::of(&profile).is_some(),
                     tr!("Unsupported cloud service", "Сервис не поддерживается")
                 );
                 self.add(profile)?;
             } else if Service::config(v)
+                || Hosted::config(v)
                 || v.get("CustomUploadersList").is_some()
                 || v.get("CustomUploaders").is_some()
                 || v.get("FTPAccountList").is_some()
@@ -549,6 +566,13 @@ impl Config {
                     skipped += usize::from(destinations.s3.is_none());
                 }
                 destinations.cloud.clear();
+                for (provider, account) in Hosted::accounts(v, defaults) {
+                    if let Ok(index) = self.add(account) {
+                        destinations.cloud.insert(provider.name(), index);
+                    } else {
+                        skipped += 1;
+                    }
+                }
                 for account in Service::accounts(v) {
                     let service = Service::of(&account).unwrap();
                     let idx = self.add(account)?;
@@ -582,6 +606,7 @@ impl Config {
             v.get("RequestURL").is_none()
                 && v.get("RustXService").is_none()
                 && (Service::config(v)
+                    || Hosted::config(v)
                     || [
                         "FTPAccountList",
                         "CustomUploadersList",
@@ -829,6 +854,41 @@ mod tests {
             assert!(!clip.auto);
             assert_eq!((cfg.gif_fps, clip.gif_fps), (10, 13));
             assert_eq!(cfg.keys[0].workflow.name, "Short clip");
+        }
+    }
+    #[test]
+    fn self_hosted_routes_survive_backup_import_and_account_export() {
+        let defaults = json!({"DefaultTaskSettings":{"ImageDestination":"Chevereto","FileDestination":"OwnCloud","TextDestination":"Hastebin"}});
+        let accounts = json!({
+            "OwnCloudHost":"https://files.example.org/cloud","OwnCloudUsername":"demo","OwnCloudPassword":"$DPAPIEncrypted$abc",
+            "OwnCloudCreateShare":false,"OwnCloudPath":"/images","OwnCloudUsePreviewLinks":true,
+            "SeafileAPIURL":"https://files.example.org/api2/","SeafileAuthToken":"test","SeafileRepoID":"lib",
+            "PomfUploader":{"UploadURL":"https://pomf.example.org/upload","ResultURL":"https://cdn.example.org"},
+            "CheveretoUploader":{"UploadURL":"images.example.org/api/1/upload","APIKey":"dummy"},"CheveretoDirectURL":false,
+            "HastebinCustomDomain":"https://hastebin.com","HastebinSyntaxHighlighting":"rs"
+        });
+        let shortcuts = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{"Job":"ScreenRecorder","UseDefaultDestinations":false,"FileDestination":"Seafile"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":false,"ImageDestination":"FileUploader","ImageFileDestination":"Pomf"}}
+        ]});
+        let (cfg, _) = Config::default()
+            .merge(vec![shortcuts, accounts, defaults])
+            .unwrap();
+        let service = |i: Option<usize>| cfg.profiles[i.unwrap()].field("RustXService");
+        assert_eq!(
+            (service(cfg.image), service(cfg.file), service(cfg.text)),
+            ("Chevereto", "OwnCloud", "Hastebin")
+        );
+        assert_eq!(service(cfg.keys[0].profile), "Seafile");
+        assert_eq!(service(cfg.keys[1].profile), "Pomf");
+        assert!(!cfg.auto);
+        let dir = tempfile::tempdir().unwrap();
+        for (i, p) in cfg.profiles.iter().enumerate() {
+            let path = dir.path().join(format!("{i}.json"));
+            p.export(&path).unwrap();
+            let (copy, _) = Config::default().import(&path).unwrap();
+            assert_eq!(p.0, copy.profiles[0].0);
+            assert!(!p.json().contains("DPAPIEncrypted"));
         }
     }
     #[test]

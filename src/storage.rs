@@ -23,7 +23,10 @@ pub enum Storage {
 }
 impl Storage {
     pub fn from(p: &Profile) -> Result<Option<Self>> {
-        if p.0.get("RequestURL").is_some() || crate::cloud::Service::of(p).is_some() {
+        if p.0.get("RequestURL").is_some()
+            || crate::cloud::Service::of(p).is_some()
+            || crate::hosted::Hosted::of(p).is_some()
+        {
             return Ok(None);
         }
         if p.0.get("Bucket").is_some() {
