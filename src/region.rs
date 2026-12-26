@@ -69,29 +69,61 @@ fn popup() -> WindowOptions {
         ..Default::default()
     }
 }
+pub enum Input {
+    File(std::path::PathBuf),
+    Clipboard(Vec<u8>),
+}
+impl Input {
+    fn decode(self) -> anyhow::Result<image::RgbaImage> {
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(16384);
+        limits.max_image_height = Some(16384);
+        limits.max_alloc = Some(160_000_000);
+        let img = match self {
+            Self::File(path) => {
+                let (w, h) = image::image_dimensions(&path)?;
+                anyhow::ensure!(
+                    u64::from(w) * u64::from(h) <= 40_000_000,
+                    tr!("Image too large", "Изображение слишком велико")
+                );
+                let mut reader = image::ImageReader::open(path)?;
+                reader.limits(limits);
+                reader.decode()?
+            }
+            Self::Clipboard(bytes) => {
+                anyhow::ensure!(
+                    bytes.len() <= 100 << 20,
+                    tr!("Image exceeds 100 MB", "Изображение больше 100 МБ")
+                );
+                let mut reader =
+                    image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+                reader.limits(limits);
+                reader.decode()?
+            }
+        };
+        anyhow::ensure!(
+            img.width() > 1
+                && img.height() > 1
+                && u64::from(img.width()) * u64::from(img.height()) <= 40_000_000,
+            tr!("Unsupported dimensions", "Недопустимый размер изображения")
+        );
+        Ok(img.into_rgba8())
+    }
+}
 pub fn select(
     cx: &mut App,
     default: Finish,
     quick: bool,
     cursor: bool,
     delay: u32,
-    input: Option<std::path::PathBuf>,
+    input: Option<Input>,
 ) -> Task<anyhow::Result<Option<Choice>>> {
     let d = native::desktop();
     let m = native::monitor();
     let file = input.is_some();
     let capture = cx.background_spawn(async move {
-        if let Some(path) = input {
-            let (w, h) = image::image_dimensions(&path)?;
-            anyhow::ensure!(
-                w > 1
-                    && h > 1
-                    && w <= 16384
-                    && h <= 16384
-                    && u64::from(w) * u64::from(h) <= 40_000_000,
-                tr!("Image too large", "Изображение слишком велико")
-            );
-            return Ok(editor::render(image::open(path)?.into_rgba8()));
+        if let Some(input) = input {
+            return Ok(editor::render(input.decode()?));
         }
         std::thread::sleep(std::time::Duration::from_millis(170 + delay as u64 * 1000));
         native::grab(d, cursor)
@@ -1020,6 +1052,34 @@ impl Render for Selection {
             .child(layer)
             .when(self.drag.is_none(), |b| b.child(self.bar(cx, scale)))
     }
+}
+#[cfg(test)]
+mod tests {
+    use super::Input;
+    #[test]
+    fn decode_clipboard_image() {
+        let mut buffer = std::io::Cursor::new(Vec::new());
+        let img = image::RgbaImage::from_pixel(8, 4, image::Rgba([1, 2, 3, 242]));
+        img.write_to(&mut buffer, image::ImageFormat::Png).unwrap();
+        assert_eq!(Input::Clipboard(buffer.into_inner()).decode().unwrap(), img);
+        assert!(Input::Clipboard(vec![0, 1]).decode().is_err());
+    }
+}
+pub fn center_pin(image: Arc<RenderImage>, cx: &mut App) {
+    let d = native::monitor();
+    let size = image.size(0);
+    let factor = ((d.w as f32 * 0.8) / size.width.0 as f32)
+        .min((d.h as f32 * 0.8) / size.height.0 as f32)
+        .min(1.0);
+    let w = (size.width.0 as f32 * factor).round().max(1.) as i32;
+    let h = (size.height.0 as f32 * factor).round().max(1.) as i32;
+    let rect = Rect {
+        x: d.x + (d.w - w) / 2,
+        y: d.y + (d.h - h) / 2,
+        w,
+        h,
+    };
+    pin(image, rect, cx)
 }
 pub fn pin(image: Arc<RenderImage>, rect: Rect, cx: &mut App) {
     gpui_kit::open_window(

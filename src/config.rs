@@ -33,6 +33,7 @@ pub const JOBS: &[&str] = &[
     "ScanQR",
     "ColorPicker",
     "ImageEditor",
+    "ImageEditorFromClipboard",
     "QRCode",
 ];
 #[derive(Clone, Serialize, Deserialize)]
@@ -137,6 +138,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Config {
     pub language: crate::i18n::Language,
+    pub tasks: crate::post::Tasks,
     pub profiles: Vec<Profile>,
     pub image: Option<usize>,
     pub file: Option<usize>,
@@ -147,6 +149,7 @@ pub struct Config {
     pub quality: u8,
     pub delay: u32,
     pub cursor: bool,
+    pub audio: Option<String>,
     pub quick: bool,
     pub count: u8,
     pub interval: u8,
@@ -161,6 +164,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::System,
+            tasks: crate::post::Tasks::default(),
             profiles: vec![],
             image: None,
             file: None,
@@ -171,6 +175,7 @@ impl Default for Config {
             quality: 90,
             delay: 0,
             cursor: false,
+            audio: None,
             quick: false,
             count: 5,
             interval: 3,
@@ -379,10 +384,11 @@ impl Config {
                     self.quality = q.clamp(1, 100) as u8
                 }
                 if let Some(s) = t["AfterCaptureJob"].as_str() {
-                    self.copy = s.contains("CopyImageToClipboard");
+                    self.copy = self.tasks.apply_sharex_actions(s);
                     upload = s.contains("UploadImageToHost")
                 }
                 if let Some(s) = t["AfterUploadJob"].as_str() {
+                    self.tasks.link_qr = s.contains("ShowQRCode");
                     self.copy_url = s.contains("CopyURLToClipboard")
                 }
                 if let Some(s) = t["CaptureSettings"]["ShowCursor"].as_bool() {

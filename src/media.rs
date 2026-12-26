@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
+pub fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
     fs::create_dir_all(dir)?;
     Ok(dir.join(format!(
         "RustX_{}.{ext}",
@@ -81,6 +81,64 @@ pub fn clipboard(path: &Path) -> Result<gpui_kit::Image> {
     );
     Ok(gpui_kit::Image::from_bytes(kind, fs::read(path)?))
 }
+fn names(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let name = line.trim().strip_suffix("(audio)")?.trim_end();
+            let (_, name) = name.split_once('"')?;
+            let name = name.strip_suffix('"')?;
+            (!name.is_empty() && !name.contains(['"', '\r', '\n'])).then(|| name.to_owned())
+        })
+        .collect()
+}
+pub fn devices() -> Result<Vec<String>> {
+    use std::io::{Read, Seek};
+    let mut log = tempfile::tempfile()?;
+    let mut task = Command::new("ffmpeg.exe")
+        .creation_flags(0x08000000 | 0x00004000)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-list_devices",
+            "true",
+            "-f",
+            "dshow",
+            "-i",
+            "dummy",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(log.try_clone()?)
+        .spawn()
+        .context(tr!(
+            "Install FFmpeg and add it to PATH",
+            "Установите FFmpeg и добавьте его в PATH"
+        ))?;
+    let start = Instant::now();
+    while task.try_wait()?.is_none() {
+        if start.elapsed() > Duration::from_secs(8) {
+            let _ = task.kill();
+            let _ = task.wait();
+            anyhow::bail!(tr!(
+                "Device scan timed out",
+                "Истекло время поиска устройств"
+            ))
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    log.rewind()?;
+    let mut text = String::new();
+    log.take(1 << 20).read_to_string(&mut text)?;
+    let result = names(&text);
+    ensure!(
+        !result.is_empty(),
+        tr!(
+            "No DirectShow audio inputs found",
+            "Аудиовходы DirectShow не найдены"
+        )
+    );
+    Ok(result)
+}
 pub struct Recording {
     child: Child,
     path: PathBuf,
@@ -110,10 +168,28 @@ impl Recording {
             "-i",
             "desktop",
         ]);
-        Self::encode(cmd, path, gif)
+        let audio = cfg.audio.as_ref().filter(|_| !gif);
+        if let Some(device) = audio {
+            cmd.args([
+                "-thread_queue_size",
+                "64",
+                "-f",
+                "dshow",
+                "-i",
+                &format!("audio={device}"),
+            ]);
+        }
+        Self::encode(cmd, path, gif, audio.is_some())
     }
-    fn encode(mut cmd: Command, path: PathBuf, gif: bool) -> Result<Self> {
-        cmd.args(["-an", "-threads", "2", "-filter_threads", "1"]);
+    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool) -> Result<Self> {
+        if audio && !gif {
+            cmd.args([
+                "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k",
+            ]);
+        } else {
+            cmd.arg("-an");
+        }
+        cmd.args(["-threads", "2", "-filter_threads", "1"]);
         if gif {
             cmd.args(["-vf", "scale='min(960,iw)':-2:flags=bilinear"]);
         } else {
@@ -192,6 +268,11 @@ impl Drop for Recording {
 mod tests {
     use super::*;
     #[test]
+    fn only_directshow_audio_inputs() {
+        let log = "[dshow @ 00] \"Webcam\" (video)\n[dshow @ 00] \"Mic 1\" (audio)\n[dshow @ 00] Alternative name \"id\"\n";
+        assert_eq!(names(log), vec!["Mic 1"]);
+    }
+    #[test]
     fn synthetic_recording() {
         if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
             return;
@@ -212,14 +293,39 @@ mod tests {
                 "-t",
                 "5",
             ]);
-            let rec = Recording::encode(cmd, path, gif).unwrap();
+            if !gif {
+                cmd.args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "anullsrc=channel_layout=mono:sample_rate=44100",
+                    "-t",
+                    "5",
+                ]);
+            }
+            let rec = Recording::encode(cmd, path, gif, !gif).unwrap();
             thread::sleep(Duration::from_millis(650));
-            let out = fs::read(rec.stop().unwrap()).unwrap();
+            let saved = rec.stop().unwrap();
+            let out = fs::read(&saved).unwrap();
+            let cfg = Config {
+                folder: dir.path().to_path_buf(),
+                ..Config::default()
+            };
+            use crate::clips::{Clip, Format};
+            let clip = Clip::new(if gif { Format::Mp4 } else { Format::Gif }, "0", "0.35").unwrap();
+            let trimmed = clip.render(&saved, &cfg).unwrap();
+            assert!(trimmed.metadata().unwrap().len() > 100);
+            let poster = Clip::new(Format::Frame, "0", "")
+                .unwrap()
+                .render(&saved, &cfg)
+                .unwrap();
+            assert_eq!(image::image_dimensions(poster).unwrap(), (320, 180));
             assert!(out.len() > 512);
             if gif {
                 assert!(out.starts_with(b"GIF8"))
             } else {
-                assert_eq!(&out[4..8], b"ftyp")
+                assert_eq!(&out[4..8], b"ftyp");
+                assert!(out.windows(4).any(|s| s == b"mp4a"));
             }
         }
     }

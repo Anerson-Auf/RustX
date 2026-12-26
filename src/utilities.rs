@@ -9,6 +9,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Operation {
+    Clip(crate::clips::Clip),
     Convert,
     Half,
     Small,
@@ -47,7 +48,7 @@ fn dimensions(path: &Path) -> Result<(u32, u32)> {
     );
     Ok((w, h))
 }
-fn read(path: &Path) -> Result<RgbaImage> {
+pub fn read(path: &Path) -> Result<RgbaImage> {
     let size = dimensions(path)?;
     let mut reader = image::ImageReader::open(path)?;
     let mut limits = image::Limits::default();
@@ -144,6 +145,9 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
     let path = paths
         .first()
         .context(tr!("Choose a file", "Выберите файл"))?;
+    if let Clip(clip) = op {
+        return clip.render(path, cfg).map(Output::File);
+    }
     if op == Digest {
         return digest(path).map(Output::Text);
     }

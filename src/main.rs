@@ -1,10 +1,12 @@
 #![windows_subsystem = "windows"]
 #[macro_use]
 mod i18n;
+mod clips;
 mod config;
 mod editor;
 mod media;
 mod native;
+mod post;
 #[cfg(feature = "visual-tests")]
 mod preview;
 mod recognize;
@@ -42,6 +44,7 @@ struct Shell {
     last: Option<Rect>,
     sources: Option<Vec<native::CaptureSource>>,
     recording: Option<media::Recording>,
+    inputs: Vec<String>,
     keys: Option<native::Hotkeys>,
     failed: Vec<usize>,
     focus: FocusHandle,
@@ -54,6 +57,7 @@ struct Shell {
     recording_profile: Option<usize>,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
+    clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
 impl Shell {
     fn message(&mut self, notice: impl Into<String>, cx: &mut Cx) {
@@ -328,6 +332,15 @@ impl Shell {
         }
         self.listen(cx);
     }
+    fn clip(&mut self, format: clips::Format, cx: &mut Cx) {
+        let Some([start, duration]) = &self.clip_inputs else {
+            return;
+        };
+        match clips::Clip::new(format, &start.read(cx).value(), &duration.read(cx).value()) {
+            Ok(clip) => self.utility(utilities::Operation::Clip(clip), cx),
+            Err(error) => self.fail(error, cx),
+        }
+    }
     fn utility(&mut self, op: utilities::Operation, cx: &mut Cx) {
         if self.busy {
             return;
@@ -396,22 +409,16 @@ impl Shell {
             );
             return;
         };
+        self.show_qr(text, cx)
+    }
+    fn show_qr(&mut self, text: String, cx: &mut Cx) {
         self.run(
             tr!("Creating QR code…", "Создаю QR-код…"),
             cx,
             move || recognize::encode(&text),
             |s, image, cx| {
-                let d = native::monitor();
-                let (w, h) = (image.width() as i32, image.height() as i32);
-                let area = Rect {
-                    x: d.x + (d.w - w) / 2,
-                    y: d.y + (d.h - h) / 2,
-                    w,
-                    h,
-                };
-                region::pin(
+                region::center_pin(
                     editor::render(image::DynamicImage::ImageRgb8(image).into_rgba8()),
-                    area,
                     cx,
                 );
                 s.message(
@@ -424,7 +431,32 @@ impl Shell {
             },
         )
     }
+    fn paste_image(&mut self, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        let image = cx.read_from_clipboard().and_then(|item| {
+            item.entries.into_iter().find_map(|e| match e {
+                ClipboardEntry::Image(img) => Some(region::Input::Clipboard(img.bytes)),
+                ClipboardEntry::ExternalPaths(files) if files.paths().len() == 1 => {
+                    Some(region::Input::File(files.paths()[0].clone()))
+                }
+                _ => None,
+            })
+        });
+        if let Some(input) = image {
+            self.edit_input(input, cx)
+        } else {
+            self.fail(
+                tr!("Copy an image first", "Сначала скопируйте изображение"),
+                cx,
+            )
+        }
+    }
     fn edit(&mut self, path: PathBuf, cx: &mut Cx) {
+        self.edit_input(region::Input::File(path), cx)
+    }
+    fn edit_input(&mut self, path: region::Input, cx: &mut Cx) {
         if self.busy {
             return;
         }
@@ -509,6 +541,7 @@ impl Shell {
             }
             "QRCode" => return self.qr(cx),
             "ImageEditor" => return self.pick("edit", cx),
+            "ImageEditorFromClipboard" => return self.paste_image(cx),
             _ => {}
         }
         let video = matches!(job, "ScreenRecorder" | "ScreenRecorderGIF");
@@ -786,26 +819,46 @@ impl Shell {
         } else {
             self.config.image
         });
-        if self.config.copy && !video {
-            self.copy(path, (self.config.auto || upload).then_some(dest), cx);
-        } else if self.config.auto || upload {
+        let send = self.config.auto || upload;
+        if self.config.tasks.reveal {
+            cx.reveal_path(&path)
+        }
+        if self.config.copy || (!video && (self.config.tasks.pin || self.config.tasks.thumbnail)) {
+            let cfg = self.config.clone();
+            let original = path.clone();
+            self.run(
+                tr!("Processing capture…", "Обрабатываю снимок…"),
+                cx,
+                move || post::process(&original, &cfg, video),
+                move |s, result, cx| {
+                    if let Some(item) = result.item {
+                        cx.write_to_clipboard(item);
+                        s.message(tr!("Saved and copied", "Сохранено и скопировано"), cx)
+                    } else {
+                        s.message(tr!("Saved", "Сохранено"), cx)
+                    }
+                    if let Some(image) = result.pin {
+                        region::center_pin(image, cx)
+                    }
+                    if send {
+                        s.upload(Some(path), dest, cx)
+                    }
+                },
+            )
+        } else if send {
             self.upload(Some(path), dest, cx)
         }
     }
-    fn copy(&mut self, path: PathBuf, next: Option<Option<usize>>, cx: &mut Cx) {
-        let file = path.clone();
+    fn copy(&mut self, path: PathBuf, cx: &mut Cx) {
         self.run(
             tr!("Copying screenshot…", "Копирую снимок…"),
             cx,
-            move || media::clipboard(&file),
-            move |s, image, cx| {
+            move || media::clipboard(&path),
+            |s, image, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_image(&image));
                 s.message(tr!("Screenshot copied", "Снимок в буфере обмена"), cx);
-                if let Some(dest) = next {
-                    s.upload(Some(path), dest, cx)
-                }
             },
-        );
+        )
     }
     fn upload(&mut self, path: Option<PathBuf>, dest: Option<usize>, cx: &mut Cx) {
         let Some(profile) = dest.and_then(|i| self.config.profiles.get(i)).cloned() else {
@@ -847,13 +900,16 @@ impl Shell {
                     s.save(cx);
                 }
                 if s.config.copy_url {
-                    cx.write_to_clipboard(ClipboardItem::new_string(url));
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
                     s.message(
                         tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
                         cx,
                     )
                 } else {
-                    s.message(url, cx)
+                    s.message(url.clone(), cx)
+                }
+                if s.config.tasks.link_qr {
+                    s.show_qr(url, cx)
                 }
             },
         )
@@ -1070,6 +1126,7 @@ fn main() {
                         last: None,
                         sources: None,
                         recording: None,
+                        inputs: vec![],
                         keys: None,
                         failed: vec![],
                         window,
@@ -1082,6 +1139,7 @@ fn main() {
                         recording_profile: None,
                         draft: None,
                         open_profile: None,
+                        clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {
                         s.listen(cx)

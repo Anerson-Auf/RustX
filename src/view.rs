@@ -132,6 +132,7 @@ fn label(job: &str) -> &'static str {
         "ColorPicker" => tr!("Color picker", "Пипетка"),
         "QRCode" => tr!("Create QR code", "Создать QR"),
         "ImageEditor" => tr!("Editor", "Редактор"),
+        "ImageEditorFromClipboard" => tr!("Edit clipboard image", "Изображение из буфера"),
         _ => tr!("Last region", "Повтор области"),
     }
 }
@@ -298,6 +299,16 @@ impl Shell {
             .child(div().flex_1())
             .child(tool(
                 cx,
+                "paste",
+                tr!(
+                    "Edit clipboard image · Ctrl+V",
+                    "Изображение из буфера · Ctrl+V"
+                ),
+                I::Image,
+                |s, cx| s.paste_image(cx),
+            ))
+            .child(tool(
+                cx,
                 "edit",
                 tr!(
                     "Open an image in the editor",
@@ -393,7 +404,7 @@ impl Shell {
                     ("copy", i),
                     tr!("Copy screenshot", "Копировать снимок"),
                     I::Copy,
-                    move |s, cx| s.copy(s.config.history[i].path.clone(), None, cx),
+                    move |s, cx| s.copy(s.config.history[i].path.clone(), cx),
                 ));
             }
             r = r
@@ -728,9 +739,185 @@ impl Shell {
             }
             content = content.child(col().gap_1().child(muted(group)).child(buttons))
         }
+        if let Some([start, duration]) = &self.clip_inputs {
+            use component::input::Input;
+            let from = tr!("Start (s)", "Начало (с)");
+            let length = tr!("Length (s)", "Длина (с)");
+            let fields = row()
+                .flex_wrap()
+                .gap_1()
+                .child(muted(from))
+                .child(div().w(px(76.)).child(Input::new(start).aria_label(from)))
+                .child(muted(length))
+                .child(
+                    div()
+                        .w(px(76.))
+                        .child(Input::new(duration).aria_label(length)),
+                )
+                .child(
+                    btn(cx, "to-mp4", "MP4", I::Video, |s, cx| {
+                        s.clip(clips::Format::Mp4, cx)
+                    })
+                    .bg(rgb(PANEL)),
+                )
+                .child(
+                    btn(cx, "to-gif", "GIF", I::Image, |s, cx| {
+                        s.clip(clips::Format::Gif, cx)
+                    })
+                    .bg(rgb(PANEL)),
+                )
+                .child(
+                    btn(cx, "frame", tr!("Frame", "Кадр"), I::Camera, |s, cx| {
+                        s.clip(clips::Format::Frame, cx)
+                    })
+                    .bg(rgb(PANEL)),
+                );
+            content = content.child(
+                col()
+                    .gap_1()
+                    .child(muted(tr!(
+                        "Video and GIF · blank length runs to the end · Esc to stop",
+                        "Видео и GIF · пустая длина — до конца · Esc для остановки"
+                    )))
+                    .child(fields),
+            );
+        }
         col()
             .flex_1()
             .child(div().id("utilities").overflow_y_scroll().child(content))
+    }
+    fn audio_settings(&self, cx: &Cx) -> Div {
+        let c = &self.config;
+        let mut inputs = col().gap_1().child(
+            line()
+                .child(tr!("MP4 audio", "Звук MP4"))
+                .child(
+                    div().truncate().flex_1().child(
+                        c.audio
+                            .clone()
+                            .unwrap_or_else(|| tr!("Off", "Выкл.").into()),
+                    ),
+                )
+                .when(c.audio.is_some(), |b| {
+                    b.child(btn(
+                        cx,
+                        "mute",
+                        tr!("Disable", "Отключить"),
+                        I::X,
+                        |s, cx| {
+                            s.config.audio = None;
+                            s.save(cx)
+                        },
+                    ))
+                })
+                .child(btn(
+                    cx,
+                    "devices",
+                    tr!("Choose input", "Выбрать вход"),
+                    I::Settings,
+                    |s, cx| {
+                        if !s.inputs.is_empty() {
+                            s.inputs.clear();
+                            cx.notify();
+                            return;
+                        }
+                        s.run(
+                            tr!("Finding audio inputs…", "Ищу аудиовходы…"),
+                            cx,
+                            media::devices,
+                            |s, list, cx| {
+                                s.inputs = list;
+                                s.message(
+                                    tr!(
+                                        "Choose an input for MP4 recordings",
+                                        "Выберите вход для записи MP4"
+                                    ),
+                                    cx,
+                                )
+                            },
+                        )
+                    },
+                )),
+        );
+        for (i, name) in self.inputs.iter().enumerate() {
+            let name = name.clone();
+            let device = name.clone();
+            inputs = inputs.child(
+                button(cx, ("audio", i), name.clone(), move |s, cx| {
+                    s.config.audio = Some(device.clone());
+                    s.inputs.clear();
+                    s.save(cx);
+                    s.message(tr!("MP4 audio enabled", "Звук MP4 включён"), cx)
+                })
+                .justify_start()
+                .child(div().truncate().child(name)),
+            );
+        }
+        inputs
+    }
+    fn task_settings(&self, cx: &Cx) -> Div {
+        use post::Clipboard;
+        let c = &self.config;
+        let mut choices = row().gap_1().flex_wrap();
+        for (kind, name) in [
+            (None, tr!("Off", "Выкл.")),
+            (Some(Clipboard::Image), tr!("Image", "Снимок")),
+            (Some(Clipboard::File), tr!("File path", "Путь к файлу")),
+            (Some(Clipboard::Folder), tr!("Folder path", "Путь к папке")),
+            (Some(Clipboard::Ocr), "OCR"),
+            (Some(Clipboard::Qr), "QR"),
+        ] {
+            choices = choices.child(chip(
+                cx,
+                name,
+                name,
+                c.copy.then_some(c.tasks.clipboard) == kind,
+                move |s, cx| {
+                    s.config.copy = kind.is_some();
+                    if let Some(kind) = kind {
+                        s.config.tasks.clipboard = kind
+                    }
+                    s.save(cx)
+                },
+            ))
+        }
+        col()
+            .mt_3()
+            .gap_1()
+            .child(title(tr!("After capture", "После захвата")))
+            .child(
+                line()
+                    .flex_wrap()
+                    .child(tr!("Clipboard", "Буфер обмена"))
+                    .child(choices),
+            )
+            .child(toggle(
+                cx,
+                tr!("Pin screenshot", "Закрепить снимок"),
+                c.tasks.pin,
+                |c| c.tasks.pin = !c.tasks.pin,
+            ))
+            .child(toggle(
+                cx,
+                tr!("Save a thumbnail", "Сохранить миниатюру"),
+                c.tasks.thumbnail,
+                |c| c.tasks.thumbnail = !c.tasks.thumbnail,
+            ))
+            .child(toggle(
+                cx,
+                tr!("Show in folder", "Показать в папке"),
+                c.tasks.reveal,
+                |c| c.tasks.reveal = !c.tasks.reveal,
+            ))
+            .child(toggle(
+                cx,
+                tr!(
+                    "Show link as QR code after upload",
+                    "Показать QR-код ссылки после загрузки"
+                ),
+                c.tasks.link_qr,
+                |c| c.tasks.link_qr = !c.tasks.link_qr,
+            ))
     }
     fn settings(&self, cx: &Cx) -> Div {
         let c = &self.config;
@@ -888,12 +1075,8 @@ impl Shell {
                 c.cursor,
                 |c| c.cursor = !c.cursor,
             ))
-            .child(toggle(
-                cx,
-                tr!("Copy screenshot", "Копировать снимок"),
-                c.copy,
-                |c| c.copy = !c.copy,
-            ))
+            .child(self.audio_settings(cx))
+            .child(self.task_settings(cx))
             .child(toggle(
                 cx,
                 tr!("Copy link after upload", "Копировать ссылку после загрузки"),
@@ -1058,6 +1241,11 @@ impl Shell {
 }
 impl Render for Shell {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if self.page == Page::Tools && self.clip_inputs.is_none() {
+            self.clip_inputs = Some(std::array::from_fn(|_| {
+                cx.new(|cx| component::input::InputState::new(w, cx))
+            }));
+        }
         if let Some(i) = self.open_profile.take() {
             let value=self.config.profiles.get(i).map(|p|p.0.clone()).unwrap_or_else(||serde_json::json!({
                "Name":"","RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
@@ -1089,6 +1277,7 @@ impl Render for Shell {
                             s.listen(cx)
                         }
                         s.sources = None;
+                        s.inputs.clear();
                         s.page = page;
                         s.confirm = None;
                         s.message("", cx)
@@ -1223,6 +1412,9 @@ impl Render for Shell {
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                     _ if s.editing.is_some() => s.bind(&e.keystroke, cx),
+                    "v" if e.keystroke.modifiers.control && s.page == Page::Capture => {
+                        s.paste_image(cx)
+                    }
                     "tab" => {
                         if e.keystroke.modifiers.shift {
                             w.focus_prev(cx)
@@ -1233,6 +1425,7 @@ impl Render for Shell {
                     "escape" => {
                         s.confirm = None;
                         s.sources = None;
+                        s.inputs.clear();
                         s.message("", cx);
                         w.focus(&s.focus, cx)
                     }

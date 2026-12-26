@@ -8,7 +8,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 s.config.language=if i18n::russian(){i18n::Language::Russian}else{i18n::Language::English};
             }
         });
-        let (width,height)=if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
+        let (width,height)=if std::env::args().any(|a|a=="--tall"){(610.,1440.)}else if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
         window.update(cx,|_,w,_|w.resize(size(px(width),px(height)))).unwrap();
         cx.background_executor().timer(Duration::from_millis(250)).await;
         if std::env::args().any(|a|a=="--measure"){
@@ -39,7 +39,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 image.save(format!("target/{name}.png")).unwrap();
             }).unwrap();
         }
-        let task=cx.update(|cx|region::select(cx,region::Finish::Save,false,false,0,Some("target/home.png".into())));
+        let task=cx.update(|cx|region::select(cx,region::Finish::Save,false,false,0,Some(region::Input::File("target/home.png".into()))));
         task.await.unwrap();
         cx.update(|cx|cx.quit());
     }).detach();
