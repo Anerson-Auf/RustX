@@ -6,11 +6,15 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
 | `UploadersConfig.json` | Custom uploader list and separate destination indices for images, files and text |
-| `ApplicationConfig.json` | PNG, JPEG, BMP or WebP format, JPEG quality, cursor, capture delay, local output folder and clipboard preferences |
+| `ApplicationConfig.json` | PNG, JPEG, BMP or WebP format, JPEG quality, cursor, capture delay, local output folder, supported after-capture and clipboard actions |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
 
 Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
+
+## Actions
+
+The default task can copy an image, file path, folder path, OCR text or QR contents, pin the image, reveal the file and save a thumbnail. The clipboard holds one result at a time. After upload, RustX can copy the link and display a QR code. Automatic uploads always require a separate opt-in. Audio input is selected locally and is never enabled by an import.
 
 ## Editing and exporting
 

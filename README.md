@@ -14,7 +14,7 @@
 
 **Capture a region.** Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F8</kbd> to freeze the screen. Draw a rectangle, ellipse or freehand selection. Drag the selection to move it or pull a corner to resize it. Press Enter to save. Enable **Save selection on release** for a single-drag capture.
 
-**Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX to edit a copy.
+**Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
 <details><summary>View the region editor</summary>
 
@@ -26,13 +26,19 @@
 
 **Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture it once and choose **Settings → Saved region → Use last selection**. Repeating a capture uses the coordinates only. It does not reapply annotations or redactions.
 
-**Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Recordings are silent.
+**Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Audio is off by default.
+
+**Record with audio.** In **Settings → MP4 audio**, choose a DirectShow input. The device is used only when you record MP4. Select **Disable** to go back to silent video. GIF never captures audio.
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. Review image, file and text destinations before enabling automatic uploads. You can edit and export profiles as JSON. [See the compatibility guide](docs/sharex.md).
 
 **Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.
+
+**After capture.** Choose what to copy in Settings. Options include the image, its file or folder path, OCR text and QR contents. You can also pin the screenshot, save a 512 px thumbnail, reveal the file in Explorer or show a QR code for an uploaded link. An uploaded link can replace the clipboard contents if **Copy link after upload** is enabled.
+
+**Trim a clip.** Under **Tools**, enter a start time and length in seconds. Click MP4 or GIF and choose the source file. Leave the length empty to encode to the end or choose **Frame** to export a PNG at the selected time. Esc stops conversion. The original stays untouched.
 
 **Choose a language.** RustX follows Windows by default. Russian language variants use Russian. Other languages fall back to English. Override the setting at **Settings → Language** or **Настройки → Язык**. Changes apply immediately.
 
