@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="195" height="44" viewBox="0 0 195 44">
+  <title>Скачать RustX</title>
+  <rect width="195" height="44" rx="12" fill="#ff852b"/>
+  <path d="M25 12v13m-6-6 6 6 6-6m-15 7v3a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"
+        fill="none" stroke="#151515" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+  <text x="111" y="27" text-anchor="middle" font-family="Arial, sans-serif" font-weight="bold" font-size="15" fill="#151515">Скачать RustX</text>
+</svg>
+
