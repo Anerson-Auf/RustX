@@ -1,3 +1,4 @@
+use crate::storage::Storage;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -84,12 +85,26 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
 impl Profile {
     pub fn export(&self, path: &Path) -> Result<()> {
         self.endpoint()?;
-        let path = path.with_extension("sxcu");
+        let path = path.with_extension(if self.0.get("RequestURL").is_some() {
+            "sxcu"
+        } else {
+            "json"
+        });
         let dir = path
             .parent()
             .context(tr!("Choose a folder", "Укажите папку"))?;
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer_pretty(&mut f, &self.0)?;
+        match Storage::from(self)? {
+            None => serde_json::to_writer_pretty(&mut f, &self.0)?,
+            Some(Storage::S3) => serde_json::to_writer_pretty(
+                &mut f,
+                &serde_json::json!({"AmazonS3Settings":self.0}),
+            )?,
+            Some(_) => serde_json::to_writer_pretty(
+                &mut f,
+                &serde_json::json!({"FTPAccountList":[self.0]}),
+            )?,
+        }
         f.as_file().sync_all()?;
         f.persist_noclobber(path).context(tr!(
             "Could not save this profile. Choose an unused file name",
@@ -101,6 +116,9 @@ impl Profile {
         self.0[key].as_str().unwrap_or_default()
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
+        if let Some(store) = Storage::from(self)? {
+            return store.base(self);
+        }
         let url = reqwest::Url::parse(self.field("RequestURL"))
             .context(tr!("Check the server address", "Проверьте адрес сервера"))?;
         ensure!(
@@ -116,10 +134,29 @@ impl Profile {
     }
     pub fn host(&self) -> String {
         self.endpoint()
-            .map(|u| u.origin().ascii_serialization())
+            .map(|u| {
+                if self.0.get("RequestURL").is_some() {
+                    u.origin().ascii_serialization()
+                } else {
+                    format!(
+                        "{}{}",
+                        u.host_str().unwrap_or_default(),
+                        u.port().map(|n| format!(":{n}")).unwrap_or_default()
+                    )
+                }
+            })
             .unwrap_or_default()
     }
+    pub fn label(&self) -> &str {
+        match Storage::from(self) {
+            Ok(Some(kind)) => kind.label(self),
+            _ => self.field("Body"),
+        }
+    }
     pub fn name(&self) -> String {
+        if let Some(bucket) = self.0["Bucket"].as_str() {
+            return bucket.to_owned();
+        }
         let name = self.field("Name").trim();
         if name.is_empty() {
             self.host()
@@ -150,6 +187,9 @@ pub struct Config {
     pub delay: u32,
     pub cursor: bool,
     pub audio: Option<String>,
+    pub video_fps: u8,
+    pub gif_fps: u8,
+    pub record_ms: u32,
     pub quick: bool,
     pub count: u8,
     pub interval: u8,
@@ -176,6 +216,9 @@ impl Default for Config {
             delay: 0,
             cursor: false,
             audio: None,
+            video_fps: 30,
+            gif_fps: 10,
+            record_ms: 0,
             quick: false,
             count: 5,
             interval: 3,
@@ -244,6 +287,56 @@ fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
         let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData.cast());
         Ok(data)
+    }
+}
+#[derive(Default)]
+struct Destinations {
+    custom: Vec<Option<usize>>,
+    ftp: Vec<Option<usize>>,
+    s3: Option<usize>,
+}
+impl Destinations {
+    fn resolve(&self, v: &Value, t: &Value, kind: &str) -> Option<usize> {
+        let pick = |list: &[Option<usize>], key: &str| {
+            list.get(v[key].as_u64().unwrap_or(0) as usize)
+                .copied()
+                .flatten()
+        };
+        let request = t[format!("{kind}Destination")].as_str().unwrap_or_default();
+        let request = if request == "FileUploader" {
+            t[format!("{kind}FileDestination")]
+                .as_str()
+                .unwrap_or_default()
+        } else {
+            request
+        };
+        let custom = pick(&self.custom, &format!("Custom{kind}UploaderSelected"));
+        let ftp = pick(&self.ftp, &format!("FTPSelected{kind}"));
+        match request {
+            "FTP" => ftp,
+            "AmazonS3" => self.s3,
+            "CustomImageUploader" | "CustomTextUploader" | "CustomFileUploader" => custom,
+            "" if self.custom.iter().any(Option::is_some) => custom,
+            "" if self.ftp.iter().any(Option::is_some) => ftp,
+            "" => self.s3,
+            _ => None,
+        }
+    }
+    fn override_for(&self, task: &Value) -> Option<Option<usize>> {
+        let (list, key) = if task["OverrideCustomUploader"] == true {
+            (&self.custom, "CustomUploaderIndex")
+        } else if task["OverrideFTP"] == true {
+            (&self.ftp, "FTPIndex")
+        } else {
+            return Some(None);
+        };
+        let index = task[key].as_u64()? as usize;
+        list.get(index).copied().flatten().map(Some)
+    }
+}
+fn clear_protected(p: &mut Profile, key: &str) {
+    if p.field(key).starts_with("$DPAPIEncrypted$") {
+        p.0[key] = "".into();
     }
 }
 impl Config {
@@ -323,7 +416,11 @@ impl Config {
             tr!("No ShareX files found", "Файлы ShareX не найдены")
         );
         let mut skipped = 0;
-        let mut indices = vec![];
+        let mut destinations = Destinations::default();
+        let defaults = docs
+            .iter()
+            .find_map(|doc| doc.get("DefaultTaskSettings"))
+            .unwrap_or(&Value::Null);
         let mut upload = false;
         for v in &docs {
             if v.get("RequestURL").is_some() {
@@ -340,29 +437,65 @@ impl Config {
                 if dest.contains("TextUploader") {
                     self.text = Some(i)
                 }
-            } else if let Some(list) = v["CustomUploadersList"]
-                .as_array()
-                .or(v["CustomUploaders"].as_array())
+            } else if v.get("CustomUploadersList").is_some()
+                || v.get("CustomUploaders").is_some()
+                || v.get("FTPAccountList").is_some()
+                || v.get("AmazonS3Settings").is_some()
             {
+                let list = v["CustomUploadersList"]
+                    .as_array()
+                    .or(v["CustomUploaders"].as_array())
+                    .map_or(&[][..], Vec::as_slice);
+                let ftp = v["FTPAccountList"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
                 ensure!(
-                    list.len() <= 512,
+                    list.len() + ftp.len() <= 512,
                     tr!("Too many profiles", "Слишком много профилей")
                 );
-                indices = list
+                destinations.custom = list
                     .iter()
-                    .map(|raw| self.add(Profile(raw.clone())))
+                    .map(|raw| {
+                        raw.get("RequestURL")?;
+                        self.add(Profile(raw.clone()))
+                    })
                     .collect();
-                skipped += indices.iter().filter(|v| v.is_none()).count()
-                    + v["FTPAccountList"].as_array().map_or(0, Vec::len);
-                let pick = |key: &str| {
-                    indices
-                        .get(v[key].as_u64().unwrap_or(0) as usize)
-                        .copied()
-                        .flatten()
-                };
-                self.image = pick("CustomImageUploaderSelected");
-                self.file = pick("CustomFileUploaderSelected");
-                self.text = pick("CustomTextUploaderSelected");
+                destinations.ftp = ftp
+                    .iter()
+                    .map(|raw| {
+                        let mut p = Profile(raw.clone());
+                        let obj = p.0.as_object_mut()?;
+                        obj.entry("Protocol").or_insert_with(|| Value::from("FTP"));
+                        if obj.contains_key("RequestURL") || obj.contains_key("Bucket") {
+                            return None;
+                        }
+                        obj.remove("Keypath");
+                        obj.remove("Passphrase");
+                        obj.remove("FTPSCertificateLocation");
+                        obj.insert("AllowPlainFTP".into(), false.into());
+                        if obj.get("Protocol").and_then(Value::as_str) == Some("SFTP") {
+                            obj.insert("HostKeySHA256".into(), "".into());
+                        }
+                        clear_protected(&mut p, "Password");
+                        self.add(p)
+                    })
+                    .collect();
+                skipped += destinations
+                    .ftp
+                    .iter()
+                    .chain(&destinations.custom)
+                    .filter(|v| v.is_none())
+                    .count();
+                let mut s3 = Profile(v["AmazonS3Settings"].clone());
+                destinations.s3 = None;
+                if !s3.field("Bucket").is_empty() && s3.0.get("RequestURL").is_none() {
+                    clear_protected(&mut s3, "SecretAccessKey");
+                    destinations.s3 = self.add(s3);
+                    skipped += usize::from(destinations.s3.is_none());
+                }
+                self.image = destinations.resolve(v, defaults, "Image");
+                self.file = destinations.resolve(v, defaults, "File");
+                self.text = destinations.resolve(v, defaults, "Text");
             } else if !v.is_object()
                 || (v.get("DefaultTaskSettings").is_none() && v.get("Hotkeys").is_none())
             {
@@ -394,6 +527,25 @@ impl Config {
                 if let Some(s) = t["CaptureSettings"]["ShowCursor"].as_bool() {
                     self.cursor = s
                 }
+                let capture = &t["CaptureSettings"];
+                if let Some(n) = capture["ScreenRecordFPS"].as_u64() {
+                    self.video_fps = n.clamp(1, 60) as u8;
+                }
+                if let Some(n) = capture["GIFFPS"].as_u64() {
+                    self.gif_fps = n.clamp(1, 30) as u8;
+                }
+                if let Some(fixed) = capture["ScreenRecordFixedDuration"].as_bool() {
+                    self.record_ms = if fixed {
+                        (1000.
+                            * capture["ScreenRecordDuration"]
+                                .as_f64()
+                                .unwrap_or(3.)
+                                .clamp(1., 3600.))
+                        .round() as u32
+                    } else {
+                        0
+                    };
+                }
                 if let Some(n) = t["CaptureSettings"]["ScreenshotDelay"].as_f64() {
                     self.delay = n.clamp(0., 60.) as u32
                 }
@@ -422,19 +574,9 @@ impl Config {
                         skipped += 1;
                         continue;
                     }
-                    let profile = if t["OverrideCustomUploader"] == true {
-                        let Some(i) = t["CustomUploaderIndex"]
-                            .as_u64()
-                            .and_then(|i| indices.get(i as usize))
-                            .copied()
-                            .flatten()
-                        else {
-                            skipped += 1;
-                            continue;
-                        };
-                        Some(i)
-                    } else {
-                        None
+                    let Some(profile) = destinations.override_for(t) else {
+                        skipped += 1;
+                        continue;
                     };
                     keys.push(Binding {
                         keys: combo,
@@ -479,6 +621,46 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn providers_follow_task_destinations_and_preserve_ftp_indices() {
+        let docs = vec![
+            json!({"DefaultTaskSettings":{"ImageDestination":"FileUploader","ImageFileDestination":"FTP","TextDestination":"CustomTextUploader","FileDestination":"AmazonS3"}}),
+            json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"RectangleRegion","OverrideFTP":true,"FTPIndex":1}}]}),
+            json!({"CustomUploadersList":[{"RequestURL":"https://upload.example.org"}],
+             "FTPAccountList":[{},{"Protocol":"SFTP","Host":"a.example.org","Keypath":"ignored","HostKeySHA256":"untrusted","Password":"$DPAPIEncrypted$unavailable"},{"Host":"b.example.org","Protocol":"FTP","AllowPlainFTP":true}],
+             "FTPSelectedImage":2,"AmazonS3Settings":{"Bucket":"demo","Endpoint":"s3.amazonaws.com"}}),
+        ];
+        let (cfg, _) = Config {
+            auto: true,
+            ..Config::default()
+        }
+        .merge(docs)
+        .unwrap();
+        assert_eq!((cfg.image, cfg.file, cfg.text), (Some(2), Some(3), Some(0)));
+        assert_eq!(cfg.keys[0].profile, Some(1));
+        assert_eq!(cfg.profiles[1].field("Password"), "");
+        assert_eq!(cfg.profiles[1].field("HostKeySHA256"), "");
+        assert_eq!(cfg.profiles[1].field("Keypath"), "");
+        assert_eq!(cfg.profiles[2].0["AllowPlainFTP"], false);
+        assert!(!cfg.auto);
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("storage.json");
+        cfg.profiles[3].export(&path).unwrap();
+        let (restored, _) = Config::default().import(&path).unwrap();
+        assert_eq!(restored.profiles[0].0, cfg.profiles[3].0);
+    }
+    #[test]
+    fn recorder_limits_ignore_external_commands_and_inputs() {
+        let doc = json!({"DefaultTaskSettings":{"CaptureSettings":{
+            "ScreenRecordFPS":120,"GIFFPS":15,"ScreenRecordFixedDuration":true,
+            "ScreenRecordDuration":2.5,"FFmpegOptions":{"AudioSource":"example","CustomCommands":"unused"}
+        }}});
+        let (c, _) = Config::default().merge(vec![doc]).unwrap();
+        assert_eq!(
+            (c.video_fps, c.gif_fps, c.record_ms, c.audio),
+            (60, 15, 2500, None)
+        );
+    }
     #[test]
     fn indices_survive_empty_slots() {
         let cfg = Config::default();

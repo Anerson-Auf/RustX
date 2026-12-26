@@ -501,7 +501,7 @@ impl Shell {
                         .child(btn(
                             cx,
                             "export",
-                            tr!("Export .sxcu", "Экспорт .sxcu"),
+                            tr!("Export", "Экспорт"),
                             I::Download,
                             |s, cx| s.export_profile(cx),
                         ))
@@ -524,8 +524,8 @@ impl Shell {
                         ))),
                 )
                 .child(muted(tr!(
-                    "Credentials appear here and are exported as plain text in .sxcu files",
-                    "Ключи видны в редакторе и войдут в .sxcu открытым текстом"
+                    "Credentials appear here and are exported as plain text",
+                    "Ключи видны в редакторе и сохранятся при экспорте открытым текстом"
                 )))
                 .child(
                     div().flex_1().min_h_0().child(
@@ -622,7 +622,7 @@ impl Shell {
                             .flex_1()
                             .min_w(px(145.))
                             .child(div().truncate().child(format!("{}. {}", i + 1, p.name())))
-                            .child(muted(format!("{}  ·  {}", p.host(), p.field("Body")))),
+                            .child(muted(format!("{}  ·  {}", p.host(), p.label()))),
                     )
                     .child(
                         controls

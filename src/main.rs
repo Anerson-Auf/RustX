@@ -12,6 +12,7 @@ mod preview;
 mod recognize;
 mod region;
 mod sequence;
+mod storage;
 mod updates;
 mod upload;
 mod utilities;
@@ -148,7 +149,14 @@ impl Shell {
             Err(e) => return self.fail(e, cx),
         };
         let dir = dirs::document_dir().unwrap_or_else(config::root);
-        let save = cx.prompt_for_new_path(&dir, Some("Uploader.sxcu"));
+        let save = cx.prompt_for_new_path(
+            &dir,
+            Some(if profile.0.get("RequestURL").is_some() {
+                "Uploader.sxcu"
+            } else {
+                "Storage.json"
+            }),
+        );
         cx.spawn(async move |weak, cx| {
             let selection = save.await;
             let _ = weak.update(cx, move |s, cx| match selection {
@@ -159,8 +167,8 @@ impl Shell {
                     |s, _, cx| {
                         s.message(
                             tr!(
-                                "Saved .sxcu with credentials",
-                                "Файл .sxcu сохранён с ключами доступа"
+                                "Saved profile with credentials",
+                                "Профиль сохранён с ключами доступа"
                             ),
                             cx,
                         )
