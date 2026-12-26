@@ -163,6 +163,9 @@ fn link(p: &Profile, reply: Reply<'_>) -> Result<String> {
 }
 
 pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
+    if let Some(kind) = crate::storage::Storage::from(p)? {
+        return crate::storage::send(kind, p, source);
+    }
     let client = Client::builder()
         .user_agent("RustX")
         .redirect(Policy::none())

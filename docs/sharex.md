@@ -5,8 +5,8 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | Input | Imported data |
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
-| `UploadersConfig.json` | Custom uploader list and separate destination indices for images, files and text |
-| `ApplicationConfig.json` | PNG, JPEG, BMP or WebP format, JPEG quality, cursor, capture delay, local output folder, supported after-capture and clipboard actions |
+| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP and S3 accounts with separate selections for images, files and text |
+| `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
 
@@ -14,17 +14,49 @@ Identical profiles are merged. Empty endpoints are skipped without shifting late
 
 A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts pointing to a skipped uploader are skipped too.
 
+## Capture history
+
+On **Capture**, click the download icon beside **History** and choose ShareX's `History.json` separately. RustX streams the record list and fills free slots with the most recent local images, GIFs and MP4s. The limit is 100 entries including existing RustX captures. Paths, timestamps and web links are retained. The importer skips network shares and ignores deletion links. It does not open, move or upload media. Files must still exist at their original paths to be edited.
+
 ## Actions
 
 The default task can copy an image, file path, folder path, OCR text or QR contents, pin the image, reveal the file and save a thumbnail. The clipboard holds one result at a time. After upload, RustX can copy the link and display a QR code. Automatic uploads always require a separate opt-in. Audio input is selected locally and is never enabled by an import.
 
 ## Editing and exporting
 
-Choose **New** or click the pencil to edit JSON. **Export .sxcu** saves the current profile, including unknown fields, to a new file. Credentials appear in plain text in both the editor and exported files. Choose a new name to avoid overwriting an existing file.
+Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP uploader as `.sxcu` or a storage account as a single-account JSON configuration. Credentials appear in plain text in the editor and in exported files. Choose a new name to avoid overwriting an existing file.
 
 Assign a profile to images, files or text. In Settings, the server button beside a shortcut cycles through individual profiles and the default destination.
 
 The profile size limit is 8 MiB. RustX exports compact JSON when indentation would push the file over this limit.
+
+## Storage accounts
+
+Import the settings folder or backup to preserve destination types and FTP or custom uploader overrides on shortcuts. Secrets marked `$DPAPIEncrypted$` in FTP and S3 accounts are cleared. Enter the password or secret key in the editor. RustX protects its own saved configuration with Windows DPAPI.
+
+**FTP and FTPS** use Windows curl. Both explicit and implicit TLS are supported. Plain FTP requires setting `AllowPlainFTP` to `true` after import because it exposes passwords. The protocol is shown next to each host. To create a profile, replace the contents of **New** with an account like this one.
+
+```json
+{
+  "Name": "Screenshots",
+  "Protocol": "FTPS",
+  "FTPSEncryption": "Explicit",
+  "Host": "ftp.example.org",
+  "Port": 21,
+  "Username": "screens",
+  "Password": "",
+  "SubFolderPath": "images/%y/%mo",
+  "BrowserProtocol": "https",
+  "HttpHomePath": "cdn.example.org",
+  "HttpHomePathAutoAddSubFolderPath": true
+}
+```
+
+**SFTP** requires the SFTP-capable curl bundled with Git for Windows in its default Program Files directory. Set `Protocol` to `SFTP`, enter the SSH port and set `HostKeySHA256` to the verified SHA-256 fingerprint supplied by the server administrator. The fingerprint must be re-entered after import. Only password authentication is configured. RustX ignores paths to private keys and client certificates in imported accounts.
+
+**S3** uses a single HTTPS PUT with [curl's AWS Signature Version 4 support](https://curl.se/docs/manpage.html#--aws-sigv4). The endpoint, bucket, region, object prefix, path style, storage class, custom domain and extension preferences come from `AmazonS3Settings`. Explicit `SetPublicACL: true` requests public read access. Check this flag before uploading. A private object's link still requires access to the bucket.
+
+Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file can replace an existing object with the same name. Clipboard text gets a unique filename.
 
 ## Requests and responses
 
@@ -36,4 +68,6 @@ Import profiles from trusted sources only. Check the server address and prefer H
 
 ## Limits
 
-Built-in ShareX providers, FTP/SFTP, S3, OAuth, XML, arbitrary ShareX functions, external programs and ShareX history are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
+Other built-in providers, OAuth, XML, arbitrary ShareX functions and external programs are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
+
+MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed recording times are limited to 1–3600 seconds. RustX ignores FFmpeg command lines and audio device names in imported files.

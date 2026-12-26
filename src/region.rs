@@ -81,6 +81,44 @@ struct History {
     redo: Vec<Change>,
 }
 impl History {
+    fn clear_regions(&mut self, marks: &mut Vec<Mark>) {
+        if !marks.iter().any(|m| m.tool.selects()) {
+            return;
+        }
+        // A new crop replaces all secondary regions. Keep annotation undo indices valid.
+        let mut next = 0;
+        let indices: Vec<_> = marks
+            .iter()
+            .map(|m| {
+                if m.tool.selects() {
+                    None
+                } else {
+                    let index = next;
+                    next += 1;
+                    Some(index)
+                }
+            })
+            .collect();
+        let mut added = 0;
+        self.undo.retain_mut(|change| match change {
+            Change::Remove => {
+                let keep = indices[added].is_some();
+                added += 1;
+                keep
+            }
+            Change::Shift(index, _, _) => {
+                if let Some(new) = indices[*index] {
+                    *index = new;
+                    true
+                } else {
+                    false
+                }
+            }
+            Change::Restore(_) => false,
+        });
+        marks.retain(|m| !m.tool.selects());
+        self.redo.clear();
+    }
     fn add(&mut self, marks: &mut Vec<Mark>, mark: Mark) {
         marks.push(mark);
         self.undo.push(Change::Remove);
@@ -154,6 +192,7 @@ struct Selection {
     tool: Tool,
     drag: Option<Drag>,
     active: bool,
+    extend: bool,
     focus: FocusHandle,
     done: async_channel::Sender<Choice>,
     quick: bool,
@@ -309,6 +348,7 @@ pub fn select(
                             },
                             drag: None,
                             active: file,
+                            extend: false,
                             focus,
                             done,
                             quick: quick && !file,
@@ -366,6 +406,32 @@ pub fn select(
                     .unwrap();
             })?;
             _selection.update(cx, |s, cx| {
+                let area = s.scene.crop.bounds();
+                s.scene.crop.tool = Tool::Rounded;
+                s.scene.crop.points = vec![(20, 50), (area.w / 2, area.h - 12)];
+                s.scene.marks.push(Mark {
+                    tool: Tool::Polygon,
+                    points: vec![
+                        (area.w / 2 + 40, 68),
+                        (area.w - 16, 108),
+                        (area.w - 44, area.h - 40),
+                        (area.w / 2 + 36, area.h - 8),
+                    ],
+                    ..s.scene.crop.clone()
+                });
+                s.tool = Tool::Move;
+                if let Some(img) = s.preview.replace(editor::render(s.scene.flatten())) {
+                    cx.drop_image(img, None)
+                }
+            });
+            _handle.update(cx, |_, w, cx| {
+                w.draw(cx).clear(cx);
+                w.render_to_image()
+                    .unwrap()
+                    .save("target/combined.png")
+                    .unwrap();
+            })?;
+            _selection.update(cx, |s, cx| {
                 s.scene.crop.shift(1, 1);
                 s.refresh(cx);
             });
@@ -419,7 +485,7 @@ impl Selection {
             w.refresh();
             return;
         }
-        let mut r = self.scene.crop.bounds();
+        let mut r = self.scene.bounds();
         if r.w < 2 || r.h < 2 {
             return;
         }
@@ -443,7 +509,7 @@ impl Selection {
     }
     fn refresh(&mut self, cx: &mut Cx) {
         self.generation += 1;
-        if (self.scene.plain() || self.preview_bounds != Some(self.scene.crop.bounds()))
+        if (self.scene.plain() || self.preview_bounds != Some(self.scene.bounds()))
             && let Some(img) = self.preview.take()
         {
             cx.drop_image(img, None);
@@ -468,7 +534,7 @@ impl Selection {
                 }) else {
                     return;
                 };
-                let bounds = scene.crop.bounds();
+                let bounds = scene.bounds();
                 let image = cx
                     .background_spawn(async move { editor::render(scene.flatten()) })
                     .await;
@@ -500,6 +566,22 @@ impl Selection {
         w.focus(&self.focus, cx);
         self.typing = false;
         let p = self.point();
+        if let Some(Drag::Draw(m)) = &mut self.drag
+            && m.tool == Tool::Polygon
+        {
+            if e.click_count >= 2 {
+                self.close_polygon(w, cx);
+            } else {
+                *m.points.last_mut().unwrap() = p;
+                m.points.push(p);
+                cx.notify();
+            }
+            return;
+        }
+        self.extend = e.modifiers.control;
+        if self.extend && self.tool == Tool::Move {
+            self.tool = Tool::Crop
+        }
         let r = self.scene.crop.bounds();
         let inside = |r: Rect| p.0 >= r.x && p.1 >= r.y && p.0 <= r.x + r.w && p.1 <= r.y + r.h;
         if self.tool == Tool::Pick {
@@ -599,7 +681,9 @@ impl Selection {
         };
         match drag {
             Drag::Draw(m) => {
-                if matches!(m.tool, Tool::Pen | Tool::Lasso) {
+                if m.tool == Tool::Polygon {
+                    *m.points.last_mut().unwrap() = p;
+                } else if matches!(m.tool, Tool::Pen | Tool::Lasso) {
                     if m.points.last() != Some(&p) {
                         m.points.push(p)
                     }
@@ -630,7 +714,41 @@ impl Selection {
         }
         cx.notify()
     }
+    fn close_polygon(&mut self, w: &mut Window, cx: &mut Cx) {
+        if let Some(Drag::Draw(mut m)) = self.drag.take() {
+            m.points.pop();
+            m.points.dedup();
+            if m.points.len() >= 3 {
+                self.accept_region(m, w, cx);
+            }
+            self.refresh(cx)
+        }
+    }
+    fn accept_region(&mut self, m: Mark, w: &mut Window, cx: &mut Cx) {
+        let r = m.bounds();
+        if r.w < 2 || r.h < 2 {
+            return;
+        }
+        if self.active && self.extend {
+            self.history.add(&mut self.scene.marks, m);
+        } else {
+            self.history.clear_regions(&mut self.scene.marks);
+            self.scene.crop = m;
+        }
+        self.active = true;
+        self.tool = Tool::Move;
+        self.hint.clear();
+        if self.quick && !self.extend {
+            self.finish(self.default, w)
+        } else {
+            cx.notify()
+        }
+    }
     fn end(&mut self, w: &mut Window, cx: &mut Cx) {
+        if matches!(&self.drag,Some(Drag::Draw(m)) if m.tool==Tool::Polygon) {
+            return;
+        }
+
         if self.drag.is_none() {
             return;
         }
@@ -642,18 +760,9 @@ impl Selection {
         if let Some(Drag::Draw(mut m)) = drag {
             let r = m.bounds();
             if m.tool.selects() {
-                if r.w < 2 || r.h < 2 {
-                    cx.notify();
+                self.accept_region(m, w, cx);
+                if self.quick && !self.extend && self.default.allowed(self.file, &self.scene) {
                     return;
-                }
-                self.scene.crop = m;
-                self.active = true;
-                self.tool = Tool::Move;
-                if self.quick {
-                    self.finish(self.default, w);
-                    if self.default.allowed(self.file, &self.scene) {
-                        return;
-                    }
                 }
             } else {
                 if matches!(m.tool, Tool::Lift(None) | Tool::Clone(None)) {
@@ -704,6 +813,20 @@ impl Selection {
             self.refresh(cx);
             return;
         }
+        if let Some(Drag::Draw(m)) = &mut self.drag
+            && m.tool == Tool::Polygon
+        {
+            match key {
+                "enter" => self.close_polygon(w, cx),
+                "escape" => self.drag = None,
+                "backspace" | "delete" if m.points.len() > 2 => {
+                    m.points.remove(m.points.len() - 2);
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
         if self.drag.is_some() {
             if key == "escape" {
                 w.remove_window()
@@ -740,7 +863,9 @@ impl Selection {
             "f" => self.tool = Tool::Pen,
             "t" => self.tool = Tool::Text,
             "m" => self.tool = Tool::Move,
+            "l" if e.keystroke.modifiers.shift => self.tool = Tool::Polygon,
             "l" => self.tool = Tool::Lasso,
+            "u" => self.tool = Tool::Rounded,
             "e" => self.tool = Tool::Oval,
             "left" | "right" | "up" | "down" if self.active => {
                 let r = self.scene.crop.bounds();
@@ -797,6 +922,8 @@ fn strip() -> Div {
         .flex()
         .items_center()
         .gap(px(2.))
+        .flex_wrap()
+        .justify_center()
         .p_1()
         .rounded_lg()
         .bg(rgb(0x15161a))
@@ -806,12 +933,23 @@ fn strip() -> Div {
 impl Selection {
     fn bar(&self, cx: &Cx, scale: f32) -> Div {
         use Tool::*;
-        let mut tools = strip();
+        let limit = px((self.monitor.w as f32 / scale - 16.).max(60.));
+        let mut tools = strip().max_w(limit);
         for (t, name, icon) in [
             (Move, tr!("Move · M", "Перемещение · M"), I::Move),
             (Crop, tr!("Region · Tab", "Выделение · Tab"), I::Crop),
             (Oval, tr!("Ellipse · E", "Эллипс · E"), I::Circle),
+            (
+                Rounded,
+                tr!("Rounded region · U", "Скруглённая область · U"),
+                I::Radius,
+            ),
             (Lasso, tr!("Lasso · L", "Лассо · L"), I::Lasso),
+            (
+                Polygon,
+                tr!("Polygon · Shift+L", "Многоугольник · Shift+L"),
+                I::Pentagon,
+            ),
             (
                 Box,
                 tr!("Rectangle · R", "Рамка · R"),
@@ -849,7 +987,7 @@ impl Selection {
                 s.tool = t
             }));
         }
-        let mut actions = strip();
+        let mut actions = strip().max_w(limit);
         for (i, c) in [0xff512d, 0xffdb46, 0x33d595, 0x569bff, 0xffffff, 0x111016]
             .into_iter()
             .enumerate()
@@ -972,9 +1110,15 @@ impl Selection {
             ));
         let r = match &self.drag {
             Some(Drag::Draw(m)) => m.bounds(),
-            _ => self.scene.crop.bounds(),
+            _ => self.scene.bounds(),
         };
-        let hint = if !self.hint.is_empty() {
+        let hint = if self.tool == Polygon {
+            tr!(
+                "Click vertices · double-click or Enter to close · Backspace to remove a vertex",
+                "Нажимайте в вершинах · двойной клик или Enter замыкает · Backspace удаляет точку"
+            )
+            .into()
+        } else if !self.hint.is_empty() {
             self.hint.clone()
         } else if self.default == Finish::Scroll {
             tr!(
@@ -990,8 +1134,8 @@ impl Selection {
             .into()
         } else if self.active || self.drag.is_some() {
             tr_format!(
-                "{} × {}   ·   Enter to finish    H for toolbar    Esc to cancel",
-                "{} × {}   ·   Enter — готово    H — панель    Esc — отмена",
+                "{} × {}   ·   Ctrl + drag to add a region    Enter to finish    H for toolbar",
+                "{} × {}   ·   Ctrl + выделение добавит область    Enter — готово    H — панель",
                 r.w,
                 r.h
             )
@@ -1010,7 +1154,12 @@ impl Selection {
             .w(px(m.w as f32 / scale))
             .top(px((m.y - d.y) as f32 / scale
                 + if self.bottom {
-                    m.h as f32 / scale - 135.
+                    m.h as f32 / scale
+                        - if m.w as f32 / scale < 770. {
+                            208.
+                        } else {
+                            135.
+                        }
                 } else {
                     14.
                 }))
@@ -1025,6 +1174,7 @@ impl Selection {
                     .px_3()
                     .text_size(px(12.))
                     .text_color(rgb(0xffffff))
+                    .max_w(limit)
                     .child(hint),
             )
     }
@@ -1069,7 +1219,21 @@ impl Render for Selection {
                 .w(to_px(c))
                 .h(to_px(e))
         };
+        let selected = self.scene.bounds();
+        let coverage = if draft.is_some_and(|m| m.tool.selects()) {
+            crop.bounds()
+        } else {
+            selected
+        };
+        let Rect {
+            x: sx,
+            y: sy,
+            w: sw,
+            h: sh,
+        } = selected;
         if self.active || draft.is_some_and(|m| m.tool.selects()) {
+            let Rect { x, y, w: width, h } = coverage;
+
             for (a, b, c, e) in [
                 (0, 0, d.w, y),
                 (0, y, x, h),
@@ -1084,7 +1248,7 @@ impl Render for Selection {
                 || draft.is_some_and(|m| !m.tool.selects()))
         {
             layer = layer.child(
-                rect(x, y, width, h)
+                rect(sx, sy, sw, sh)
                     .bg(rgb(0x27292f))
                     .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
@@ -1100,7 +1264,7 @@ impl Render for Selection {
                     let cutout = rect(after.x, after.y, after.w, after.h)
                         .overflow_hidden()
                         .child(
-                            rect(x - before.x, y - before.y, width, h)
+                            rect(sx - before.x, sy - before.y, sw, sh)
                                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
                         );
                     if matches!(prev.tool, Tool::Lift(_)) {
@@ -1125,6 +1289,7 @@ impl Render for Selection {
         ]
         .into_iter()
         .flatten()
+        .chain(self.scene.regions())
         {
             let points = mark.outline();
             let color = mark.color;
@@ -1156,6 +1321,7 @@ impl Render for Selection {
             }
         }
         if self.drag.is_some() {
+            let polygon = draft.is_some_and(|m| m.tool == Tool::Polygon);
             let (a, b) = self.point();
             let bounds = draft.unwrap_or(crop).bounds();
             let x = (a + 16).min(d.w - (155. * scale / zoom) as i32).max(0);
@@ -1168,7 +1334,11 @@ impl Render for Selection {
                     .text_size(px(12.))
                     .text_color(rgb(0xffffff))
                     .px_2()
-                    .child(format!("{} × {} px", bounds.w, bounds.h)),
+                    .child(if polygon {
+                        tr!("Enter · Esc", "Enter · Esc").to_owned()
+                    } else {
+                        format!("{} × {} px", bounds.w, bounds.h)
+                    }),
             );
         }
         layer = layer.child(
@@ -1246,6 +1416,34 @@ mod tests {
         assert_eq!(out[(98, 78)].0, [90, 68, 51, 255]);
     }
 
+    #[test]
+    fn replacing_multiple_regions_preserves_annotation_history() {
+        let mut s = selection();
+        let mut h = History::default();
+        h.add(
+            &mut s.marks,
+            Mark {
+                tool: Tool::Oval,
+                ..s.crop.clone()
+            },
+        );
+        let mask = Mark {
+            tool: Tool::Hide,
+            points: vec![(20, 20), (35, 40)],
+            ..s.crop.clone()
+        };
+        h.add(&mut s.marks, mask.clone());
+        s.marks[1].shift(10, 10);
+        h.moved(&s.marks, 1, &mask);
+        h.clear_regions(&mut s.marks);
+        h.apply(&mut s.marks, false);
+        assert_eq!(s.marks[0].bounds(), mask.bounds());
+        h.apply(&mut s.marks, false);
+        assert!(s.marks.is_empty());
+        h.apply(&mut s.marks, true);
+        assert_eq!(s.marks.len(), 1);
+        assert!(s.marks[0].tool == Tool::Hide);
+    }
     #[test]
     fn undo_move_and_redo_preserve_mask_order_and_crop() {
         let mut s = selection();

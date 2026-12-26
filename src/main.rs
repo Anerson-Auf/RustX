@@ -4,6 +4,7 @@ mod i18n;
 mod clips;
 mod config;
 mod editor;
+mod history;
 mod media;
 mod native;
 mod post;
@@ -12,6 +13,7 @@ mod preview;
 mod recognize;
 mod region;
 mod sequence;
+mod storage;
 mod updates;
 mod upload;
 mod utilities;
@@ -76,6 +78,7 @@ struct Shell {
     editing: Option<usize>,
     new_binding: Option<&'static str>,
     recording_profile: Option<usize>,
+    history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     open_profile: Option<usize>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
@@ -169,7 +172,14 @@ impl Shell {
             Err(e) => return self.fail(e, cx),
         };
         let dir = dirs::document_dir().unwrap_or_else(config::root);
-        let save = cx.prompt_for_new_path(&dir, Some("Uploader.sxcu"));
+        let save = cx.prompt_for_new_path(
+            &dir,
+            Some(if profile.0.get("RequestURL").is_some() {
+                "Uploader.sxcu"
+            } else {
+                "Storage.json"
+            }),
+        );
         cx.spawn(async move |weak, cx| {
             let selection = save.await;
             let _ = weak.update(cx, move |s, cx| match selection {
@@ -180,8 +190,8 @@ impl Shell {
                     |s, _, cx| {
                         s.message(
                             tr!(
-                                "Saved .sxcu with credentials",
-                                "Файл .sxcu сохранён с ключами доступа"
+                                "Saved profile with credentials",
+                                "Профиль сохранён с ключами доступа"
                             ),
                             cx,
                         )
@@ -269,6 +279,7 @@ impl Shell {
                 match kind {
                     "folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
+                    "history" => tr!("ShareX History.json", "История ShareX · History.json"),
                     "edit" => tr!("Open image", "Открыть изображение"),
                     _ => tr!("Upload file", "Загрузить файл"),
                 }
@@ -281,6 +292,41 @@ impl Shell {
             {
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
+                    "history" => s.run(
+                        tr!("Reading history…", "Читаю историю…"),
+                        cx,
+                        move || history::read(&path),
+                        |s, rows, cx| {
+                            let added = history::merge(&mut s.config.history, rows);
+                            s.history_filter = history::Filter::All;
+                            if added > 0 {
+                                s.message(
+                                    tr_format!(
+                                        "Added {added} entries from ShareX",
+                                        "Записей из ShareX добавлено · {added}"
+                                    ),
+                                    cx,
+                                );
+                                s.save(cx)
+                            } else if s.config.history.len() >= history::LIMIT {
+                                s.fail(
+                                    tr!(
+                                        "History full. Remove entries before importing",
+                                        "История заполнена. Освободите место перед импортом"
+                                    ),
+                                    cx,
+                                )
+                            } else {
+                                s.message(
+                                    tr!(
+                                        "No new local captures in this file",
+                                        "В этом файле нет новых локальных снимков"
+                                    ),
+                                    cx,
+                                )
+                            }
+                        },
+                    ),
                     "edit" => s.edit(path, cx),
                     "folder" => {
                         s.config.folder = path;
@@ -414,7 +460,8 @@ impl Shell {
                 },
             );
         }
-        self.config.history.truncate(100);
+        self.config.history.truncate(history::LIMIT);
+        self.history_filter = history::Filter::All;
         self.page = Page::Capture;
         self.message(
             tr_format!("Saved locally · {n}", "Сохранено локально · {n}"),
@@ -746,7 +793,30 @@ impl Shell {
                     move |s, rec, cx| {
                         s.last = Some(remembered);
                         s.recording_profile = profile;
+                        let pid = rec.pid();
                         s.recording = Some(rec);
+                        cx.spawn(async move |weak, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(500))
+                                    .await;
+                                let Ok(true) = weak.update(cx, |s, cx| {
+                                    let Some(rec) = s.recording.as_mut().filter(|r| r.pid() == pid)
+                                    else {
+                                        return false;
+                                    };
+                                    if rec.finished() && !s.busy {
+                                        s.capture("ScreenRecorder", None, cx);
+                                        return false;
+                                    }
+                                    cx.notify();
+                                    true
+                                }) else {
+                                    break;
+                                };
+                            }
+                        })
+                        .detach();
                         s.message(
                             tr!(
                                 "Recording · press Stop to save",
@@ -813,7 +883,8 @@ impl Shell {
                 url: None,
             },
         );
-        self.config.history.truncate(100);
+        self.config.history.truncate(history::LIMIT);
+        self.history_filter = history::Filter::All;
         self.page = Page::Capture;
         self.message(
             if video {
@@ -1048,6 +1119,10 @@ gpui_kit::assets::icon_assets!(
         RectangleHorizontal,
         Circle,
         Lasso,
+        Radius,
+        Pentagon,
+        ListFilter,
+        List,
         ArrowUpRight,
         Highlighter,
         Paintbrush,
@@ -1147,6 +1222,7 @@ fn main() {
                         editing: None,
                         new_binding: None,
                         recording_profile: None,
+                        history_filter: history::Filter::All,
                         draft: None,
                         open_profile: None,
                         clip_inputs: None,

@@ -123,7 +123,7 @@ fn palette(img: &RgbaImage) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-fn digest(path: &Path) -> Result<String> {
+pub fn digest(path: &Path) -> Result<String> {
     use ring::digest::{Context, SHA256};
     let mut hash = Context::new(&SHA256);
     let mut buf = vec![0; 64 * 1024];

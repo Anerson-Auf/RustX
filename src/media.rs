@@ -37,7 +37,7 @@ pub fn capture_frame(area: Option<Rect>, cursor: bool, delay: u32) -> Result<ima
 }
 pub fn save_scene(scene: &Scene, cfg: &Config) -> Result<PathBuf> {
     let rgba = scene.flatten();
-    if scene.crop.tool != Tool::Crop
+    if scene.shaped()
         || scene
             .marks
             .iter()
@@ -86,11 +86,17 @@ pub fn save(frame: image::RgbImage, cfg: &Config) -> Result<PathBuf> {
 }
 pub fn clipboard(path: &Path) -> Result<gpui_kit::Image> {
     use gpui_kit::ImageFormat::*;
-    let kind = match path.extension().and_then(|v| v.to_str()) {
-        Some("png") => Png,
-        Some("jpg") => Jpeg,
-        Some("bmp") => Bmp,
-        Some("webp") => Webp,
+    let kind = match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => Png,
+        "jpg" | "jpeg" => Jpeg,
+        "bmp" => Bmp,
+        "webp" => Webp,
         _ => anyhow::bail!(tr!(
             "Copy the video path instead",
             "Скопируйте путь к видео"
@@ -163,12 +169,22 @@ pub fn devices() -> Result<Vec<String>> {
 pub struct Recording {
     child: Child,
     path: PathBuf,
+    started: Instant,
 }
 impl Recording {
+    pub fn elapsed(&self) -> u64 {
+        self.started.elapsed().as_secs()
+    }
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn finished(&mut self) -> bool {
+        !matches!(self.child.try_wait(), Ok(None))
+    }
     pub fn start(rect: Rect, cfg: &Config, gif: bool) -> Result<Self> {
         let path = output(&cfg.folder, if gif { "gif" } else { "mp4" })?;
         let cmd = Self::input(rect, cfg, gif);
-        Self::encode(cmd, path, gif, !gif && cfg.audio.is_some())
+        Self::encode(cmd, path, gif, !gif && cfg.audio.is_some(), cfg.record_ms)
     }
     fn input(rect: Rect, cfg: &Config, gif: bool) -> Command {
         let size = format!("{}x{}", rect.w, rect.h);
@@ -181,7 +197,12 @@ impl Recording {
             "-f",
             "gdigrab",
             "-framerate",
-            if gif { "10" } else { "30" },
+            &if gif {
+                cfg.gif_fps.clamp(1, 30)
+            } else {
+                cfg.video_fps.clamp(1, 60)
+            }
+            .to_string(),
             "-draw_mouse",
             if cfg.cursor { "1" } else { "0" },
             "-offset_x",
@@ -206,7 +227,13 @@ impl Recording {
         }
         cmd
     }
-    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool) -> Result<Self> {
+    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool, limit: u32) -> Result<Self> {
+        if limit > 0 {
+            cmd.args([
+                "-t",
+                &format!("{:.3}", limit.clamp(1000, 3_600_000) as f64 / 1000.),
+            ]);
+        }
         if audio && !gif {
             cmd.args([
                 "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k",
@@ -234,6 +261,7 @@ impl Recording {
                 "+frag_keyframe+empty_moov",
             ]);
         }
+        let started = Instant::now();
         let mut child = cmd
             .arg(&path)
             .stdin(Stdio::piped())
@@ -252,7 +280,11 @@ impl Recording {
                 "FFmpeg не смог начать запись"
             )
         );
-        Ok(Self { child, path })
+        Ok(Self {
+            child,
+            path,
+            started,
+        })
     }
     pub fn stop(mut self) -> Result<PathBuf> {
         if let Some(mut pipe) = self.child.stdin.take() {
@@ -457,8 +489,16 @@ mod tests {
                     "5",
                 ]);
             }
-            let rec = Recording::encode(cmd, path, gif, audio).unwrap();
-            thread::sleep(Duration::from_millis(650));
+            let mut rec =
+                Recording::encode(cmd, path, gif, audio, if gif { 1000 } else { 0 }).unwrap();
+            if gif {
+                while !rec.finished() && rec.elapsed() < 4 {
+                    thread::sleep(Duration::from_millis(100))
+                }
+                assert!(rec.finished());
+            } else {
+                thread::sleep(Duration::from_millis(650));
+            }
             let saved = rec.stop().unwrap();
             let out = fs::read(&saved).unwrap();
             let cfg = Config {

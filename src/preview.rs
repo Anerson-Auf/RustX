@@ -28,6 +28,8 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 if name=="draft"{s.open_profile=Some(0)}
                 if name=="servers"{
                     s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})));
+                    s.config.profiles.push(config::Profile(serde_json::json!({"Protocol":"SFTP","Host":"storage.example.org","Name":"Archive"})));
+                    s.config.profiles.push(config::Profile(serde_json::json!({"Endpoint":"s3.amazonaws.com","Bucket":"images","SetPublicACL":true})));
                     s.config.image=Some(0);
                     s.config.file=Some(0)
                 }

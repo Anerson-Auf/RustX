@@ -9,6 +9,8 @@ pub enum Tool {
     Crop,
     Oval,
     Lasso,
+    Polygon,
+    Rounded,
     Move,
     Box,
     Ring,
@@ -30,7 +32,10 @@ pub enum Tool {
 }
 impl Tool {
     pub fn selects(self) -> bool {
-        matches!(self, Self::Crop | Self::Oval | Self::Lasso)
+        matches!(
+            self,
+            Self::Crop | Self::Oval | Self::Lasso | Self::Rounded | Self::Polygon
+        )
     }
 }
 #[derive(Clone)]
@@ -75,7 +80,29 @@ impl Mark {
         let mut points = self.points.clone();
         let r = self.bounds();
         match self.tool {
-            Tool::Lasso => points.push(points[0]),
+            Tool::Lasso | Tool::Polygon => points.push(points[0]),
+            Tool::Rounded => {
+                let radius = (self.width * 6).min(r.w / 2).min(r.h / 2);
+                points.clear();
+                for (i, (x, y)) in [
+                    (r.x + r.w - radius, r.y + r.h - radius),
+                    (r.x + radius, r.y + r.h - radius),
+                    (r.x + radius, r.y + radius),
+                    (r.x + r.w - radius, r.y + radius),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    for j in 0..=12 {
+                        let angle = std::f32::consts::FRAC_PI_2 * (i as f32 + j as f32 / 12.);
+                        points.push((
+                            x + (angle.cos() * radius as f32).round() as i32,
+                            y + (angle.sin() * radius as f32).round() as i32,
+                        ))
+                    }
+                }
+                points.push(points[0])
+            }
             Tool::Line | Tool::Pen => {}
             Tool::Arrow => {
                 let (x, y) = points[0];
@@ -341,7 +368,7 @@ impl Scene {
         let (image, x, y) = if self.plain() {
             (self.frame.as_ref(), x, y)
         } else {
-            let r = self.crop.bounds();
+            let r = self.bounds();
             (preview?, x - r.x, y - r.y)
         };
         let s = image.size(0);
@@ -352,8 +379,27 @@ impl Scene {
         let p = &image.as_bytes(0)?[i..i + 4];
         Some(u32::from_be_bytes([0, p[2], p[1], p[0]]))
     }
+    pub fn regions(&self) -> impl Iterator<Item = &Mark> {
+        self.marks.iter().filter(|m| m.tool.selects())
+    }
+    pub fn bounds(&self) -> Rect {
+        self.regions().fold(self.crop.bounds(), |a, mark| {
+            let b = mark.bounds();
+            let x = a.x.min(b.x);
+            let y = a.y.min(b.y);
+            Rect {
+                x,
+                y,
+                w: (a.x + a.w).max(b.x + b.w) - x,
+                h: (a.y + a.h).max(b.y + b.h) - y,
+            }
+        })
+    }
+    pub fn shaped(&self) -> bool {
+        self.crop.tool != Tool::Crop || self.regions().next().is_some()
+    }
     pub fn flatten(&self) -> RgbaImage {
-        let r = self.crop.bounds();
+        let r = self.bounds();
         let w = self.frame.size(0).width.0 as usize;
         let bytes = self.frame.as_bytes(0).unwrap();
         let mut img = RgbaImage::new(r.w as u32, r.h as u32);
@@ -365,10 +411,12 @@ impl Scene {
             }
         }
         // Exclude hidden source pixels before any patch or filter can sample them.
-        let mask = (self.crop.tool != Tool::Crop).then(|| {
+        let mask = self.shaped().then(|| {
             let mut mask = tiny_skia::Mask::new(r.w as u32, r.h as u32).unwrap();
-            if let Some(path) = self.crop.path(r) {
-                mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+            for region in std::iter::once(&self.crop).chain(self.regions()) {
+                if let Some(path) = region.path(r) {
+                    mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+                }
             }
             for (p, &a) in img.pixels_mut().zip(mask.data()) {
                 if a == 0 {
@@ -391,7 +439,7 @@ impl Scene {
                 hide.draw(&mut img, r, &font);
             }
         }
-        for mark in &self.marks {
+        for mark in self.marks.iter().filter(|m| !m.tool.selects()) {
             mark.draw(&mut img, r, &font)
         }
         if let Some(mask) = mask {
@@ -555,6 +603,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn union_has_empty_gaps_and_keeps_intersections() {
+        let mut s = scene(Tool::Rounded);
+        s.crop.points = vec![(0, 0), (35, 40)];
+        s.marks.push(Mark {
+            tool: Tool::Polygon,
+            points: vec![(60, 10), (95, 10), (60, 50)],
+            ..s.crop.clone()
+        });
+        let image = s.flatten();
+        assert_eq!(image.dimensions(), (95, 50));
+        for pt in [(0, 0), (45, 20), (90, 45)] {
+            assert_eq!(image[pt].0, [0; 4])
+        }
+        assert_eq!(image[(62, 14)].0, [233, 54, 10, 255]);
+        s.marks[0].shift(-40, 0);
+        assert_eq!(s.flatten()[(24, 18)].0, [233, 54, 10, 255]);
+    }
     #[test]
     fn ellipse_removes_outside_data() {
         let s = scene(Tool::Oval);
