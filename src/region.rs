@@ -242,6 +242,15 @@ impl Selection {
         {
             return;
         }
+        if matches!(
+            action,
+            Finish::Video | Finish::Gif | Finish::Scroll | Finish::Interval
+        ) && (self.scene.crop.tool != Tool::Crop || !self.scene.marks.is_empty())
+        {
+            self.hint = "Для съёмки в реальном времени нужен прямоугольник без разметки".into();
+            w.refresh();
+            return;
+        }
         let mut r = self.scene.crop.bounds();
         if r.w < 2 || r.h < 2 {
             return;
@@ -472,14 +481,18 @@ impl Selection {
                     return;
                 }
             } else {
-                if m.tool == Tool::Lift(None) {
+                if matches!(m.tool, Tool::Lift(None) | Tool::Clone(None)) {
                     if r.w < 2 || r.h < 2 {
                         cx.notify();
                         return;
                     }
-                    m.tool = Tool::Lift(Some(r));
+                    m.tool = if m.tool == Tool::Clone(None) {
+                        Tool::Clone(Some(r))
+                    } else {
+                        Tool::Lift(Some(r))
+                    };
                     self.tool = Tool::Move;
-                    self.hint = "Перетащите фрагмент · Ctrl+Z отменяет вырезание".into();
+                    self.hint = "Перетащите фрагмент · Ctrl+Z отменяет действие".into();
                 }
                 self.scene.marks.push(m);
                 self.redo.clear();
@@ -537,6 +550,7 @@ impl Selection {
             "g" => self.finish(Finish::Gif, w),
             "v" => self.finish(Finish::Video, w),
             "h" => self.bottom = !self.bottom,
+            "x" if e.keystroke.modifiers.shift => self.tool = Tool::Clone(None),
             "x" => self.tool = Tool::Lift(None),
             "a" => self.tool = Tool::Arrow,
             "b" => self.tool = Tool::Blur,
@@ -630,6 +644,7 @@ impl Selection {
             (Zoom, "Лупа", I::ZoomIn),
             (Spot, "Подсветить", I::Focus),
             (Lift(None), "Вырезать и переместить · X", I::Scissors),
+            (Clone(None), "Копировать и переместить · Shift+X", I::Copy),
             (Cut, "Очистить фрагмент", I::Trash),
             (Pick, "Цвет в буфер", I::Pipette),
         ] {
@@ -732,12 +747,12 @@ impl Selection {
             Some(Drag::Draw(m)) => m.bounds(),
             _ => self.scene.crop.bounds(),
         };
-        let hint = if self.default == Finish::Scroll {
+        let hint = if !self.hint.is_empty() {
+            self.hint.clone()
+        } else if self.default == Finish::Scroll {
             "После Enter прокручивайте вниз · пауза 3 с завершает снимок · Esc отменяет".into()
         } else if self.default == Finish::Interval {
             "После Enter начнётся серия снимков · Esc останавливает".into()
-        } else if !self.hint.is_empty() {
-            self.hint.clone()
         } else if self.active || self.drag.is_some() {
             format!(
                 "{} × {}   ·   Enter — готово    H — панель    Esc — отмена",
@@ -836,7 +851,7 @@ impl Render for Selection {
         let moving = match &self.drag {
             Some(Drag::Move(_, prev, Some(i))) => {
                 let current = &self.scene.marks[*i];
-                if matches!(prev.tool, Tool::Lift(_))
+                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_))
                     && let Some(image) = &self.preview
                 {
                     let before = prev.bounds();
@@ -847,16 +862,20 @@ impl Render for Selection {
                             rect(x - before.x, y - before.y, width, h)
                                 .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
                         );
-                    layer = layer
-                        .child(rect(before.x, before.y, before.w, before.h).bg(rgb(0x27292f)))
-                        .child(cutout);
+                    if matches!(prev.tool, Tool::Lift(_)) {
+                        layer = layer
+                            .child(rect(before.x, before.y, before.w, before.h).bg(rgb(0x27292f)))
+                    }
+                    layer = layer.child(cutout);
                 }
                 Some(current)
             }
             _ => None,
         };
         let latest = self.scene.marks.last().filter(|m| {
-            matches!(m.tool, Tool::Lift(_)) && self.tool == Tool::Move && self.drag.is_none()
+            matches!(m.tool, Tool::Lift(_) | Tool::Clone(_))
+                && self.tool == Tool::Move
+                && self.drag.is_none()
         });
         for mark in [
             Some(crop),
@@ -894,6 +913,22 @@ impl Render for Selection {
             for (a, b) in [(x, y), (x + width, y), (x, y + h), (x + width, y + h)] {
                 layer = layer.child(rect(a - 4, b - 4, 9, 9).rounded_sm().bg(rgb(0xff8a30)));
             }
+        }
+        if self.drag.is_some() {
+            let (a, b) = self.point();
+            let bounds = draft.unwrap_or(crop).bounds();
+            let x = (a + 16).min(d.w - (155. * scale / zoom) as i32).max(0);
+            let y = (b + 16).min(d.h - (40. * scale / zoom) as i32).max(0);
+            layer = layer.child(
+                strip()
+                    .absolute()
+                    .left(to_px(x))
+                    .top(to_px(y))
+                    .text_size(px(12.))
+                    .text_color(rgb(0xffffff))
+                    .px_2()
+                    .child(format!("{} × {} px", bounds.w, bounds.h)),
+            );
         }
         layer = layer.child(
             div()

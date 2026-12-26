@@ -26,6 +26,7 @@ pub enum Tool {
     Pick,
     Cut,
     Lift(Option<Rect>),
+    Clone(Option<Rect>),
 }
 impl Tool {
     pub fn selects(self) -> bool {
@@ -179,7 +180,7 @@ impl Mark {
                 }
                 return;
             }
-            Tool::Lift(source) => {
+            Tool::Lift(source) | Tool::Clone(source) => {
                 let Some(src) = source else { return };
                 // Sample the composited layer before clearing, including earlier redactions.
                 let dx = r.x - (src.x - origin.x);
@@ -202,10 +203,12 @@ impl Mark {
                     (end_y - sy) as u32,
                 )
                 .to_image();
-                for row in sy..end_y {
-                    let i = (row as usize * w as usize + sx as usize) * 4;
-                    let raw: &mut [u8] = img.as_mut();
-                    raw[i..i + (end_x - sx) as usize * 4].fill(0);
+                if matches!(self.tool, Tool::Lift(_)) {
+                    for row in sy..end_y {
+                        let i = (row as usize * w as usize + sx as usize) * 4;
+                        let raw: &mut [u8] = img.as_mut();
+                        raw[i..i + (end_x - sx) as usize * 4].fill(0);
+                    }
                 }
                 image::imageops::replace(img, &patch, (sx + dx) as i64, (sy + dy) as i64);
                 return;
@@ -405,8 +408,16 @@ mod tests {
         assert_eq!(img[(18, 16)].0, [16, 17, 20, 255]);
         assert_eq!(img[(39, 33)].0, [16, 17, 20, 255]);
         assert_eq!(img[(40, 33)].0, [233, 54, 10, 255]);
-        s.marks.pop();
+        let mut piece = s.marks.pop().unwrap();
         assert_eq!(s.flatten()[(0, 10)].0, [16, 17, 20, 255]);
+        let Tool::Lift(source) = piece.tool else {
+            panic!()
+        };
+        piece.tool = Tool::Clone(source);
+        s.marks.push(piece);
+        let clone = s.flatten();
+        assert_eq!(clone[(0, 10)].0, [16, 17, 20, 255]);
+        assert_eq!(clone[(39, 33)].0, [16, 17, 20, 255]);
     }
     #[test]
     fn lasso_and_redaction() {
