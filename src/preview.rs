@@ -5,7 +5,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         let (width,height)=if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
         window.update(cx,|_,w,_|w.resize(size(px(width),px(height)))).unwrap();
         cx.background_executor().timer(Duration::from_millis(250)).await;
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Settings,"settings")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
                 if name=="home"{
@@ -13,6 +13,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                         s.config.history.push(Entry{path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
                     }
                 }
+                if name=="draft"{s.open_profile=Some(0)}
                 if name=="servers"{
                     s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})));
                     s.config.image=Some(0);

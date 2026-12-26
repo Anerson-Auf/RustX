@@ -16,6 +16,23 @@ const CONFIGS: [&str; 3] = [
     "UploadersConfig.json",
 ];
 
+pub const JOBS: &[&str] = &[
+    "RectangleRegion",
+    "PrintScreen",
+    "ActiveWindow",
+    "Monitor",
+    "LastRegion",
+    "ScreenRecorder",
+    "ScreenRecorderGIF",
+    "ScrollingCapture",
+    "AutoCapture",
+    "OCR",
+    "PinToScreen",
+    "ScanQR",
+    "ColorPicker",
+    "ImageEditor",
+    "QRCode",
+];
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Binding {
     pub job: String,
@@ -25,6 +42,35 @@ pub struct Binding {
 #[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Profile(pub Value);
 
+pub fn parse_profile(raw: &str) -> Result<Profile> {
+    ensure!(raw.len() <= MAX as usize, "Профиль больше 8 МБ");
+    let v: Value = serde_json::from_str(raw).map_err(|e| {
+        anyhow::anyhow!(
+            "Проверьте JSON · строка {}, позиция {}",
+            e.line(),
+            e.column()
+        )
+    })?;
+    let p = Profile(v);
+    p.endpoint()?;
+    for key in ["Headers", "Parameters", "Arguments"] {
+        ensure!(
+            p.0[key].is_null()
+                || p.0[key]
+                    .as_object()
+                    .is_some_and(|o| o.values().all(Value::is_string)),
+            "В поле {key} нужны текстовые пары ключ и значение"
+        );
+    }
+    ensure!(
+        matches!(
+            p.field("RequestMethod").to_ascii_uppercase().as_str(),
+            "" | "GET" | "PUT" | "POST" | "PATCH"
+        ),
+        "Метод не поддерживается"
+    );
+    Ok(p)
+}
 impl Profile {
     pub fn field(&self, key: &str) -> &str {
         self.0[key].as_str().unwrap_or_default()
@@ -73,6 +119,8 @@ pub struct Config {
     pub delay: u32,
     pub cursor: bool,
     pub quick: bool,
+    pub count: u8,
+    pub interval: u8,
     pub copy: bool,
     pub copy_url: bool,
     pub auto: bool,
@@ -93,6 +141,8 @@ impl Default for Config {
             delay: 0,
             cursor: false,
             quick: false,
+            count: 5,
+            interval: 3,
             copy: true,
             copy_url: true,
             auto: false,
@@ -310,17 +360,7 @@ impl Config {
                     if info["Win"] == true {
                         combo.push_str(", Win")
                     }
-                    if !matches!(
-                        job,
-                        "PrintScreen"
-                            | "RectangleRegion"
-                            | "ActiveWindow"
-                            | "ScreenRecorder"
-                            | "ScreenRecorderGIF"
-                            | "LastRegion"
-                            | "Monitor"
-                    ) || crate::native::combo(&combo).is_none()
-                    {
+                    if !JOBS.contains(&job) || crate::native::combo(&combo).is_none() {
                         skipped += 1;
                         continue;
                     }
@@ -344,7 +384,9 @@ impl Config {
                         profile,
                     });
                 }
-                self.keys = keys;
+                if !keys.is_empty() || h.is_empty() {
+                    self.keys = keys;
+                }
             }
         }
         self.auto = false;
@@ -385,6 +427,17 @@ mod tests {
             (Some(1), Some(0), 82, false)
         );
         assert_eq!(cfg.merge(docs).unwrap().0.profiles.len(), 2);
+    }
+    #[test]
+    fn validates_profile() {
+        assert!(parse_profile(r#"{"RequestURL":"file:///local"}"#).is_err());
+        assert!(
+            parse_profile(r#"{"RequestURL":"https://example.org","Headers":["bad"]}"#).is_err()
+        );
+        assert!(
+            parse_profile(r#"{"RequestURL":"https://example.org","Headers":{"x-key":"ok"}}"#)
+                .is_ok()
+        );
     }
     #[test]
     fn vault() {

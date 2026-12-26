@@ -35,6 +35,9 @@ pub fn icon(id: isize) {
         }
     }
 }
+pub fn escape() -> bool {
+    unsafe { GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
+}
 pub fn hide(id: isize) -> bool {
     unsafe {
         if IsIconic(id as _) != 0 {
@@ -45,7 +48,7 @@ pub fn hide(id: isize) -> bool {
 }
 pub fn show(id: isize) {
     unsafe {
-        ShowWindow(id as _, SW_SHOW);
+        ShowWindow(id as _, SW_RESTORE);
         SetForegroundWindow(id as _);
     }
 }
@@ -67,7 +70,7 @@ pub fn overlay(id: isize, r: Rect) {
         SetForegroundWindow(id as _);
     }
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -271,7 +274,66 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
     }
     Some((mods, key))
 }
+const TRAY_EVENT: u32 = WM_APP + 37;
+struct Tray(windows_sys::Win32::UI::Shell::NOTIFYICONDATAW);
+impl Tray {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::UI::Shell::*;
+        unsafe {
+            let module = GetModuleHandleW(null());
+            let window = CreateWindowExW(
+                0,
+                windows_sys::w!("STATIC"),
+                windows_sys::w!("RustX.Tray"),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                null_mut(),
+                module,
+                null(),
+            );
+            if window.is_null() {
+                return None;
+            }
+            let icon = LoadImageW(module, 1usize as _, IMAGE_ICON, 16, 16, LR_SHARED);
+            let mut data = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: window,
+                uID: 1,
+                uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
+                uCallbackMessage: TRAY_EVENT,
+                hIcon: icon,
+                ..Default::default()
+            };
+            for (dst, c) in data
+                .szTip
+                .iter_mut()
+                .zip("RustX · открыть окно · ПКМ — выделить область".encode_utf16())
+            {
+                *dst = c
+            }
+            if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+                DestroyWindow(window);
+                return None;
+            }
+            Some(Self(data))
+        }
+    }
+}
+impl Drop for Tray {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::Shell::*;
+        unsafe {
+            Shell_NotifyIconW(NIM_DELETE, &self.0);
+            DestroyWindow(self.0.hWnd);
+        }
+    }
+}
 pub struct Hotkeys {
+    pub tray: bool,
     tid: u32,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -301,10 +363,26 @@ pub fn register(
                 failed.push(i)
             }
         }
-        if tx.send((GetCurrentThreadId(), failed)).is_err() {
+        let tray = Tray::new();
+        if tx
+            .send((GetCurrentThreadId(), failed, tray.is_some()))
+            .is_err()
+        {
             return;
         }
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == TRAY_EVENT {
+                let job = match msg.lParam as u32 {
+                    WM_LBUTTONUP => "Restore",
+                    WM_RBUTTONUP => "RectangleRegion",
+                    _ => continue,
+                };
+                let _ = sender.try_send(Binding {
+                    keys: String::new(),
+                    profile: None,
+                    job: job.into(),
+                });
+            }
             if msg.message == WM_HOTKEY
                 && let Some(key) = keys.get(msg.wParam)
             {
@@ -315,10 +393,11 @@ pub fn register(
             UnregisterHotKey(null_mut(), i as i32);
         }
     });
-    let (tid, failed) = rx.recv().unwrap();
+    let (tid, failed, tray) = rx.recv().unwrap();
     (
         Hotkeys {
             tid,
+            tray,
             worker: Some(worker),
         },
         failed,

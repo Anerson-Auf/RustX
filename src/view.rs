@@ -120,8 +120,16 @@ fn label(job: &str) -> &'static str {
         "RectangleRegion" => "Область",
         "ActiveWindow" => "Окно",
         "ScreenRecorderGIF" => "Запись GIF",
+        "ScrollingCapture" => "Длинный снимок",
+        "AutoCapture" => "Серия",
+        "OCR" => "Распознавание текста",
+        "PinToScreen" => "Закрепление",
         "ScreenRecorder" => "Запись MP4",
         "Monitor" => "Монитор",
+        "ScanQR" => "Прочитать QR",
+        "ColorPicker" => "Пипетка",
+        "QRCode" => "Создать QR",
+        "ImageEditor" => "Редактор",
         _ => "Повтор области",
     }
 }
@@ -198,6 +206,20 @@ impl Shell {
             .child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
                 s.capture("ScreenRecorderGIF", None, cx)
             }))
+            .child(tool(
+                cx,
+                "scroll",
+                "Длинный снимок с прокруткой",
+                I::ArrowDown,
+                |s, cx| s.capture("ScrollingCapture", None, cx),
+            ))
+            .child(tool(
+                cx,
+                "series",
+                "Серия снимков",
+                I::Timer,
+                |s, cx| s.capture("AutoCapture", None, cx),
+            ))
             .when(self.last.is_some(), |b| {
                 b.child(btn(
                     cx,
@@ -358,6 +380,41 @@ impl Shell {
             .child(list)
     }
     fn servers(&self, cx: &Cx) -> Div {
+        if let Some((index, state)) = &self.draft {
+            return col()
+                .flex_1()
+                .gap_2()
+                .child(
+                    row()
+                        .child(title(if *index >= self.config.profiles.len() {
+                            "Новый сервер"
+                        } else {
+                            "Изменить сервер"
+                        }))
+                        .child(div().flex_1())
+                        .child(btn(cx, "cancel-edit", "Отмена", I::X, |s, cx| {
+                            s.draft = None;
+                            s.message("", cx)
+                        }))
+                        .child(primary(btn(
+                            cx,
+                            "save-edit",
+                            "Сохранить",
+                            I::Check,
+                            |s, cx| s.commit_profile(cx),
+                        ))),
+                )
+                .child(muted(
+                    "JSON профиля .sxcu · заголовки и ключи видны в редакторе",
+                ))
+                .child(
+                    div().flex_1().min_h_0().child(
+                        component::input::Textarea::new(state)
+                            .aria_label("Настройки сервера в формате ShareX")
+                            .h_full(),
+                    ),
+                );
+        }
         let mut list = col().id("profiles").overflow_y_scroll().flex_1();
         for (i, p) in self.config.profiles.iter().enumerate() {
             let mut controls = row().gap_0().flex_wrap();
@@ -399,6 +456,7 @@ impl Shell {
                     shift(&mut s.config.image);
                     shift(&mut s.config.file);
                     shift(&mut s.config.text);
+                    shift(&mut s.recording_profile);
                     s.config.keys.retain(|b| b.profile != Some(i));
                     for key in &mut s.config.keys {
                         shift(&mut key.profile)
@@ -431,7 +489,20 @@ impl Shell {
                             .child(div().truncate().child(format!("{}. {}", i + 1, p.name())))
                             .child(muted(format!("{}  ·  {}", p.host(), p.field("Body")))),
                     )
-                    .child(controls.child(remove)),
+                    .child(
+                        controls
+                            .child(tool(
+                                cx,
+                                ("profile", i),
+                                "Изменить JSON с ключами",
+                                I::Pen,
+                                move |s, cx| {
+                                    s.open_profile = Some(i);
+                                    cx.notify()
+                                },
+                            ))
+                            .child(remove),
+                    ),
             )
         }
         if self.config.profiles.is_empty() {
@@ -447,10 +518,11 @@ impl Shell {
         }
         col().flex_1().gap_3()
             .child(row().flex_wrap().child(title("Профили")).child(div().flex_1())
+                .child(btn(cx,"new","Создать",I::Plus,|s,cx|{s.open_profile=Some(s.config.profiles.len());cx.notify()}))
                 .child(btn(cx,"local","Из ShareX",I::Download,|s,cx|{
                     if let Some(dir)=dirs::document_dir(){s.import(dir.join("ShareX"),cx)}
                 }).bg(rgb(PANEL)))
-                .child(primary(btn(cx,"import","Импорт файла",I::Plus,|s,cx|s.pick("import",cx)))))
+                .child(primary(btn(cx,"import","Импорт файла",I::FileUp,|s,cx|s.pick("import",cx)))))
             .child(muted("Поддерживаются .sxcu, .sxb и JSON. Импорт также меняет параметры захвата и сочетания."))
             .child(list)
             .child(toggle(cx,"Отправлять снимки и записи автоматически",self.config.auto,|c|c.auto = !c.auto))
@@ -492,6 +564,41 @@ impl Shell {
                     )),
             )
             .child(line().child("Формат").child(formats))
+            .child(
+                line().child("Серия снимков").child(
+                    row()
+                        .child(btn(
+                            cx,
+                            "count",
+                            format!("{} кадров", c.count),
+                            I::Camera,
+                            |s, cx| {
+                                s.config.count = match s.config.count {
+                                    5 => 10,
+                                    10 => 20,
+                                    _ => 5,
+                                };
+                                s.save(cx)
+                            },
+                        ))
+                        .child(btn(
+                            cx,
+                            "interval",
+                            format!("Каждые {} с", c.interval),
+                            I::Timer,
+                            |s, cx| {
+                                s.config.interval = match s.config.interval {
+                                    1 => 3,
+                                    3 => 5,
+                                    5 => 10,
+                                    10 => 30,
+                                    _ => 1,
+                                };
+                                s.save(cx)
+                            },
+                        )),
+                ),
+            )
             .child(toggle(
                 cx,
                 "Сразу сохранять выделение",
@@ -533,6 +640,7 @@ impl Shell {
                         I::RotateCcw,
                         |s, cx| {
                             s.editing = None;
+                            s.new_binding = None;
                             s.config.keys = Config::default().keys;
                             s.listen(cx);
                             s.save(cx)
@@ -553,19 +661,88 @@ impl Shell {
                     key.keys.replace(", ", " + ")
                 )
             };
-            content = content.child(line().child(label(&key.job)).child(btn(
-                cx,
-                ("key", i),
-                name,
-                I::Keyboard,
-                move |s, cx| {
+            let mut item = line().flex_wrap().child(label(&key.job));
+            if !c.profiles.is_empty()
+                && matches!(
+                    key.job.as_str(),
+                    "RectangleRegion"
+                        | "PrintScreen"
+                        | "ActiveWindow"
+                        | "Monitor"
+                        | "LastRegion"
+                        | "ScreenRecorder"
+                        | "ScreenRecorderGIF"
+                )
+            {
+                let profile = key
+                    .profile
+                    .and_then(|n| {
+                        c.profiles
+                            .get(n)
+                            .map(|p| format!("{} · {}", n + 1, p.name()))
+                    })
+                    .unwrap_or_else(|| "По умолчанию".into());
+                item = item.child(
+                    button(cx, ("key-server", i), profile.clone(), move |s, cx| {
+                        let binding = &mut s.config.keys[i];
+                        let n = binding.profile.map_or(0, |n| n + 1);
+                        binding.profile = (n < s.config.profiles.len()).then_some(n);
+                        s.config.auto = false;
+                        s.listen(cx);
+                        s.save(cx);
+                        s.message("Сервер изменён · автоотправка отключена", cx)
+                    })
+                    .max_w(px(155.))
+                    .child(icon(I::Server))
+                    .child(div().truncate().child(profile)),
+                );
+            }
+            content = content.child(
+                item.child(
+                    row()
+                        .gap_1()
+                        .child(btn(cx, ("key", i), name, I::Keyboard, move |s, cx| {
+                            s.keys.take();
+                            s.new_binding = None;
+                            s.editing = Some(i);
+                            s.message("Нажмите новое сочетание или Esc для отмены", cx)
+                        }))
+                        .child(tool(
+                            cx,
+                            ("remove-key", i),
+                            "Убрать сочетание",
+                            I::X,
+                            move |s, cx| {
+                                s.editing = None;
+                                s.new_binding = None;
+                                s.config.keys.remove(i);
+                                s.listen(cx);
+                                s.save(cx);
+                            },
+                        )),
+                ),
+            );
+        }
+        let mut jobs = row().flex_wrap().gap_1();
+        for &job in config::JOBS {
+            jobs = jobs.child(
+                btn(cx, job, label(job), I::Plus, move |s, cx| {
                     s.keys.take();
-                    s.editing = Some(i);
-                    s.message("Нажмите новое сочетание или Esc для отмены", cx)
-                },
-            )));
+                    s.editing = Some(s.config.keys.len());
+                    s.new_binding = Some(job);
+                    s.message(
+                        format!("{} · нажмите сочетание или Esc для отмены", label(job)),
+                        cx,
+                    )
+                })
+                .when(self.new_binding == Some(job), |b| {
+                    b.bg(rgb(HOVER)).text_color(rgb(ORANGE))
+                }),
+            );
         }
         content = content
+            .child(muted("Добавить сочетание"))
+            .child(jobs)
             .child(
                 row()
                     .mt_4()
@@ -591,7 +768,22 @@ impl Shell {
     }
 }
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Cx) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        if let Some(i) = self.open_profile.take() {
+            let value=self.config.profiles.get(i).map(|p|p.0.clone()).unwrap_or_else(||serde_json::json!({
+               "Name":"","RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
+               "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"
+            }));
+            let json = serde_json::to_string_pretty(&value).unwrap();
+            self.draft = Some((
+                i,
+                cx.new(|cx| {
+                    component::input::TextareaState::new(w, cx)
+                        .rows(10)
+                        .default_value(json)
+                }),
+            ));
+        }
         let mut nav = row().px_4().py_2().gap_1();
         for (page, name, i) in [
             (Page::Capture, "Захват", I::Camera),
@@ -600,6 +792,7 @@ impl Render for Shell {
         ] {
             nav = nav.child(
                 btn(cx, name, name, i, move |s, cx| {
+                    s.new_binding = None;
                     if s.editing.take().is_some() {
                         s.listen(cx)
                     }
@@ -615,7 +808,7 @@ impl Render for Shell {
             )
         }
         nav = nav.child(div().flex_1());
-        if let Some(v) = self.update.clone() {
+        if let Some(v) = self.update.clone().filter(|_| self.recording.is_none()) {
             nav = nav
                 .child(primary(btn(
                     cx,
@@ -660,6 +853,17 @@ impl Render for Shell {
                 self.config.format, self.config.delay
             )))
         }
+        if self.keys.as_ref().is_some_and(|k| k.tray) {
+            nav = nav.child(tool(
+                cx,
+                "tray",
+                "Свернуть в область уведомлений",
+                I::Minimize,
+                |s, _| {
+                    native::hide(s.window);
+                },
+            ));
+        }
         let body = match self.page {
             Page::Capture => self.home(cx),
             Page::Servers => self.servers(cx),
@@ -688,6 +892,10 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if s.draft.is_some() {
+                    s.fail("Сохраните изменения профиля или отмените правку", cx);
+                    return;
+                }
                 if files.paths().len() != 1 {
                     s.fail("Перетащите один файл", cx);
                     return;

@@ -20,6 +20,9 @@ pub enum Finish {
     Upload,
     Ocr,
     ScanQr,
+    Pick,
+    Scroll,
+    Interval,
 }
 pub struct Choice {
     pub scene: Scene,
@@ -127,7 +130,11 @@ pub fn select(
                             file,
                             monitor: m,
                             preview: None,
-                            tool: Tool::Crop,
+                            tool: if default == Finish::Pick {
+                                Tool::Pick
+                            } else {
+                                Tool::Crop
+                            },
                             drag: None,
                             active: file,
                             focus,
@@ -216,7 +223,12 @@ impl Selection {
         )
     }
     fn finish(&mut self, action: Finish, w: &mut Window) {
-        if self.file && matches!(action, Finish::Video | Finish::Gif) {
+        if self.file
+            && matches!(
+                action,
+                Finish::Video | Finish::Gif | Finish::Scroll | Finish::Interval
+            )
+        {
             return;
         }
         let mut r = self.scene.crop.bounds();
@@ -291,6 +303,10 @@ impl Selection {
             let color = format!("#{value:06X}");
             cx.write_to_clipboard(ClipboardItem::new_string(color.clone()));
             self.hint = format!("{color} скопирован");
+            if self.default == Finish::Pick {
+                self.finish(Finish::Pick, w);
+                return;
+            }
             cx.notify();
             return;
         }
@@ -409,7 +425,7 @@ impl Selection {
             return;
         }
         self.motion(cx);
-        if let Some(Drag::Draw(m)) = self.drag.take() {
+        if let Some(Drag::Draw(mut m)) = self.drag.take() {
             let r = m.bounds();
             if m.tool.selects() {
                 if r.w < 2 || r.h < 2 {
@@ -424,6 +440,15 @@ impl Selection {
                     return;
                 }
             } else {
+                if m.tool == Tool::Lift(None) {
+                    if r.w < 2 || r.h < 2 {
+                        cx.notify();
+                        return;
+                    }
+                    m.tool = Tool::Lift(Some(r));
+                    self.tool = Tool::Move;
+                    self.hint = "Перетащите фрагмент · Ctrl+Z отменяет вырезание".into();
+                }
                 self.scene.marks.push(m);
                 self.redo.clear();
             }
@@ -460,6 +485,11 @@ impl Selection {
         }
         match key {
             "escape" => w.remove_window(),
+            "enter" if self.default == Finish::Pick => {
+                let rgb = self.scene.sample(self.point());
+                cx.write_to_clipboard(ClipboardItem::new_string(format!("#{rgb:06X}")));
+                self.finish(Finish::Pick, w)
+            }
             "enter" => self.finish(self.default, w),
             "c" if ctrl => self.finish(Finish::Copy, w),
             "s" if ctrl => self.finish(Finish::Save, w),
@@ -470,9 +500,12 @@ impl Selection {
             "o" => self.finish(Finish::Ocr, w),
             "q" => self.finish(Finish::ScanQr, w),
             "p" => self.finish(Finish::Pin, w),
+            "s" => self.finish(Finish::Scroll, w),
+            "i" => self.finish(Finish::Interval, w),
             "g" => self.finish(Finish::Gif, w),
             "v" => self.finish(Finish::Video, w),
             "h" => self.bottom = !self.bottom,
+            "x" => self.tool = Tool::Lift(None),
             "a" => self.tool = Tool::Arrow,
             "b" => self.tool = Tool::Blur,
             "r" => self.tool = Tool::Box,
@@ -564,7 +597,8 @@ impl Selection {
             (Pixel, "Пиксели", I::Grid2x2),
             (Zoom, "Лупа", I::ZoomIn),
             (Spot, "Подсветить", I::Focus),
-            (Cut, "Вырезать", I::Scissors),
+            (Lift(None), "Вырезать и переместить · X", I::Scissors),
+            (Cut, "Очистить фрагмент", I::Trash),
             (Pick, "Цвет в буфер", I::Pipette),
         ] {
             tools = tools.child(button(cx, name, icon, self.tool == t, move |s, _, _| {
@@ -626,10 +660,21 @@ impl Selection {
             (Finish::Pin, "Закрепить · P", I::Pin),
             (Finish::Gif, "Записать GIF · G", I::Image),
             (Finish::Video, "Записать MP4 · V", I::Video),
+            (
+                Finish::Scroll,
+                "Листайте вниз, затем остановитесь на 3 с · S",
+                I::ArrowDown,
+            ),
+            (Finish::Interval, "Серия с интервалом · I", I::Timer),
             (Finish::Upload, "Загрузить", I::CloudUpload),
             (Finish::Save, "Сохранить · Ctrl+S", I::Save),
         ] {
-            if self.file && matches!(a, Finish::Gif | Finish::Video) {
+            if self.file
+                && matches!(
+                    a,
+                    Finish::Gif | Finish::Video | Finish::Interval | Finish::Scroll
+                )
+            {
                 continue;
             }
             actions = actions.child(button(cx, n, i, self.default == a, move |s, w, _| {
@@ -655,7 +700,11 @@ impl Selection {
             Some(Drag::Draw(m)) => m.bounds(),
             _ => self.scene.crop.bounds(),
         };
-        let hint = if !self.hint.is_empty() {
+        let hint = if self.default == Finish::Scroll {
+            "После Enter прокручивайте вниз · пауза 3 с завершает снимок · Esc отменяет".into()
+        } else if self.default == Finish::Interval {
+            "После Enter начнётся серия снимков · Esc останавливает".into()
+        } else if !self.hint.is_empty() {
             self.hint.clone()
         } else if self.active || self.drag.is_some() {
             format!(
@@ -743,7 +792,8 @@ impl Render for Selection {
             }
         }
         if let Some(image) = &self.preview
-            && self.drag.is_none()
+            && (matches!(&self.drag, None | Some(Drag::Move(_, _, Some(_))))
+                || draft.is_some_and(|m| !m.tool.selects()))
         {
             layer = layer.child(
                 rect(x, y, width, h)
@@ -751,9 +801,38 @@ impl Render for Selection {
                     .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
             )
         }
-        for mark in [Some(crop), draft.filter(|m| !m.tool.selects())]
-            .into_iter()
-            .flatten()
+        let moving = match &self.drag {
+            Some(Drag::Move(_, prev, Some(i))) => {
+                let current = &self.scene.marks[*i];
+                if matches!(prev.tool, Tool::Lift(_))
+                    && let Some(image) = &self.preview
+                {
+                    let before = prev.bounds();
+                    let after = current.bounds();
+                    let cutout = rect(after.x, after.y, after.w, after.h)
+                        .overflow_hidden()
+                        .child(
+                            rect(x - before.x, y - before.y, width, h)
+                                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
+                        );
+                    layer = layer
+                        .child(rect(before.x, before.y, before.w, before.h).bg(rgb(0x27292f)))
+                        .child(cutout);
+                }
+                Some(current)
+            }
+            _ => None,
+        };
+        let latest = self.scene.marks.last().filter(|m| {
+            matches!(m.tool, Tool::Lift(_)) && self.tool == Tool::Move && self.drag.is_none()
+        });
+        for mark in [
+            Some(crop),
+            draft.filter(|m| !m.tool.selects()),
+            moving.or(latest),
+        ]
+        .into_iter()
+        .flatten()
         {
             let points = mark.outline();
             let color = mark.color;

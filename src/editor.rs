@@ -25,6 +25,7 @@ pub enum Tool {
     Text,
     Pick,
     Cut,
+    Lift(Option<Rect>),
 }
 impl Tool {
     pub fn selects(self) -> bool {
@@ -119,7 +120,12 @@ impl Mark {
         }
         path.finish()
     }
-    fn draw(&self, img: &mut RgbaImage, origin: Rect) {
+    fn draw(
+        &self,
+        img: &mut RgbaImage,
+        origin: Rect,
+        font: &std::cell::OnceCell<Option<fontdue::Font>>,
+    ) {
         let (w, h) = img.dimensions();
         let mut r = self.bounds();
         r.x -= origin.x;
@@ -171,6 +177,37 @@ impl Mark {
                         }
                     }
                 }
+                return;
+            }
+            Tool::Lift(source) => {
+                let Some(src) = source else { return };
+                // Sample the composited layer before clearing, including earlier redactions.
+                let dx = r.x - (src.x - origin.x);
+                let dy = r.y - (src.y - origin.y);
+                if (dx, dy) == (0, 0) {
+                    return;
+                }
+                let sx = (src.x - origin.x).clamp(0, w as i32);
+                let sy = (src.y - origin.y).clamp(0, h as i32);
+                let end_x = (src.x + src.w - origin.x).min(w as i32);
+                let end_y = (src.y + src.h - origin.y).min(h as i32);
+                if end_x <= sx || end_y <= sy {
+                    return;
+                }
+                let patch = image::imageops::crop_imm(
+                    img,
+                    sx as u32,
+                    sy as u32,
+                    (end_x - sx) as u32,
+                    (end_y - sy) as u32,
+                )
+                .to_image();
+                for row in sy..end_y {
+                    let i = (row as usize * w as usize + sx as usize) * 4;
+                    let raw: &mut [u8] = img.as_mut();
+                    raw[i..i + (end_x - sx) as usize * 4].fill(0);
+                }
+                image::imageops::replace(img, &patch, (sx + dx) as i64, (sy + dy) as i64);
                 return;
             }
             Tool::Cut => {
@@ -234,9 +271,15 @@ impl Mark {
             } else {
                 [red, green, blue]
             };
-            draw_text(img, (r.x, r.y), &self.text, col, step, self.width)
+            if let Some(font) = font.get_or_init(load_font) {
+                draw_text(img, (r.x, r.y), &self.text, col, step, self.width, font)
+            }
         }
     }
+}
+fn load_font() -> Option<fontdue::Font> {
+    let path = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts/segoeuib.ttf");
+    fontdue::Font::from_bytes(std::fs::read(path).ok()?, fontdue::FontSettings::default()).ok()
 }
 fn draw_text(
     image: &mut RgbaImage,
@@ -245,15 +288,8 @@ fn draw_text(
     color: [u8; 3],
     step: bool,
     weight: i32,
+    font: &fontdue::Font,
 ) {
-    let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
-        .join("Fonts/segoeuib.ttf");
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
-    };
-    let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) else {
-        return;
-    };
     let size = if step { 17. } else { 14. + 3. * weight as f32 };
     if step {
         x -= (text.len() as i32) * 5
@@ -304,8 +340,9 @@ impl Scene {
                 p.swap(0, 2)
             }
         }
+        let font = std::cell::OnceCell::new();
         for mark in &self.marks {
-            mark.draw(&mut img, r)
+            mark.draw(&mut img, r, &font)
         }
         if self.crop.tool != Tool::Crop
             && let Some(path) = self.crop.path(r)
@@ -350,6 +387,26 @@ mod tests {
         assert_eq!(img.dimensions(), (70, 60));
         assert_eq!(img[(0, 0)].0, [0; 4]);
         assert_eq!(img[(30, 30)].0, [233, 54, 10, 255]);
+    }
+    #[test]
+    fn lift_preserves_redaction_even_with_overlap_and_crop() {
+        let mut s = scene(Tool::Crop);
+        let mut piece = Mark {
+            tool: Tool::Hide,
+            points: vec![(5, 20), (35, 40)],
+            ..s.crop.clone()
+        };
+        s.marks.push(piece.clone());
+        piece.tool = Tool::Lift(Some(piece.bounds()));
+        piece.shift(15, 4);
+        s.marks.push(piece);
+        let img = s.flatten();
+        assert_eq!(img[(0, 10)].0, [0; 4]);
+        assert_eq!(img[(18, 16)].0, [16, 17, 20, 255]);
+        assert_eq!(img[(39, 33)].0, [16, 17, 20, 255]);
+        assert_eq!(img[(40, 33)].0, [233, 54, 10, 255]);
+        s.marks.pop();
+        assert_eq!(s.flatten()[(0, 10)].0, [16, 17, 20, 255]);
     }
     #[test]
     fn lasso_and_redaction() {

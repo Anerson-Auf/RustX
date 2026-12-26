@@ -7,6 +7,7 @@ mod native;
 mod preview;
 mod recognize;
 mod region;
+mod sequence;
 mod updates;
 mod upload;
 mod view;
@@ -44,6 +45,10 @@ struct Shell {
     checking: bool,
     confirm: Option<usize>,
     editing: Option<usize>,
+    new_binding: Option<&'static str>,
+    recording_profile: Option<usize>,
+    draft: Option<(usize, Entity<component::input::TextareaState>)>,
+    open_profile: Option<usize>,
 }
 impl Shell {
     fn message(&mut self, notice: impl Into<String>, cx: &mut Cx) {
@@ -113,6 +118,39 @@ impl Shell {
         })
         .detach();
     }
+    fn commit_profile(&mut self, cx: &mut Cx) {
+        let Some((i, state)) = &self.draft else {
+            return;
+        };
+        let raw = state.read(cx).value();
+        let profile = match config::parse_profile(&raw) {
+            Ok(p) => p,
+            Err(e) => {
+                self.fail(e, cx);
+                return;
+            }
+        };
+        let mut cfg = self.config.clone();
+        if *i < cfg.profiles.len() {
+            cfg.profiles[*i] = profile
+        } else {
+            cfg.image.get_or_insert(cfg.profiles.len());
+            cfg.file.get_or_insert(cfg.profiles.len());
+            cfg.profiles.push(profile);
+        }
+        cfg.auto = false;
+        if self.locked {
+            self.fail("Не удалось открыть хранилище профилей", cx);
+            return;
+        }
+        if let Err(e) = cfg.save() {
+            self.fail(e, cx);
+            return;
+        }
+        self.config = cfg;
+        self.draft = None;
+        self.message("Профиль сохранён · автоотправка выключена", cx)
+    }
     fn import(&mut self, path: PathBuf, cx: &mut Cx) {
         let cfg = self.config.clone();
         self.run(
@@ -163,6 +201,7 @@ impl Shell {
     }
     fn bind(&mut self, e: &Keystroke, cx: &mut Cx) {
         let Some(i) = self.editing.take() else { return };
+        let new_job = self.new_binding.take();
         if e.key != "escape" {
             let m = e.modifiers;
             let mut keys = String::new();
@@ -178,8 +217,27 @@ impl Shell {
                 }
             }
             keys.push_str(&e.key.to_ascii_uppercase());
-            if native::combo(&keys).is_some() {
-                self.config.keys[i].keys = keys;
+            if let Some(combo) = native::combo(&keys) {
+                if self
+                    .config
+                    .keys
+                    .iter()
+                    .enumerate()
+                    .any(|(n, b)| n != i && native::combo(&b.keys) == Some(combo))
+                {
+                    self.fail("Это сочетание уже назначено в RustX", cx);
+                    self.listen(cx);
+                    return;
+                }
+                if let Some(job) = new_job {
+                    self.config.keys.push(config::Binding {
+                        keys,
+                        job: job.into(),
+                        profile: None,
+                    });
+                } else if let Some(binding) = self.config.keys.get_mut(i) {
+                    binding.keys = keys;
+                }
                 self.message("Сочетание сохранено", cx);
                 self.save(cx)
             } else {
@@ -248,17 +306,37 @@ impl Shell {
         if self.busy {
             return;
         }
+        if job == "Restore" {
+            native::show(self.window);
+            return;
+        }
+        match job {
+            "QRCode" => return self.qr(cx),
+            "ImageEditor" => return self.pick("edit", cx),
+            _ => {}
+        }
         let video = matches!(job, "ScreenRecorder" | "ScreenRecorderGIF");
         if video && let Some(rec) = self.recording.take() {
+            let dest = self.recording_profile.take();
             self.run(
                 "Завершаю запись…",
                 cx,
                 move || rec.stop(),
-                |s, path, cx| s.add(path, None, true, false, cx),
+                move |s, path, cx| s.add(path, dest, true, false, cx),
             );
             return;
         }
-        let region = video || job == "RectangleRegion";
+        let region = video
+            || matches!(
+                job,
+                "RectangleRegion"
+                    | "ScrollingCapture"
+                    | "AutoCapture"
+                    | "OCR"
+                    | "PinToScreen"
+                    | "ScanQR"
+                    | "ColorPicker"
+            );
         let target = match job {
             "LastRegion" => match self.last {
                 Some(r) => Some(r),
@@ -274,6 +352,12 @@ impl Shell {
         let restore = native::hide(self.window);
         if region {
             let action = match job {
+                "ScrollingCapture" => region::Finish::Scroll,
+                "AutoCapture" => region::Finish::Interval,
+                "OCR" => region::Finish::Ocr,
+                "ScanQR" => region::Finish::ScanQr,
+                "ColorPicker" => region::Finish::Pick,
+                "PinToScreen" => region::Finish::Pin,
                 "ScreenRecorder" => region::Finish::Video,
                 "ScreenRecorderGIF" => region::Finish::Gif,
                 _ => region::Finish::Save,
@@ -296,7 +380,10 @@ impl Shell {
                             if restore {
                                 if matches!(
                                     choice.action,
-                                    region::Finish::Video | region::Finish::Gif
+                                    region::Finish::Video
+                                        | region::Finish::Gif
+                                        | region::Finish::Scroll
+                                        | region::Finish::Interval
                                 ) {
                                     native::minimize(s.window)
                                 } else {
@@ -345,6 +432,40 @@ impl Shell {
         self.last = Some(rect);
         let mut cfg = self.config.clone();
         match action {
+            Pick => {}
+            Scroll | Interval => {
+                let id = self.window;
+                self.run(
+                    "Идёт съёмка · Esc для остановки",
+                    cx,
+                    move || {
+                        let res = if action == Scroll {
+                            sequence::scroll(rect, &cfg).map(|p| vec![p])
+                        } else {
+                            sequence::interval(rect, &cfg)
+                        };
+                        native::show(id);
+                        res
+                    },
+                    |s, paths, cx| {
+                        let n = paths.len();
+                        for path in paths {
+                            s.config.history.insert(
+                                0,
+                                Entry {
+                                    when: chrono::Local::now().format("%d.%m  %H:%M").to_string(),
+                                    path,
+                                    url: None,
+                                },
+                            )
+                        }
+                        s.config.history.truncate(100);
+                        s.page = Page::Capture;
+                        s.message(format!("Сохранено локально · {n}"), cx);
+                        s.save(cx)
+                    },
+                )
+            }
             Ocr | ScanQr => self.run(
                 "Распознаю…",
                 cx,
@@ -373,7 +494,8 @@ impl Shell {
                         std::thread::sleep(Duration::from_millis(220));
                         media::Recording::start(rect, &cfg, action == Gif)
                     },
-                    |s, rec, cx| {
+                    move |s, rec, cx| {
+                        s.recording_profile = profile;
                         s.recording = Some(rec);
                         s.message("Идёт запись · нажмите «Стоп» для сохранения", cx)
                     },
@@ -409,7 +531,10 @@ impl Shell {
                 move || {
                     let rgba = scene.flatten();
                     if scene.crop.tool != editor::Tool::Crop
-                        || scene.marks.iter().any(|m| m.tool == editor::Tool::Cut)
+                        || scene
+                            .marks
+                            .iter()
+                            .any(|m| matches!(m.tool, editor::Tool::Cut | editor::Tool::Lift(_)))
                     {
                         cfg.format = "PNG".to_string();
                         media::save_alpha(rgba, &cfg)
@@ -592,6 +717,9 @@ impl Shell {
 gpui_kit::assets::icon_assets!(
     AppIcons,
     [
+        Minimize,
+        Timer,
+        ArrowDown,
         Camera,
         Monitor,
         Scan,
@@ -709,6 +837,10 @@ fn main() {
                         checking: false,
                         confirm: None,
                         editing: None,
+                        new_binding: None,
+                        recording_profile: None,
+                        draft: None,
+                        open_profile: None,
                     };
                     if !cfg!(feature = "visual-tests") {
                         s.listen(cx)
