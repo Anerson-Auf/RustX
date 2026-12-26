@@ -1,0 +1,763 @@
+use super::*;
+use gpui_kit::{
+    assets::IconName as I,
+    component::{Icon, tooltip::Tooltip},
+    prelude::*,
+};
+
+const BG: u32 = 0x101114;
+const PANEL: u32 = 0x191b1f;
+const HOVER: u32 = 0x282b31;
+const LINE: u32 = 0x2a2c31;
+const MUTED: u32 = 0xa4a8b2;
+const TEXT: u32 = 0xf2f2f3;
+const ORANGE: u32 = 0xff852b;
+fn row() -> Div {
+    div().flex().items_center().min_w_0().gap_2()
+}
+fn col() -> Div {
+    div().flex().flex_col().min_w_0().min_h_0()
+}
+fn muted(s: impl Into<SharedString>) -> Div {
+    div()
+        .truncate()
+        .text_size(px(13.))
+        .text_color(rgb(MUTED))
+        .child(s.into())
+}
+fn title(s: impl Into<SharedString>) -> Div {
+    div()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(16.))
+        .child(s.into())
+}
+fn icon(i: I) -> Icon {
+    Icon::new(i).size(px(17.))
+}
+fn button(
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    action: impl Fn(&mut Shell, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    let action = std::rc::Rc::new(action);
+    let press = action.clone();
+    row()
+        .id(id)
+        .aria_label(label.clone())
+        .tab_index(0)
+        .h(px(32.))
+        .flex_shrink_0()
+        .justify_center()
+        .rounded(px(7.))
+        .px_2()
+        .cursor_pointer()
+        .border_1()
+        .border_color(transparent_black())
+        .text_size(px(13.))
+        .text_color(rgb(MUTED))
+        .hover(|b| b.bg(rgb(HOVER)).text_color(rgb(TEXT)))
+        .active(|b| b.opacity(0.7))
+        .focus(|b| b.border_color(rgb(ORANGE)))
+        .on_click(cx.listener(move |s, _, _, cx| action(s, cx)))
+        .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+            if matches!(e.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                press(s, cx)
+            }
+        }))
+}
+fn btn(
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    i: I,
+    action: impl Fn(&mut Shell, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    let label = label.into();
+    button(cx, id, label.clone(), action)
+        .child(icon(i))
+        .child(label)
+}
+fn tool(
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    name: &'static str,
+    i: I,
+    action: impl Fn(&mut Shell, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    button(cx, id, name, action)
+        .w(px(32.))
+        .child(icon(i))
+        .tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
+}
+fn primary(b: Stateful<Div>) -> Stateful<Div> {
+    b.bg(rgb(ORANGE))
+        .text_color(rgb(0x201102))
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|b| b.bg(rgb(0xffa45d)).text_color(rgb(BG)))
+}
+fn chip(
+    cx: &Cx,
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    active: bool,
+    action: impl Fn(&mut Shell, &mut Cx) + 'static,
+) -> Stateful<Div> {
+    let label = name.into();
+    button(cx, id, label.clone(), action)
+        .when(active, |b| {
+            b.bg(rgb(0x3c271d))
+                .text_color(rgb(0xffac70))
+                .child(icon(I::Check))
+        })
+        .child(label)
+}
+fn label(job: &str) -> &'static str {
+    match job {
+        "PrintScreen" => "Весь экран",
+        "RectangleRegion" => "Область",
+        "ActiveWindow" => "Окно",
+        "ScreenRecorderGIF" => "Запись GIF",
+        "ScreenRecorder" => "Запись MP4",
+        "Monitor" => "Монитор",
+        _ => "Повтор области",
+    }
+}
+fn line() -> Div {
+    row()
+        .py_2()
+        .border_b_1()
+        .border_color(rgb(LINE))
+        .justify_between()
+        .flex_shrink_0()
+}
+fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + 'static) -> Div {
+    line().child(label).child(
+        chip(
+            cx,
+            label,
+            if value { "Вкл." } else { "Выкл." },
+            value,
+            move |s, cx| {
+                f(&mut s.config);
+                s.save(cx)
+            },
+        )
+        .bg(rgb(PANEL)),
+    )
+}
+impl Shell {
+    fn home(&self, cx: &Cx) -> Div {
+        let mut actions = row().gap_2().flex_wrap();
+        for (job, i) in [
+            ("RectangleRegion", I::Scan),
+            ("PrintScreen", I::Monitor),
+            ("ActiveWindow", I::AppWindow),
+            ("ScreenRecorder", I::Video),
+        ] {
+            let recording = job == "ScreenRecorder" && self.recording.is_some();
+            let text = if recording { "Стоп" } else { label(job) };
+            let keys = self
+                .config
+                .keys
+                .iter()
+                .enumerate()
+                .find(|(n, b)| b.job == job && !self.failed.contains(n))
+                .map(|(_, b)| b.keys.replace("Control", "Ctrl").replace(", ", " + "))
+                .unwrap_or_else(|| "Без сочетания".into());
+            let b = button(cx, job, text, move |s, cx| s.capture(job, None, cx))
+                .h(px(68.))
+                .flex_1()
+                .min_w(px(121.))
+                .flex_col()
+                .gap_1()
+                .bg(rgb(PANEL))
+                .text_color(rgb(TEXT))
+                .child(
+                    row()
+                        .child(icon(if recording { I::Square } else { i }))
+                        .child(text),
+                )
+                .child(div().text_size(px(12.)).truncate().opacity(0.8).child(keys));
+            actions = actions.child(if job == "RectangleRegion" {
+                primary(b)
+            } else if recording {
+                b.bg(rgb(0x862829))
+            } else {
+                b
+            })
+        }
+        let extras = row()
+            .flex_wrap()
+            .gap_1()
+            .child(btn(cx, "monitor", "Монитор", I::Monitor, |s, cx| {
+                s.capture("Monitor", None, cx)
+            }))
+            .child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
+                s.capture("ScreenRecorderGIF", None, cx)
+            }))
+            .when(self.last.is_some(), |b| {
+                b.child(btn(
+                    cx,
+                    "last",
+                    "Повторить",
+                    I::RotateCcw,
+                    |s, cx| s.capture("LastRegion", None, cx),
+                ))
+            })
+            .child(div().flex_1())
+            .child(tool(
+                cx,
+                "edit",
+                "Открыть изображение в редакторе",
+                I::Pen,
+                |s, cx| s.pick("edit", cx),
+            ))
+            .child(tool(
+                cx,
+                "qr",
+                "QR-код из текста в буфере",
+                I::QrCode,
+                |s, cx| s.qr(cx),
+            ))
+            .child(btn(cx, "send-file", "Файл", I::FileUp, |s, cx| {
+                s.pick("file", cx)
+            }))
+            .child(btn(
+                cx,
+                "send-text",
+                "Текст из буфера",
+                I::Clipboard,
+                |s, cx| s.upload(None, s.config.text, cx),
+            ));
+        let mut list = col().flex_1().id("history").overflow_y_scroll();
+        for (i, item) in self.config.history.iter().enumerate() {
+            let video = matches!(
+                item.path.extension().and_then(|v| v.to_str()),
+                Some("mp4" | "gif")
+            );
+            let file = item
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string();
+            let mut r = line()
+                .gap_1()
+                .child(div().mr_2().text_color(rgb(MUTED)).child(icon(if video {
+                    I::Video
+                } else {
+                    I::Image
+                })))
+                .child(
+                    col()
+                        .flex_1()
+                        .child(div().truncate().child(file))
+                        .child(muted(item.when.clone())),
+                );
+            if let Some(url) = item.url.clone() {
+                r = r.child(
+                    tool(
+                        cx,
+                        ("link", i),
+                        "Копировать ссылку",
+                        I::Link2,
+                        move |s, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            s.message("Ссылка скопирована", cx)
+                        },
+                    )
+                    .text_color(rgb(ORANGE)),
+                )
+            }
+            if !video {
+                r = r.child(tool(
+                    cx,
+                    ("edit", i),
+                    "Изменить копию",
+                    I::Pen,
+                    move |s, cx| s.edit(s.config.history[i].path.clone(), cx),
+                ));
+                r = r.child(tool(
+                    cx,
+                    ("copy", i),
+                    "Копировать снимок",
+                    I::Copy,
+                    move |s, cx| s.copy(s.config.history[i].path.clone(), None, cx),
+                ));
+            }
+            r = r
+                .child(tool(
+                    cx,
+                    ("upload", i),
+                    "Загрузить на сервер",
+                    I::CloudUpload,
+                    move |s, cx| {
+                        s.upload(
+                            Some(s.config.history[i].path.clone()),
+                            if video { s.config.file } else { s.config.image },
+                            cx,
+                        )
+                    },
+                ))
+                .child(tool(
+                    cx,
+                    ("show", i),
+                    "Показать в папке",
+                    I::FolderOpen,
+                    move |s, cx| cx.reveal_path(&s.config.history[i].path),
+                ))
+                .child(tool(
+                    cx,
+                    ("remove", i),
+                    "Убрать из истории, оставить файл",
+                    I::X,
+                    move |s, cx| {
+                        s.config.history.remove(i);
+                        s.save(cx)
+                    },
+                ));
+            list = list.child(r)
+        }
+        if self.config.history.is_empty() {
+            list = list.child(
+                col()
+                    .flex_1()
+                    .min_h(px(124.))
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(Icon::new(I::Image).size(px(30.)).text_color(rgb(0x707784)))
+                    .child("Здесь появятся снимки и записи")
+                    .child(muted("Выберите область или снимите весь экран.")),
+            )
+        }
+        col()
+            .flex_1()
+            .gap_2()
+            .child(actions)
+            .child(extras)
+            .child(
+                row()
+                    .mt_2()
+                    .justify_between()
+                    .child(title("История"))
+                    .child(btn(
+                        cx,
+                        "folder",
+                        "Папка снимков",
+                        I::FolderOpen,
+                        |s, cx| match std::fs::create_dir_all(&s.config.folder) {
+                            Ok(()) => cx.reveal_path(&s.config.folder),
+                            Err(e) => s.fail(e, cx),
+                        },
+                    )),
+            )
+            .child(list)
+    }
+    fn servers(&self, cx: &Cx) -> Div {
+        let mut list = col().id("profiles").overflow_y_scroll().flex_1();
+        for (i, p) in self.config.profiles.iter().enumerate() {
+            let mut controls = row().gap_0().flex_wrap();
+            for (kind, name, active) in [
+                ("img", "Снимки", self.config.image),
+                ("file", "Файлы", self.config.file),
+                ("text", "Текст", self.config.text),
+            ] {
+                controls = controls.child(chip(
+                    cx,
+                    (kind, i),
+                    name,
+                    active == Some(i),
+                    move |s, cx| {
+                        let slot = match kind {
+                            "img" => &mut s.config.image,
+                            "file" => &mut s.config.file,
+                            _ => &mut s.config.text,
+                        };
+                        *slot = if *slot == Some(i) { None } else { Some(i) };
+                        s.config.auto = false;
+                        s.save(cx);
+                        s.message("Назначения обновлены · автоотправка выключена", cx)
+                    },
+                ))
+            }
+            let remove = if self.confirm == Some(i) {
+                btn(cx, ("yes", i), "Удалить", I::X, move |s, cx| {
+                    s.config.profiles.remove(i);
+                    let shift = |idx: &mut Option<usize>| {
+                        *idx = idx.and_then(|n| {
+                            if n == i {
+                                None
+                            } else {
+                                Some(n - usize::from(n > i))
+                            }
+                        })
+                    };
+                    shift(&mut s.config.image);
+                    shift(&mut s.config.file);
+                    shift(&mut s.config.text);
+                    s.config.keys.retain(|b| b.profile != Some(i));
+                    for key in &mut s.config.keys {
+                        shift(&mut key.profile)
+                    }
+                    s.config.auto = false;
+                    s.confirm = None;
+                    s.listen(cx);
+                    s.save(cx)
+                })
+                .text_color(rgb(0xff8888))
+            } else {
+                tool(
+                    cx,
+                    ("del", i),
+                    "Удалить профиль",
+                    I::X,
+                    move |s, cx| {
+                        s.confirm = Some(i);
+                        cx.notify()
+                    },
+                )
+            };
+            list = list.child(
+                line()
+                    .flex_wrap()
+                    .child(
+                        col()
+                            .flex_1()
+                            .min_w(px(145.))
+                            .child(div().truncate().child(format!("{}. {}", i + 1, p.name())))
+                            .child(muted(format!("{}  ·  {}", p.host(), p.field("Body")))),
+                    )
+                    .child(controls.child(remove)),
+            )
+        }
+        if self.config.profiles.is_empty() {
+            list = list.child(
+                col()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap_2()
+                    .child(title("Серверы не выбраны"))
+                    .child(muted("Снимки сохраняются только на компьютере.")),
+            )
+        }
+        col().flex_1().gap_3()
+            .child(row().flex_wrap().child(title("Профили")).child(div().flex_1())
+                .child(btn(cx,"local","Из ShareX",I::Download,|s,cx|{
+                    if let Some(dir)=dirs::document_dir(){s.import(dir.join("ShareX"),cx)}
+                }).bg(rgb(PANEL)))
+                .child(primary(btn(cx,"import","Импорт файла",I::Plus,|s,cx|s.pick("import",cx)))))
+            .child(muted("Поддерживаются .sxcu, .sxb и JSON. Импорт также меняет параметры захвата и сочетания."))
+            .child(list)
+            .child(toggle(cx,"Отправлять снимки и записи автоматически",self.config.auto,|c|c.auto = !c.auto))
+    }
+    fn settings(&self, cx: &Cx) -> Div {
+        let c = &self.config;
+        let mut formats = row().gap_1().flex_wrap();
+        for f in ["PNG", "JPEG", "WebP", "BMP"] {
+            formats = formats.child(chip(cx, f, f, f == c.format, move |s, cx| {
+                s.config.format = f.into();
+                s.save(cx)
+            }))
+        }
+        let mut delays = row().gap_1().flex_wrap();
+        for d in [0, 2, 5, 10] {
+            delays = delays.child(chip(
+                cx,
+                ("delay", d as usize),
+                format!("{d} с"),
+                d == c.delay,
+                move |s, cx| {
+                    s.config.delay = d;
+                    s.save(cx)
+                },
+            ))
+        }
+        let mut content = col()
+            .gap_1()
+            .child(title("Снимки"))
+            .child(
+                line()
+                    .child(muted(c.folder.to_string_lossy().to_string()))
+                    .child(btn(
+                        cx,
+                        "choose",
+                        "Изменить",
+                        I::FolderOpen,
+                        |s, cx| s.pick("folder", cx),
+                    )),
+            )
+            .child(line().child("Формат").child(formats))
+            .child(toggle(
+                cx,
+                "Сразу сохранять выделение",
+                c.quick,
+                |c| c.quick = !c.quick,
+            ))
+            .child(
+                line()
+                    .child(format!("Задержка · {} с", c.delay))
+                    .child(delays),
+            )
+            .child(toggle(
+                cx,
+                "Показывать курсор",
+                c.cursor,
+                |c| c.cursor = !c.cursor,
+            ))
+            .child(toggle(
+                cx,
+                "Копировать снимок",
+                c.copy,
+                |c| c.copy = !c.copy,
+            ))
+            .child(toggle(
+                cx,
+                "Копировать ссылку после загрузки",
+                c.copy_url,
+                |c| c.copy_url = !c.copy_url,
+            ))
+            .child(
+                row()
+                    .mt_4()
+                    .justify_between()
+                    .child(title("Горячие клавиши"))
+                    .child(btn(
+                        cx,
+                        "reset",
+                        "По умолчанию",
+                        I::RotateCcw,
+                        |s, cx| {
+                            s.editing = None;
+                            s.config.keys = Config::default().keys;
+                            s.listen(cx);
+                            s.save(cx)
+                        },
+                    )),
+            );
+        for (i, key) in c.keys.iter().enumerate() {
+            let name = if self.editing == Some(i) {
+                "Нажмите клавиши…".to_string()
+            } else {
+                format!(
+                    "{}{}",
+                    if self.failed.contains(&i) {
+                        "Занято · "
+                    } else {
+                        ""
+                    },
+                    key.keys.replace(", ", " + ")
+                )
+            };
+            content = content.child(line().child(label(&key.job)).child(btn(
+                cx,
+                ("key", i),
+                name,
+                I::Keyboard,
+                move |s, cx| {
+                    s.keys.take();
+                    s.editing = Some(i);
+                    s.message("Нажмите новое сочетание или Esc для отмены", cx)
+                },
+            )));
+        }
+        content = content
+            .child(
+                row()
+                    .mt_4()
+                    .justify_between()
+                    .child(title(format!("RustX {}", updates::CURRENT)))
+                    .child(btn(
+                        cx,
+                        "check",
+                        "Проверить обновления",
+                        I::RefreshCw,
+                        |s, cx| s.check(true, cx),
+                    )),
+            )
+            .child(toggle(
+                cx,
+                "Проверять при запуске",
+                c.updates,
+                |c| c.updates = !c.updates,
+            ));
+        col()
+            .flex_1()
+            .child(div().id("prefs").overflow_y_scroll().child(content))
+    }
+}
+impl Render for Shell {
+    fn render(&mut self, _: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        let mut nav = row().px_4().py_2().gap_1();
+        for (page, name, i) in [
+            (Page::Capture, "Захват", I::Camera),
+            (Page::Servers, "Серверы", I::Server),
+            (Page::Settings, "Настройки", I::Settings2),
+        ] {
+            nav = nav.child(
+                btn(cx, name, name, i, move |s, cx| {
+                    if s.editing.take().is_some() {
+                        s.listen(cx)
+                    }
+                    s.page = page;
+                    s.confirm = None;
+                    s.message("", cx)
+                })
+                .when(self.page == page, |b| {
+                    b.bg(rgb(HOVER))
+                        .text_color(rgb(TEXT))
+                        .font_weight(FontWeight::SEMIBOLD)
+                }),
+            )
+        }
+        nav = nav.child(div().flex_1());
+        if let Some(v) = self.update.clone() {
+            nav = nav
+                .child(primary(btn(
+                    cx,
+                    "upgrade",
+                    format!("До {v}"),
+                    I::Download,
+                    |s, cx| s.upgrade(cx),
+                )))
+                .child(tool(
+                    cx,
+                    "postpone",
+                    "Отложить на сутки",
+                    I::Clock,
+                    move |s, cx| {
+                        let version = v.clone();
+                        s.run(
+                            "Откладываю…",
+                            cx,
+                            move || {
+                                tokio::runtime::Builder::new_current_thread()
+                                    .build()?
+                                    .block_on(updates::postpone(version))
+                                    .map_err(anyhow::Error::msg)
+                            },
+                            |s, _, cx| {
+                                s.update = None;
+                                s.message("Проверю завтра", cx)
+                            },
+                        )
+                    },
+                ))
+        } else if self.recording.is_some() {
+            nav = nav.child(
+                btn(cx, "stop", "Стоп", I::Square, |s, cx| {
+                    s.capture("ScreenRecorder", None, cx)
+                })
+                .text_color(rgb(0xff7777)),
+            )
+        } else {
+            nav = nav.child(muted(format!(
+                "{}   ·   {} с",
+                self.config.format, self.config.delay
+            )))
+        }
+        let body = match self.page {
+            Page::Capture => self.home(cx),
+            Page::Servers => self.servers(cx),
+            Page::Settings => self.settings(cx),
+        };
+        let status = if self.status.is_empty() {
+            if self.config.auto {
+                "Автоотправка включена".to_owned()
+            } else {
+                "Локальное сохранение".to_owned()
+            }
+        } else {
+            self.status.clone()
+        };
+        let destination = self
+            .config
+            .image
+            .and_then(|i| self.config.profiles.get(i))
+            .map(|p| p.host())
+            .unwrap_or_default();
+        col()
+            .size_full()
+            .track_focus(&self.focus)
+            .text_size(px(14.))
+            .font_family("Segoe UI")
+            .text_color(rgb(TEXT))
+            .bg(rgb(BG))
+            .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if files.paths().len() != 1 {
+                    s.fail("Перетащите один файл", cx);
+                    return;
+                }
+                let p = files.paths()[0].clone();
+                match p
+                    .extension()
+                    .and_then(|v| v.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str()
+                {
+                    "sxcu" | "sxb" | "json" => s.import(p, cx),
+                    _ => s.edit(p, cx),
+                }
+            }))
+            .on_key_down(cx.listener(
+                |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    _ if s.editing.is_some() => s.bind(&e.keystroke, cx),
+                    "tab" => {
+                        if e.keystroke.modifiers.shift {
+                            w.focus_prev(cx)
+                        } else {
+                            w.focus_next(cx)
+                        }
+                    }
+                    "escape" => {
+                        s.confirm = None;
+                        s.message("", cx);
+                        w.focus(&s.focus, cx)
+                    }
+                    _ => {}
+                },
+            ))
+            .child(
+                TitleBar::new().bg(rgb(BG)).child(
+                    row()
+                        .pl_3()
+                        .child(Icon::new(I::Scan).size(px(19.)).text_color(rgb(ORANGE)))
+                        .child(title("RustX")),
+                ),
+            )
+            .child(nav)
+            .child(body.px_5().pt_2().pb_3())
+            .child(
+                row()
+                    .h(px(36.))
+                    .px_5()
+                    .flex_shrink_0()
+                    .bg(rgb(PANEL))
+                    .text_size(px(12.))
+                    .text_color(rgb(if self.error { 0xff9990 } else { MUTED }))
+                    .child(icon(if self.busy {
+                        I::Clock
+                    } else if self.error {
+                        I::X
+                    } else {
+                        I::CircleCheck
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .id("status")
+                            .child(status.clone())
+                            .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
+                    )
+                    .when(!destination.is_empty(), |r| {
+                        r.child(div().max_w(px(200.)).truncate().child(destination))
+                    }),
+            )
+    }
+}

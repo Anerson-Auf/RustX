@@ -29,6 +29,16 @@ pub fn capture(area: Option<Rect>, cfg: &Config) -> Result<PathBuf> {
     let frame = native::grab(rect, cfg.cursor)?;
     save(frame, cfg)
 }
+pub fn save_alpha(img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
+    let path = output(&cfg.folder, "png")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&cfg.folder)?;
+    let mut writer = BufWriter::new(tmp.as_file_mut());
+    img.write_to(&mut writer, image::ImageFormat::Png)?;
+    writer.flush()?;
+    drop(writer);
+    tmp.persist_noclobber(&path)?;
+    Ok(path)
+}
 pub fn save(frame: image::RgbImage, cfg: &Config) -> Result<PathBuf> {
     let ext = match cfg.format.as_str() {
         "JPEG" => "jpg",
@@ -93,10 +103,11 @@ impl Recording {
             &size,
             "-i",
             "desktop",
-            "-an",
-            "-threads",
-            "2",
         ]);
+        Self::encode(cmd, path, gif)
+    }
+    fn encode(mut cmd: Command, path: PathBuf, gif: bool) -> Result<Self> {
+        cmd.args(["-an", "-threads", "2", "-filter_threads", "1"]);
         if gif {
             cmd.args(["-vf", "scale='min(960,iw)':-2:flags=bilinear"]);
         } else {
@@ -165,6 +176,38 @@ impl Drop for Recording {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synthetic_recording() {
+        if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for gif in [false, true] {
+            let path = dir.path().join(if gif { "test.gif" } else { "test.mp4" });
+            let mut cmd = Command::new("ffmpeg.exe");
+            cmd.creation_flags(0x08000000).args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-re",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=320x180:rate=10",
+                "-t",
+                "5",
+            ]);
+            let rec = Recording::encode(cmd, path, gif).unwrap();
+            thread::sleep(Duration::from_millis(650));
+            let out = fs::read(rec.stop().unwrap()).unwrap();
+            assert!(out.len() > 512);
+            if gif {
+                assert!(out.starts_with(b"GIF8"))
+            } else {
+                assert_eq!(&out[4..8], b"ftyp")
+            }
+        }
+    }
     #[test]
     fn encodes_screenshots() {
         let dir = tempfile::tempdir().unwrap();

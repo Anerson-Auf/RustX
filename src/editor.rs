@@ -1,0 +1,367 @@
+use crate::native::Rect;
+use gpui_kit::RenderImage;
+use image::{Frame, RgbaImage};
+use std::sync::Arc;
+use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
+pub type Pt = (i32, i32);
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Crop,
+    Oval,
+    Lasso,
+    Move,
+    Box,
+    Ring,
+    Pen,
+    Line,
+    Arrow,
+    Highlight,
+    Hide,
+    Pixel,
+    Blur,
+    Zoom,
+    Spot,
+    Step,
+    Text,
+    Pick,
+    Cut,
+}
+impl Tool {
+    pub fn selects(self) -> bool {
+        matches!(self, Self::Crop | Self::Oval | Self::Lasso)
+    }
+}
+#[derive(Clone)]
+pub struct Mark {
+    pub tool: Tool,
+    pub points: Vec<Pt>,
+    pub color: u32,
+    pub text: String,
+    pub width: i32,
+}
+impl Mark {
+    pub fn bounds(&self) -> Rect {
+        let (mut x, mut y) = self.points[0];
+        let (mut right, mut bottom) = (x, y);
+        for &(a, b) in &self.points {
+            x = x.min(a);
+            y = y.min(b);
+            right = right.max(a);
+            bottom = bottom.max(b);
+        }
+        Rect {
+            x,
+            y,
+            w: (right - x).max(1),
+            h: (bottom - y).max(1),
+        }
+    }
+    pub fn shift(&mut self, dx: i32, dy: i32) {
+        for p in &mut self.points {
+            p.0 += dx;
+            p.1 += dy
+        }
+    }
+    pub fn resize(&mut self, r: Rect) {
+        let old = self.bounds();
+        for (x, y) in &mut self.points {
+            *x = r.x + (*x - old.x) * r.w / old.w;
+            *y = r.y + (*y - old.y) * r.h / old.h;
+        }
+    }
+    pub fn outline(&self) -> Vec<Pt> {
+        let mut points = self.points.clone();
+        let r = self.bounds();
+        match self.tool {
+            Tool::Lasso => points.push(points[0]),
+            Tool::Line | Tool::Pen => {}
+            Tool::Arrow => {
+                let (x, y) = points[0];
+                let (a, b) = *points.last().unwrap();
+                let theta = ((y - b) as f32).atan2((x - a) as f32);
+                for t in [theta - 0.48, theta + 0.48] {
+                    points.push((a + (t.cos() * 18.) as i32, b + (t.sin() * 18.) as i32));
+                    points.push((a, b));
+                }
+            }
+            Tool::Oval | Tool::Ring => {
+                points = (0..=96)
+                    .map(|i| {
+                        let t = std::f32::consts::TAU * i as f32 / 96.;
+                        (
+                            r.x + ((1. + t.cos()) * r.w as f32 / 2.) as i32,
+                            r.y + ((1. + t.sin()) * r.h as f32 / 2.) as i32,
+                        )
+                    })
+                    .collect()
+            }
+            _ => {
+                points = vec![
+                    (r.x, r.y),
+                    (r.x + r.w, r.y),
+                    (r.x + r.w, r.y + r.h),
+                    (r.x, r.y + r.h),
+                    (r.x, r.y),
+                ]
+            }
+        }
+        points
+    }
+    fn path(&self, origin: Rect) -> Option<tiny_skia::Path> {
+        let mut path = PathBuilder::new();
+        for (i, (x, y)) in self.outline().into_iter().enumerate() {
+            let (a, b) = ((x - origin.x) as f32, (y - origin.y) as f32);
+            if i == 0 {
+                path.move_to(a, b)
+            } else {
+                path.line_to(a, b)
+            }
+        }
+        path.finish()
+    }
+    fn draw(&self, img: &mut RgbaImage, origin: Rect) {
+        let (w, h) = img.dimensions();
+        let mut r = self.bounds();
+        r.x -= origin.x;
+        r.y -= origin.y;
+        let x = r.x.clamp(0, w as i32) as u32;
+        let y = r.y.clamp(0, h as i32) as u32;
+        let width = ((r.x + r.w).clamp(0, w as i32) as u32).saturating_sub(x);
+        let height = ((r.y + r.h).clamp(0, h as i32) as u32).saturating_sub(y);
+        let fill = matches!(self.tool, Tool::Highlight | Tool::Hide | Tool::Step);
+        match self.tool {
+            Tool::Pixel | Tool::Blur | Tool::Zoom => {
+                if width == 0 || height == 0 {
+                    return;
+                }
+                use image::imageops::{self, FilterType};
+                let mut patch = imageops::crop_imm(img, x, y, width, height).to_image();
+                match self.tool {
+                    Tool::Pixel => {
+                        let block = (self.width * 4) as u32;
+                        let small = imageops::resize(
+                            &patch,
+                            (width / block).max(1),
+                            (height / block).max(1),
+                            FilterType::Triangle,
+                        );
+                        patch = imageops::resize(&small, width, height, FilterType::Nearest);
+                    }
+                    Tool::Blur => patch = imageops::fast_blur(&patch, self.width as f32 * 2.),
+                    _ => {
+                        let middle = imageops::crop_imm(
+                            &patch,
+                            width / 4,
+                            height / 4,
+                            (width / 2).max(1),
+                            (height / 2).max(1),
+                        )
+                        .to_image();
+                        patch = imageops::resize(&middle, width, height, FilterType::Triangle);
+                    }
+                }
+                imageops::replace(img, &patch, x as i64, y as i64);
+                return;
+            }
+            Tool::Spot => {
+                for (a, b, p) in img.enumerate_pixels_mut() {
+                    if a < x || b < y || a >= x + width || b >= y + height {
+                        for c in &mut p.0[..3] {
+                            *c /= 3
+                        }
+                    }
+                }
+                return;
+            }
+            Tool::Cut => {
+                for row in y..y + height {
+                    for col in x..x + width {
+                        img.put_pixel(col, row, image::Rgba([0; 4]));
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+        let color = if self.tool == Tool::Hide {
+            0x101114
+        } else {
+            self.color
+        };
+        let [_, red, green, blue] = color.to_be_bytes();
+        let mut paint = Paint::default();
+        paint.set_color_rgba8(
+            red,
+            green,
+            blue,
+            if self.tool == Tool::Highlight {
+                110
+            } else {
+                255
+            },
+        );
+        if self.tool != Tool::Text {
+            let path = if self.tool == Tool::Step {
+                PathBuilder::from_circle(r.x as f32, r.y as f32, 16.)
+            } else {
+                self.path(origin)
+            };
+            if let Some(path) = path {
+                let mut pix = PixmapMut::from_bytes(img.as_mut(), w, h).unwrap();
+                if fill {
+                    pix.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::EvenOdd,
+                        Transform::identity(),
+                        None,
+                    )
+                } else {
+                    let stroke = Stroke {
+                        width: self.width as f32,
+                        line_cap: tiny_skia::LineCap::Round,
+                        line_join: tiny_skia::LineJoin::Round,
+                        ..Default::default()
+                    };
+                    pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None)
+                }
+            }
+        }
+        if !self.text.is_empty() {
+            let step = self.tool == Tool::Step;
+            let col = if step {
+                [255, 255, 255]
+            } else {
+                [red, green, blue]
+            };
+            draw_text(img, (r.x, r.y), &self.text, col, step, self.width)
+        }
+    }
+}
+fn draw_text(
+    image: &mut RgbaImage,
+    (mut x, y): Pt,
+    text: &str,
+    color: [u8; 3],
+    step: bool,
+    weight: i32,
+) {
+    let path = std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap_or_default())
+        .join("Fonts/segoeuib.ttf");
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let Ok(font) = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()) else {
+        return;
+    };
+    let size = if step { 17. } else { 14. + 3. * weight as f32 };
+    if step {
+        x -= (text.len() as i32) * 5
+    }
+    for c in text.chars() {
+        let (m, alpha) = font.rasterize(c, size);
+        for (i, a) in alpha.iter().enumerate() {
+            let px = x + m.xmin + (i % m.width) as i32;
+            let py = y + if step { 6 } else { size as i32 } - m.ymin - m.height as i32
+                + (i / m.width) as i32;
+            if let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) {
+                for (ch, v) in p.0.iter_mut().zip(color) {
+                    *ch = ((*ch as u32 * (255 - *a as u32) + v as u32 * (*a as u32)) / 255) as u8
+                }
+            }
+        }
+        x += m.advance_width.round() as i32;
+    }
+}
+pub fn render(mut img: RgbaImage) -> Arc<RenderImage> {
+    for p in img.pixels_mut() {
+        p.0.swap(0, 2)
+    }
+    Arc::new(RenderImage::new([Frame::new(img)]))
+}
+#[derive(Clone)]
+pub struct Scene {
+    pub frame: Arc<RenderImage>,
+    pub crop: Mark,
+    pub marks: Vec<Mark>,
+}
+impl Scene {
+    pub fn sample(&self, (x, y): Pt) -> u32 {
+        let s = self.frame.size(0);
+        let i = (y.clamp(0, s.height.0 - 1) * s.width.0 + x.clamp(0, s.width.0 - 1)) as usize * 4;
+        let p = &self.frame.as_bytes(0).unwrap()[i..i + 4];
+        u32::from_be_bytes([0, p[2], p[1], p[0]])
+    }
+    pub fn flatten(&self) -> RgbaImage {
+        let r = self.crop.bounds();
+        let w = self.frame.size(0).width.0 as usize;
+        let bytes = self.frame.as_bytes(0).unwrap();
+        let mut img = RgbaImage::new(r.w as u32, r.h as u32);
+        for (y, row) in img.chunks_exact_mut(4 * r.w as usize).enumerate() {
+            let start = ((r.y as usize + y) * w + r.x as usize) * 4;
+            row.copy_from_slice(&bytes[start..start + row.len()]);
+            for p in row.as_chunks_mut::<4>().0 {
+                p.swap(0, 2)
+            }
+        }
+        for mark in &self.marks {
+            mark.draw(&mut img, r)
+        }
+        if self.crop.tool != Tool::Crop
+            && let Some(path) = self.crop.path(r)
+        {
+            let mut mask = tiny_skia::Mask::new(r.w as u32, r.h as u32).unwrap();
+            mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+            for (p, a) in img.pixels_mut().zip(mask.data()) {
+                p.0[3] = p.0[3].min(*a);
+                if p.0[3] == 0 {
+                    p.0 = [0; 4]
+                }
+            }
+        }
+        img
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scene(tool: Tool) -> Scene {
+        Scene {
+            frame: render(RgbaImage::from_pixel(
+                100,
+                80,
+                image::Rgba([233, 54, 10, 255]),
+            )),
+            crop: Mark {
+                tool,
+                points: vec![(10, 10), (80, 70)],
+                color: 0,
+                text: String::new(),
+                width: 3,
+            },
+            marks: vec![],
+        }
+    }
+    #[test]
+    fn ellipse_removes_outside_data() {
+        let s = scene(Tool::Oval);
+        assert_eq!(s.sample((30, 30)), 0xe9360a);
+        let img = s.flatten();
+        assert_eq!(img.dimensions(), (70, 60));
+        assert_eq!(img[(0, 0)].0, [0; 4]);
+        assert_eq!(img[(30, 30)].0, [233, 54, 10, 255]);
+    }
+    #[test]
+    fn lasso_and_redaction() {
+        let mut s = scene(Tool::Lasso);
+        s.crop.points.push((10, 70));
+        s.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(11, 50), (20, 69)],
+            ..s.crop.clone()
+        });
+        let img = s.flatten();
+        assert_eq!(img[(65, 1)].0, [0; 4]);
+        assert_eq!(img[(5, 45)].0, [16, 17, 20, 255]);
+    }
+}

@@ -1,0 +1,33 @@
+use super::*;
+pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
+    cx.spawn(async move|cx|{
+        let (window,shell)=open.await.unwrap();
+        let (width,height)=if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
+        window.update(cx,|_,w,_|w.resize(size(px(width),px(height)))).unwrap();
+        cx.background_executor().timer(Duration::from_millis(250)).await;
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Settings,"settings")]{
+            shell.update(cx,|s,cx|{
+                s.page=page;
+                if name=="home"{
+                    for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
+                        s.config.history.push(Entry{path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
+                    }
+                }
+                if name=="servers"{
+                    s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})));
+                    s.config.image=Some(0);
+                    s.config.file=Some(0)
+                }
+                cx.notify()
+            });
+            window.update(cx,|_,w,cx|{
+                w.draw(cx).clear(cx);
+                let image=w.render_to_image().unwrap();
+                image.save(format!("target/{name}.png")).unwrap();
+            }).unwrap();
+        }
+        let task=cx.update(|cx|region::select(cx,region::Finish::Save,false,false,0,Some("target/home.png".into())));
+        task.await.unwrap();
+        cx.update(|cx|cx.quit());
+    }).detach();
+}

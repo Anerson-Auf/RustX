@@ -49,6 +49,18 @@ pub fn show(id: isize) {
         SetForegroundWindow(id as _);
     }
 }
+pub fn origin(id: isize) -> (i32, i32) {
+    let mut r = RECT::default();
+    unsafe {
+        GetWindowRect(id as _, &mut r);
+    }
+    (r.left, r.top)
+}
+pub fn minimize(id: isize) {
+    unsafe {
+        ShowWindow(id as _, SW_SHOWMINNOACTIVE);
+    }
+}
 pub fn overlay(id: isize, r: Rect) {
     unsafe {
         SetWindowPos(id as _, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_SHOWWINDOW);
@@ -213,7 +225,7 @@ pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
         }
         pixels.truncate(width * r.h as usize);
     }
-    for pixel in pixels.chunks_exact_mut(3) {
+    for pixel in pixels.as_chunks_mut::<3>().0 {
         pixel.swap(0, 2)
     }
     Ok(image::RgbImage::from_raw(r.w as u32, r.h as u32, pixels).unwrap())

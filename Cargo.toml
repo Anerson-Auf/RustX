@@ -24,10 +24,20 @@ windows-sys = {version="0.61",features=["Win32_Foundation","Win32_System_Threadi
 uuid = {version="1",features=["v4"]}
 tokio = {version="1",features=["rt","fs","io-util","sync"]}
 base64 = "0.22"
+tiny-skia = "0.12"
+fontdue = "0.9"
+qrcode = {version="0.14",default-features=false}
+windows = { version = "0.61", features=["Media_Ocr","Graphics_Imaging","Storage_Streams","Globalization","Security_Cryptography"] }
+rqrr = {version="0.10",default-features=false}
 [build-dependencies]
 embed-resource = "3"
 
 [profile.release]
 strip = true
 opt-level = 2
+
+
+
+[features]
+visual-tests = ["gpui-kit/test-support"]
 

@@ -72,6 +72,7 @@ pub struct Config {
     pub quality: u8,
     pub delay: u32,
     pub cursor: bool,
+    pub quick: bool,
     pub copy: bool,
     pub copy_url: bool,
     pub auto: bool,
@@ -91,16 +92,17 @@ impl Default for Config {
             quality: 90,
             delay: 0,
             cursor: false,
+            quick: false,
             copy: true,
             copy_url: true,
             auto: false,
             updates: true,
             history: vec![],
             keys: [
-                ("RectangleRegion", "Control, Shift, 4"),
-                ("PrintScreen", "Control, Shift, 3"),
-                ("ActiveWindow", "Control, Shift, 5"),
-                ("ScreenRecorder", "Control, Shift, 6"),
+                ("RectangleRegion", "Control, Alt, F8"),
+                ("PrintScreen", "Control, Alt, F9"),
+                ("ActiveWindow", "Control, Alt, F10"),
+                ("ScreenRecorder", "Control, Alt, F11"),
             ]
             .into_iter()
             .map(|(job, keys)| Binding {
@@ -177,7 +179,7 @@ impl Config {
         self.profiles.push(p);
         Some(self.profiles.len() - 1)
     }
-    pub fn import(mut self, path: &Path) -> Result<(Self, String)> {
+    pub fn import(self, path: &Path) -> Result<(Self, String)> {
         let mut docs = vec![];
         if path.is_dir() {
             for name in CONFIGS {
@@ -217,7 +219,7 @@ impl Config {
         }
         self.merge(docs)
     }
-    fn merge(&mut self, docs: Vec<Value>) -> Result<(Self, String)> {
+    fn merge(mut self, docs: Vec<Value>) -> Result<(Self, String)> {
         ensure!(!docs.is_empty(), "Файлы ShareX не найдены");
         let mut skipped = 0;
         let mut indices = vec![];
@@ -355,7 +357,7 @@ impl Config {
         if upload {
             msg.push_str(" · включите автоотправку вручную")
         }
-        Ok((self.clone(), msg))
+        Ok((self, msg))
     }
 }
 fn parse(input: impl Read) -> Result<Value> {
@@ -372,12 +374,12 @@ mod tests {
     use serde_json::json;
     #[test]
     fn indices_survive_empty_slots() {
-        let mut cfg = Config::default();
+        let cfg = Config::default();
         let docs = vec![
             json!({"CustomUploadersList":[{},{"RequestURL":"https://a.example"},{"RequestURL":"https://b.example"}],"CustomImageUploaderSelected":2,"CustomFileUploaderSelected":1}),
             json!({"DefaultTaskSettings":{"ImageSettings":{"ImageFormat":"JPEG","ImageJPEGQuality":82},"AfterCaptureJob":"UploadImageToHost"}}),
         ];
-        let (c, _) = cfg.merge(docs.clone()).unwrap();
+        let (c, _) = cfg.clone().merge(docs.clone()).unwrap();
         assert_eq!(
             (c.image, c.file, c.quality, c.auto),
             (Some(1), Some(0), 82, false)
@@ -405,4 +407,20 @@ mod tests {
         zip.finish().unwrap();
         assert_eq!(Config::default().import(f.path()).unwrap().0.image, Some(0));
     }
+}
+#[cfg(test)]
+#[test]
+fn local_sharex_import() {
+    let Some(path) = std::env::var_os("RUSTX_TEST_SHAREX") else {
+        return;
+    };
+    let (cfg, msg) = Config::default().import(Path::new(&path)).unwrap();
+    println!("{msg}");
+    assert!(!cfg.auto);
+    for dest in [cfg.image, cfg.file] {
+        let profile = &cfg.profiles[dest.expect("active destination")];
+        assert!(profile.endpoint().is_ok());
+        assert!(!profile.field("FileFormName").is_empty());
+    }
+    assert!(cfg.keys.iter().any(|k| k.job == "RectangleRegion"));
 }
