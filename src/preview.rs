@@ -14,9 +14,11 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
+                if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
+                s.prompt=matches!(name,"prompt"|"options").then(||view::Prompt::demo(name=="options"));
                 s.clear_review(cx);
                 if matches!(name,"clipboard"|"clipimage"){
                     s.config.text=Some(5);
@@ -56,6 +58,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.open_profile=Some(s.config.profiles.len());
                 }
                 if name=="draft"{s.open_profile=Some(0)}
+                if name=="response"{s.response_test=Some(view::ResponseTest::default())}
                 if name=="servers"{
                     s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://upload.example.org","Name":"A long custom uploader ".repeat(20),"Body":"MultipartFormData"})).into());
                     s.config.profiles.push(config::Profile(serde_json::json!({"Protocol":"SFTP","Host":"storage.example.org","Name":"Archive"})).into());
@@ -70,10 +73,40 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 cx.notify()
             });
+            if name=="response"{
+                window.update(cx,|_,w,cx|{
+                    w.draw(cx).clear(cx);
+                    shell.update(cx,|s,cx|{
+                        let profile=config::Profile(serde_json::json!({"RequestURL":"https://example.org/upload","URL":"{json:files[0].url}","ThumbnailURL":"{json:files[0].thumb}","DeletionURL":"{json:delete}"}));
+                        s.draft.as_ref().unwrap().1.update(cx,|state,cx|state.set_value(profile.json(),w,cx));
+                        let sample=r#"{
+  "files": [
+    { "url": "https://example.org/i/7a.png", "thumb": "https://example.org/t/7a.png" }
+  ],
+  "delete": "https://example.org/delete/example"
+}"#;
+                        s.response_test.as_ref().unwrap().input.as_ref().unwrap().update(cx,|state,cx|state.set_value(sample,w,cx));
+                        s.parse_response(cx);
+                    });
+                }).unwrap();
+                for _ in 0..50{
+                    if !shell.update(cx,|s,_|s.busy){break}
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                shell.update(cx,|s,_|assert!(matches!(s.response_test.as_ref().unwrap().output,Some(Ok(_)))));
+            }
             window.update(cx,|_,w,cx|{
                 w.draw(cx).clear(cx);
                 let image=w.render_to_image().unwrap();
                 image.save(format!("target/{name}.png")).unwrap();
+                if name=="response"{
+                    shell.update(cx,|s,cx|{
+                        s.response_test.as_ref().unwrap().input.as_ref().unwrap().update(cx,|state,cx|{
+                            state.set_value("{}",w,cx);
+                            cx.emit(component::input::InputEvent::Change);
+                        });
+                    });
+                }
             }).unwrap();
         }
         let task=cx.update(|cx|region::select(cx,region::Finish::Save,false,false,0,Some(region::Input::File("target/home.png".into()))));

@@ -90,15 +90,15 @@ impl Content {
         }
     }
 
-    fn send(self, p: &Profile, dir: PathBuf) -> Result<upload::Uploaded> {
+    fn send(self, session: upload::Session, p: &Profile, dir: PathBuf) -> Result<upload::Uploaded> {
         use upload::Source;
         match self {
             Self::Link(url) => Ok(upload::Uploaded {
-                url: upload::shorten(p, &url)?,
+                url: session.shorten(p, &url)?,
                 related: Default::default(),
             }),
-            Self::Text(body) => upload::send(p, Source::Text(&body)),
-            Self::File(path) => upload::send(p, Source::File(&path)),
+            Self::Text(body) => session.send(p, Source::Text(&body)),
+            Self::File(path) => session.send(p, Source::File(&path)),
             Self::Picture { png, .. } => {
                 std::fs::create_dir_all(&dir)?;
                 let mut file = tempfile::Builder::new()
@@ -107,7 +107,7 @@ impl Content {
                     .tempfile_in(dir)?;
                 file.write_all(&png)?;
                 drop(png);
-                upload::send(p, Source::File(file.path()))
+                session.send(p, Source::File(file.path()))
             }
         }
     }
@@ -222,10 +222,15 @@ impl Shell {
         };
         let copy = matches!(review.content, Content::Link(_)) || review.plan.copy_url;
         let qr = review.plan.tasks.link_qr;
+        let session = self.upload_session(&profile, cx);
         self.run(
             tr!("Sending…", "Отправляю…"),
             cx,
-            move || review.content.send(&profile, review.plan.folder.clone()),
+            move || {
+                review
+                    .content
+                    .send(session, &profile, review.plan.folder.clone())
+            },
             move |s, uploaded, cx| s.uploaded(uploaded, path, copy, qr, cx),
         )
     }
@@ -287,7 +292,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(
             content
-                .send(&Profile::default(), dir.path().to_owned())
+                .send(
+                    upload::Session::default(),
+                    &Profile::default(),
+                    dir.path().to_owned()
+                )
                 .is_err()
         );
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);

@@ -1,7 +1,11 @@
 use super::*;
 mod profile_picker;
+mod prompt;
+mod response_test;
+pub(crate) use prompt::Prompt;
 mod review;
 pub(crate) use profile_picker::Template;
+pub(crate) use response_test::ResponseTest;
 mod workflow_panel;
 use gpui_kit::{
     assets::IconName as I,
@@ -614,6 +618,9 @@ impl Shell {
             return profile_picker::picker(cx);
         }
         if let Some((index, state)) = &self.draft {
+            if let Some(test) = &self.response_test {
+                return test.panel(cx);
+            }
             return col()
                 .flex_1()
                 .gap_2()
@@ -625,6 +632,22 @@ impl Shell {
                             tr!("Edit server", "Изменить сервер")
                         }))
                         .child(div().flex_1())
+                        .child(tool(
+                            cx,
+                            "try-response",
+                            tr!("Test response offline", "Проверить ответ локально"),
+                            I::Play,
+                            |s, cx| {
+                                s.response_test = Some(ResponseTest::default());
+                                s.message(
+                                    tr!(
+                                        "Local test · No request sent",
+                                        "Локальная проверка · Данные не отправлялись"
+                                    ),
+                                    cx,
+                                )
+                            },
+                        ))
                         .child(btn(
                             cx,
                             "export",
@@ -1659,6 +1682,7 @@ impl Render for Shell {
             }));
         }
         if let Some(i) = self.open_profile.take() {
+            self.response_test = None;
             let template = self.new_template.take().unwrap_or(Template::Custom);
             let value = self
                 .config
@@ -1675,6 +1699,12 @@ impl Render for Shell {
                         .default_value(json)
                 }),
             ));
+        }
+        if self.page != Page::Servers || self.draft.is_none() {
+            self.response_test = None;
+        }
+        if let Some(test) = &mut self.response_test {
+            test.prepare(w, cx)
         }
         let compact =
             w.viewport_size().width < px(if self.recording.is_some() { 810. } else { 705. });
@@ -1838,11 +1868,20 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = match self.page {
-            Page::Capture => self.home(cx, compact),
-            Page::Servers => self.servers(cx),
-            Page::Settings => self.settings(cx),
-            Page::Tools => self.utilities(cx),
+        let body = if let Some(prompt) = &mut self.prompt {
+            nav = row()
+                .px_5()
+                .py_2()
+                .child(icon(I::Server))
+                .child(muted(tr!("Custom uploader", "Пользовательский загрузчик")));
+            prompt.panel(w, cx)
+        } else {
+            match self.page {
+                Page::Capture => self.home(cx, compact),
+                Page::Servers => self.servers(cx),
+                Page::Settings => self.settings(cx),
+                Page::Tools => self.utilities(cx),
+            }
         };
         let status = if self.status.is_empty() {
             if self.config.auto {
@@ -1867,6 +1906,9 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if s.prompt.is_some() {
+                    return;
+                }
                 if s.review.is_some() {
                     s.message(
                         tr!(
@@ -1905,6 +1947,12 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    "escape" if s.prompt.is_some() => {
+                        s.prompt = None;
+                        w.focus(&s.focus, cx);
+                        cx.notify()
+                    }
+                    _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
                     _ if s.editing.is_some() => s.bind(&e.keystroke, cx),
                     "v" if e.keystroke.modifiers.control
                         && s.page == Page::Capture
@@ -1920,6 +1968,7 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        s.response_test = None;
                         s.clear_review(cx);
                         s.new_server = false;
                         if let Some(rec) = &mut s.recording {

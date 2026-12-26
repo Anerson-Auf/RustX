@@ -1,14 +1,13 @@
+mod expressions;
 mod xml;
 use crate::config::Profile;
 use anyhow::{Context, Result, bail, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use regex::Regex;
+use expressions::Format;
 use reqwest::{
     Method, Url,
     blocking::{Client, multipart},
     redirect::Policy,
 };
-use serde_json::Value;
 use std::{io::Read, path::Path, time::Duration};
 
 #[derive(Clone, Copy)]
@@ -17,28 +16,6 @@ pub enum Source<'a> {
     Text(&'a str),
 }
 
-fn field(json: &Value, path: &str) -> Result<String> {
-    let mut node = json;
-    for part in path
-        .trim_start_matches("$.")
-        .split(['.', '[', ']'])
-        .filter(|p| !p.is_empty())
-    {
-        node = if node.is_array() {
-            &node[part.parse::<usize>()?]
-        } else {
-            &node[part]
-        };
-    }
-    match node {
-        Value::String(s) => Ok(s.to_owned()),
-        Value::Number(n) => Ok(n.to_string()),
-        _ => bail!(tr!(
-            "No link at that JSON path",
-            "В ответе сервера нет ссылки по этому JSON-пути"
-        )),
-    }
-}
 struct Reply<'a> {
     text: &'a str,
     headers: &'a reqwest::header::HeaderMap,
@@ -65,89 +42,21 @@ fn extract(pattern: &str, group: &str, text: &str) -> Result<String> {
         .as_str()
         .to_owned())
 }
-fn link(p: &Profile, template: &str, reply: &Reply<'_>) -> Result<String> {
-    let mut url = String::new();
-    if template.is_empty() {
-        url = reply.text.trim().to_owned()
+fn link(
+    p: &Profile,
+    values: &RequestValues<'_>,
+    template: &str,
+    reply: &Reply<'_>,
+) -> Result<String> {
+    ensure!(
+        template.len() <= 8192,
+        tr!("Link template too long", "Слишком длинный шаблон ссылки")
+    );
+    let url = if template.is_empty() {
+        reply.text.trim().to_owned()
     } else {
-        ensure!(
-            template.len() <= 8192,
-            tr!("Link template too long", "Слишком длинный шаблон ссылки")
-        );
-        let token = Regex::new(
-            r"(?i)\{(json:[^}]+|xml:[^}]+|responseurl|header:[^}]+|response|regex:[^}]+)\}|\$(json:[^$]+|xml:[^$]+|response|[0-9]+(?:,[0-9]+)?)\$",
-        )?;
-        let mut last = 0;
-        for (i, cap) in token.captures_iter(template).enumerate() {
-            ensure!(
-                i < 32,
-                tr!(
-                    "Too many substitutions in link",
-                    "Слишком много подстановок в ссылке"
-                )
-            );
-            let span = cap.get(0).unwrap();
-            url.push_str(&template[last..span.start()]);
-            let key = cap.get(1).or_else(|| cap.get(2)).unwrap().as_str();
-            let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
-            match kind.to_ascii_lowercase().as_str() {
-                "response" => url.push_str(reply.text.trim()),
-                "responseurl" => url.push_str(reply.url),
-                "header" => url.push_str(
-                    reply
-                        .headers
-                        .get(arg)
-                        .and_then(|v| v.to_str().ok())
-                        .context(tr!(
-                            "Missing response header",
-                            "В ответе нет нужного заголовка"
-                        ))?,
-                ),
-                "xml" => url.push_str(&xml::select(reply.text, arg)?),
-                "json" => url.push_str(&field(
-                    &serde_json::from_str(reply.text)
-                        .context(tr!("Expected JSON", "Ожидался JSON"))?,
-                    arg,
-                )?),
-                "regex"
-                    if !arg
-                        .split(['|', ','])
-                        .next()
-                        .is_some_and(|s| s.parse::<usize>().is_ok()) =>
-                {
-                    let (pattern, group) = arg
-                        .rsplit_once('|')
-                        .filter(|(_, name)| {
-                            name.parse::<usize>().is_ok() || arg.contains(&format!("<{name}>"))
-                        })
-                        .unwrap_or((arg, "0"));
-                    url.push_str(&extract(pattern, group, reply.text)?);
-                }
-                _ => {
-                    let mut parts = if arg.is_empty() { key } else { arg }.split([',', '|']);
-                    let n = parts
-                        .next()
-                        .unwrap()
-                        .parse::<usize>()?
-                        .checked_sub(1)
-                        .context(tr!(
-                            "Regex numbering starts at 1",
-                            "Номер Regex начинается с 1"
-                        ))?;
-                    let pattern = p.0["RegexList"][n]
-                        .as_str()
-                        .context(tr!("Missing regex pattern", "Нет правила Regex"))?;
-                    url.push_str(&extract(pattern, parts.next().unwrap_or("0"), reply.text)?)
-                }
-            }
-            ensure!(
-                url.len() <= 8192,
-                tr!("Link too long", "Слишком длинная ссылка")
-            );
-            last = span.end();
-        }
-        url.push_str(&template[last..]);
-    }
+        expressions::expand(values, Some((p, reply)), template, Format::Link)?
+    };
     ensure!(
         url.len() <= 8192 && !url.contains(['{', '}', '\n', '\r']),
         tr!("Server returned no link", "Сервер не вернул ссылку")
@@ -171,43 +80,13 @@ struct RequestValues<'a> {
     name: &'a str,
     input: &'a str,
     remaining: usize,
+    now: chrono::DateTime<chrono::Local>,
+    session: &'a Session,
 }
 impl RequestValues<'_> {
     fn substitute(&mut self, template: &str) -> Result<String> {
-        use std::sync::LazyLock;
-        static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(
-            r"(?i)\{base64:((?:\{(?:input|filename)\}|[^{}])*)\}|\{(input|filename)\}|\$(input|filename)\$"
-        ).unwrap()
-        });
-        let error = tr!(
-            "Expanded request exceeds 8 MB",
-            "Запрос после подстановки больше 8 МБ"
-        );
-        let mut out = String::new();
-        let mut last = 0;
-        for m in TOKENS.captures_iter(template) {
-            let span = m.get(0).unwrap();
-            out.push_str(&template[last..span.start()]);
-            if let Some(raw) = m.get(1) {
-                let inner = self.substitute(raw.as_str())?;
-                ensure!(inner.len() <= self.remaining, error);
-                STANDARD.encode_string(inner, &mut out);
-            } else {
-                let key = m.get(2).or_else(|| m.get(3)).unwrap().as_str();
-                let value = if key.eq_ignore_ascii_case("input") {
-                    self.input
-                } else {
-                    self.name
-                };
-                ensure!(out.len() + value.len() <= self.remaining, error);
-                out.push_str(value);
-            }
-            ensure!(out.len() <= self.remaining, error);
-            last = span.end();
-        }
-        out.push_str(&template[last..]);
-        self.remaining = self.remaining.checked_sub(out.len()).context(error)?;
+        let out = expressions::expand(self, None, template, Format::Plain)?;
+        self.remaining -= out.len();
         Ok(out)
     }
     fn params(&mut self, p: &Profile, key: &str) -> Result<Vec<(String, String)>> {
@@ -237,40 +116,194 @@ pub struct Uploaded {
     pub url: String,
     pub related: Related,
 }
-fn links(p: &Profile, reply: &Reply<'_>) -> Result<Uploaded> {
+fn links(p: &Profile, values: &RequestValues<'_>, reply: &Reply<'_>) -> Result<Uploaded> {
     let optional = |key: &str| {
         let template = p.field(key);
         if template.is_empty() {
             None
         } else {
-            link(p, template, reply).ok()
+            link(p, values, template, reply).ok()
         }
     };
     Ok(Uploaded {
-        url: link(p, p.field("URL"), reply)?,
+        url: link(p, values, p.field("URL"), reply)?,
         related: Related {
             thumbnail: optional("ThumbnailURL"),
             deletion: optional("DeletionURL"),
         },
     })
 }
-pub fn send(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
-    ensure!(
-        !p.only_shortens(),
-        tr!("Choose an upload server", "Выберите сервер для загрузки")
-    );
-    request(p, source)
+fn interpret(
+    p: &Profile,
+    values: &RequestValues<'_>,
+    reply: &Reply<'_>,
+    status: reqwest::StatusCode,
+) -> Result<Uploaded> {
+    let result = if status.is_success() {
+        links(p, values, reply)
+    } else {
+        Err(anyhow::anyhow!(tr_format!(
+            "Server returned {}",
+            "Сервер ответил {}",
+            status
+        )))
+    };
+    result.map_err(|error| {
+        let template = p.field("ErrorMessage");
+        if !template.is_empty()
+            && template.len() <= 8192
+            && let Ok(message) =
+                expressions::expand(values, Some((p, reply)), template, Format::Error)
+        {
+            let clean: String = message
+                .trim()
+                .chars()
+                .filter(|c| {
+                    !c.is_control() && !matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                })
+                .take(240)
+                .collect();
+            if !clean.is_empty() {
+                return anyhow::anyhow!(tr_format!("Server · {clean}", "Сервер · {clean}"));
+            }
+        }
+        error
+    })
 }
-pub fn shorten(p: &Profile, input: &str) -> Result<String> {
-    check_url(input)?;
+
+pub fn preview(p: &Profile, sample: &str) -> Result<Uploaded> {
     ensure!(
-        p.shortens_urls(),
+        p.0.get("RequestURL").is_some(),
         tr!(
-            "Choose a URL shortener",
-            "Выберите сервис сокращения ссылок"
+            "Choose a custom HTTP uploader",
+            "Выберите пользовательский HTTP-загрузчик"
         )
     );
-    Ok(request(p, Source::Text(input))?.url)
+    ensure!(
+        sample.len() <= 1_048_576,
+        tr!("Response exceeds 1 MB", "Ответ сервера больше 1 МБ")
+    );
+    let mut headers = reqwest::header::HeaderMap::new();
+    let mut status = reqwest::StatusCode::OK;
+    let mut text = sample;
+    if sample.starts_with("HTTP/") {
+        let invalid = tr!(
+            "Check the HTTP status and headers",
+            "Проверьте код HTTP и заголовки"
+        );
+        let (head, body) = sample
+            .split_once("\r\n\r\n")
+            .or_else(|| sample.split_once("\n\n"))
+            .context(invalid)?;
+        let mut lines = head.lines();
+        status = lines
+            .next()
+            .and_then(|line| line.split_ascii_whitespace().nth(1))
+            .and_then(|s| s.parse().ok())
+            .context(invalid)?;
+        for (i, line) in lines.enumerate() {
+            ensure!(i < 128, invalid);
+            let (key, value) = line.split_once(':').context(invalid)?;
+            let key =
+                reqwest::header::HeaderName::from_bytes(key.trim().as_bytes()).context(invalid)?;
+            headers.append(key, value.trim().parse().context(invalid)?);
+        }
+        text = body;
+    }
+    let values = RequestValues {
+        name: "sample.png",
+        input: "sample",
+        remaining: LIMIT,
+        now: chrono::Local::now(),
+        session: &Session::default(),
+    };
+    let origin = p.endpoint()?.origin().ascii_serialization();
+    interpret(
+        p,
+        &values,
+        &Reply {
+            text,
+            headers: &headers,
+            url: &origin,
+        },
+        status,
+    )
+}
+
+pub struct Question {
+    pub args: Vec<String>,
+    pub select: bool,
+    pub after_send: bool,
+    pub reply: std::sync::mpsc::SyncSender<String>,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub questions: Option<async_channel::Sender<Question>>,
+}
+
+impl Session {
+    fn ask(&self, select: bool, args: Vec<String>, after_send: bool) -> Result<String> {
+        ensure!(
+            args.iter().all(|arg| arg.len() <= 4096),
+            tr!("Prompt value exceeds 4 KB", "Значение диалога больше 4 КБ")
+        );
+        let questions = self.questions.as_ref().context(tr!(
+            "A value is needed during upload",
+            "При отправке нужно ввести значение"
+        ))?;
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        let cancelled = if after_send {
+            tr!(
+                "Sent, link selection cancelled",
+                "Файл отправлен, выбор ссылки отменён"
+            )
+        } else {
+            tr!("Upload cancelled", "Отправка отменена")
+        };
+        questions
+            .try_send(Question {
+                args,
+                select,
+                after_send,
+                reply,
+            })
+            .map_err(|_| anyhow::anyhow!(cancelled))?;
+        let answer = rx
+            .recv_timeout(Duration::from_secs(300))
+            .context(cancelled)?;
+        ensure!(
+            answer.len() <= 4096,
+            tr!("Prompt value exceeds 4 KB", "Значение диалога больше 4 КБ")
+        );
+        Ok(answer)
+    }
+    pub fn send(&self, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+        ensure!(
+            !p.only_shortens(),
+            tr!("Choose an upload server", "Выберите сервер для загрузки")
+        );
+        request(p, source, self)
+    }
+    pub fn shorten(&self, p: &Profile, input: &str) -> Result<String> {
+        check_url(input)?;
+        ensure!(
+            p.shortens_urls(),
+            tr!(
+                "Choose a URL shortener",
+                "Выберите сервис сокращения ссылок"
+            )
+        );
+        Ok(request(p, Source::Text(input), self)?.url)
+    }
+}
+#[cfg(test)]
+pub fn send(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+    Session::default().send(p, source)
+}
+#[cfg(test)]
+fn shorten(p: &Profile, input: &str) -> Result<String> {
+    Session::default().shorten(p, input)
 }
 pub fn check_url(input: &str) -> Result<()> {
     let error = tr!(
@@ -291,7 +324,7 @@ pub fn check_url(input: &str) -> Result<()> {
     );
     Ok(())
 }
-fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploaded> {
     if let Some(kind) = crate::storage::Storage::from(p)? {
         return Ok(Uploaded {
             url: crate::storage::send(kind, p, source)?,
@@ -337,6 +370,8 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         name,
         input,
         remaining: LIMIT,
+        now: chrono::Local::now(),
+        session,
     };
     let origin = p.endpoint()?.origin();
     let mut url = Url::parse(&values.substitute(p.field("RequestURL"))?)?;
@@ -351,6 +386,9 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         url.query_pairs_mut().append_pair(&k, &v);
     }
     let mut req = client.request(method, url);
+    let body = p.field("Body").to_ascii_lowercase();
+    let multipart = matches!(body.as_str(), "multipartformdata" | "" | "formdata");
+    let mut has_type = false;
     for (k, v) in values.params(p, "Headers")? {
         ensure!(
             !matches!(
@@ -359,13 +397,22 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
             ),
             tr!("Invalid profile header", "Недопустимый заголовок профиля")
         );
+        if k.eq_ignore_ascii_case("content-type") {
+            // The multipart encoder owns the boundary parameter.
+            if multipart {
+                continue;
+            }
+            has_type = true;
+        }
         req = req.header(k, v);
     }
-    let args = values.params(p, "Arguments")?;
-    req = match (p.field("Body").to_ascii_lowercase().as_str(), source) {
+    if !has_type && matches!(body.as_str(), "json" | "xml") {
+        req = req.header(reqwest::header::CONTENT_TYPE, format!("application/{body}"));
+    }
+    req = match (body.as_str(), source) {
         ("multipartformdata" | "" | "formdata", _) => {
             let mut form = multipart::Form::new();
-            for (k, v) in args {
+            for (k, v) in values.params(p, "Arguments")? {
                 form = form.text(k, v)
             }
             if let Source::File(path) = source {
@@ -382,27 +429,17 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
             req.multipart(form)
         }
         ("binary", Source::File(path)) => req.body(std::fs::File::open(path)?),
-        ("formurlencoded", Source::Text(_)) => req.form(&args),
+        ("formurlencoded", Source::Text(_)) => req.form(&values.params(p, "Arguments")?),
         ("none", Source::Text(_)) => req,
-        ("xml", Source::Text(s)) => {
-            let raw = RequestValues {
-                name,
-                input: &xml::encode(s)?,
-                remaining: values.remaining,
-            }
-            .substitute(p.field("Data"))?;
-            req.header(reqwest::header::CONTENT_TYPE, "application/xml")
-                .body(raw)
+        ("xml", Source::Text(_)) => {
+            let raw = expressions::expand(&values, None, p.field("Data"), Format::Xml)?;
+            req.body(raw)
         }
-        ("json", Source::Text(s)) => {
-            let escaped = serde_json::to_string(s)?;
-            let raw = RequestValues {
-                name,
-                input: &escaped[1..escaped.len() - 1],
-                remaining: values.remaining,
-            }
-            .substitute(p.field("Data"))?;
-            req.json(&serde_json::from_str::<Value>(&raw)?)
+        ("json", Source::Text(_)) => {
+            let raw = expressions::expand(&values, None, p.field("Data"), Format::Json)?;
+            serde_json::from_str::<serde::de::IgnoredAny>(&raw)
+                .context(tr!("Invalid JSON body", "Некорректный JSON запроса"))?;
+            req.body(raw)
         }
         _ => bail!(tr!(
             "Profile does not support this content type",
@@ -413,10 +450,7 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         "Could not connect to server",
         "Не удалось подключиться к серверу"
     ))?;
-    ensure!(
-        response.status().is_success(),
-        tr_format!("Server returned {}", "Сервер ответил {}", response.status())
-    );
+    let status = response.status();
     let headers = response.headers().clone();
     let response_url = response.url().as_str().to_owned();
     let mut out = String::new();
@@ -425,25 +459,39 @@ fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         out.len() <= 1_048_576,
         tr!("Response exceeds 1 MB", "Ответ сервера больше 1 МБ")
     );
-    links(
+    interpret(
         p,
+        &values,
         &Reply {
             text: &out,
             headers: &headers,
             url: &response_url,
         },
+        status,
     )
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
+    fn context() -> RequestValues<'static> {
+        static OFFLINE: Session = Session { questions: None };
+        RequestValues {
+            name: "image.png",
+            input: "sample",
+            remaining: LIMIT,
+            now: chrono::Local::now(),
+            session: &OFFLINE,
+        }
+    }
     use std::{io::Write, net::TcpListener};
     fn link(p: &Profile, text: &str) -> Result<String> {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert("location", "https://example.org/i".parse().unwrap());
         super::link(
             p,
+            &context(),
             p.field("URL"),
             &Reply {
                 text,
@@ -458,6 +506,8 @@ mod tests {
             name: "image.png",
             input: "{filename}",
             remaining: 4096,
+            now: chrono::Local::now(),
+            session: &Session::default(),
         };
         assert_eq!(
             values.substitute("{input} {filename}").unwrap(),
@@ -480,7 +530,7 @@ mod tests {
             json!({"URL":"https://example.org/{xml:/files/file[1]/url}","ThumbnailURL":"{xml://file/@thumb}","DeletionURL":"{xml://file/@delete}"}),
         );
         let headers = Default::default();
-        let out=links(&p,&Reply{text:r#"<files><file thumb="https://example.org/t" delete="file:///tmp"><url>main</url></file></files>"#,headers:&headers,url:"https://example.org/"}).unwrap();
+        let out=links(&p,&context(),&Reply{text:r#"<files><file thumb="https://example.org/t" delete="file:///tmp"><url>main</url></file></files>"#,headers:&headers,url:"https://example.org/"}).unwrap();
         assert_eq!(out.url, "https://example.org/main");
         assert_eq!(
             out.related.thumbnail.as_deref(),
@@ -569,6 +619,61 @@ mod tests {
         );
         server.join().unwrap();
     }
+    #[test]
+    fn cancelled_prompt_stops_before_connecting() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let profile = Profile(
+            json!({"RequestURL":format!("http://{}/upload",socket.local_addr().unwrap()),"Parameters":{"folder":"{inputbox:Folder|inbox}"},"Body":"FormURLEncoded","Arguments":{"text":"{input}"}}),
+        );
+        let (sender, rx) = async_channel::bounded(1);
+        let session = Session {
+            questions: Some(sender),
+        };
+        let worker = std::thread::spawn(move || session.send(&profile, Source::Text("sample")));
+        let question = rx.recv_blocking().unwrap();
+        assert_eq!(question.args, ["Folder", "inbox"]);
+        assert!(!question.after_send && !question.select);
+        drop(question);
+        assert!(worker.join().unwrap().is_err());
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn prompt_separates_request_values_and_returned_link() {
+        let (sender, rx) = async_channel::bounded(1);
+        let session = Session {
+            questions: Some(sender),
+        };
+        let worker = std::thread::spawn(move || {
+            let p = Profile(json!({"URL":"https://{select:one.invalid|two.invalid}/{json:id}"}));
+            let mut vars = RequestValues {
+                session: &session,
+                ..context()
+            };
+            let value = vars.substitute("{inputbox}").unwrap();
+            let headers = Default::default();
+            let reply = Reply {
+                text: r#"{"id":123}"#,
+                headers: &headers,
+                url: "https://upload.invalid/",
+            };
+            (value, links(&p, &vars, &reply).unwrap().url)
+        });
+        let first = rx.recv_blocking().unwrap();
+        assert!(!first.select && !first.after_send && first.args.is_empty());
+        first.reply.send("{input}|{filename}".into()).unwrap();
+        let second = rx.recv_blocking().unwrap();
+        assert!(second.select && second.after_send);
+        second.reply.send(second.args[1].clone()).unwrap();
+        let (value, url) = worker.join().unwrap();
+        assert_eq!(value, "{input}|{filename}");
+        assert_eq!(url, "https://two.invalid/123");
+    }
+
     #[test]
     fn multipart_loopback() {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();

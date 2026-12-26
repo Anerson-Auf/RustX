@@ -90,6 +90,8 @@ struct Shell {
     workflow_key: Option<usize>,
     history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
+    response_test: Option<view::ResponseTest>,
+    prompt: Option<view::Prompt>,
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
@@ -180,6 +182,7 @@ impl Shell {
             let result = job.await;
             let _ = weak.update(cx, move |s, cx| {
                 s.busy = false;
+                s.prompt = None;
                 match result {
                     Ok(value) => done(s, value, cx),
                     Err(e) => s.fail(e, cx),
@@ -1215,11 +1218,12 @@ impl Shell {
             );
             return;
         };
+        let session = self.upload_session(&profile, cx);
         self.run(
             tr!("Uploading…", "Отправляю…"),
             cx,
             move || {
-                let uploaded = upload::send(&profile, upload::Source::File(&path))?;
+                let uploaded = session.send(&profile, upload::Source::File(&path))?;
                 Ok((path, uploaded))
             },
             move |s, (path, uploaded), cx| s.uploaded(uploaded, Some(path), copy_url, link_qr, cx),
@@ -1499,6 +1503,8 @@ fn main() {
                         workflow_key: None,
                         history_filter: history::Filter::All,
                         draft: None,
+                        response_test: None,
+                        prompt: None,
                         open_profile: None,
                         new_server: false,
                         review: None,
