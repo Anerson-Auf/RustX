@@ -36,6 +36,8 @@ A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and 
 
 **Timed screenshots.** `AutoCapture` toggles a series. `StartAutoCapture` starts one and `StopAutoCapture` ends it early. RustX reads `AutoCaptureRepeatTime` (1 second to 24 hours) and `AutoCaptureRegion` from ApplicationConfig.json. Review the proposed area before starting. Clear it under **Settings → Timed capture area** if your display layout changes. The series uses the RustX frame count and saves locally.
 
+**Clipboard shortcuts.** `ClipboardUpload` and `ClipboardUploadWithContentViewer` both open a review screen. Text and images use the clipboard contents at the time the shortcut was pressed. An image is sent as a PNG. For a copied file, check the local path. RustX reads its current contents when you confirm. Only one file is supported. A clipboard task can have different destinations for images, files and text. The server button cycles through available profiles for the current upload. `ShortenURL` reviews a single HTTP or HTTPS URL.
+
 ## Editing and exporting
 
 Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP uploader as `.sxcu` or a storage account as a single-account JSON configuration. Credentials appear in plain text in the editor and in exported files. Choose a new name to avoid overwriting an existing file.
@@ -72,6 +74,22 @@ Import the settings folder or backup to preserve destination types and FTP or cu
 
 Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file can replace an existing object with the same name. Clipboard text gets a unique filename.
 
+## Self-hosted services
+
+Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the default routes. To create a profile manually, select **Servers → New**. Supply an HTTPS URL in `Server`. RustX allows HTTP on the loopback addresses 127.0.0.1 and ::1.
+
+| Template | Settings and behavior |
+| --- | --- |
+| Nextcloud, ownCloud | Enter the installation URL, username, app password and existing folder. Nextcloud uses `remote.php/dav/files`. ShareX's `OwnCloudHost` uses `remote.php/webdav` for compatibility. RustX asks the server to reject an overwrite. |
+| Seafile | Enter the site root or API URL ending in `/api2`, library ID, access token and folder. Only unencrypted libraries with a same-origin upload endpoint are supported. The server may rename a duplicate. |
+| Chevereto | Use the upload endpoint and API key. Choose the direct image URL or viewer page with `Direct`. A thumbnail link appears in History when available. |
+| Pomf | Supply the upload endpoint. Set `ResultURL` to the public base URL for servers returning relative links. |
+| Hastebin | Enter the base URL without `/documents`. Set `Syntax` for clipboard text. An optional `Token` is sent as a bearer token. |
+
+For ownCloud, Nextcloud and Seafile, **Share** requests a public link. With sharing off the returned URL requires account access. New templates start with sharing off. Imported accounts keep their explicit sharing settings. `ExpireDays` sets the lifetime for new links. Zero means no requested expiration. Set `Direct` to request a download or raw link. If sharing fails after upload, check the remote folder before retrying.
+
+Re-enter credentials that ShareX protected with DPAPI. A protected Seafile share password must be replaced before RustX can create a share. The library password is never imported.
+
 ## Cloud accounts
 
 RustX reads the current access token from the ShareX account. It omits refresh tokens and app secrets. If the token is marked `$DPAPIEncrypted$` or expires, edit `AccessToken` in **Servers**. RustX has no interactive sign-in or token renewal. Exporting a cloud profile creates a RustX JSON file with the token in plain text.
@@ -98,7 +116,7 @@ For XML, use `{xml:/files/file[1]/url}` or `$xml:/files/file/@url$`. Paths suppo
 
 Set `ThumbnailURL` and `DeletionURL` to separate link templates. After a new file upload, the image and key icons in History copy those links. RustX never follows deletion links.
 
-For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL** to send a single HTTP or HTTPS link to the displayed service. Automatic uploads never trigger shortening.
+For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. Automatic uploads never trigger shortening.
 
 Import profiles from trusted sources only. Check the server address and prefer HTTPS. RustX does not follow upload redirects. Import and validation do not send a request.
 

@@ -66,7 +66,17 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
-**Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. The selected service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
+**Set up a server.** Open **Servers → New** to start with a template. Choose Nextcloud, ownCloud, Seafile, Chevereto, Pomf or Hastebin to use your own host. Edit the JSON, save the profile and select a destination for each content type.
+
+<details><summary>View server templates</summary>
+
+<img src="docs/readme/providers.png" alt="Server templates for HTTP, self-hosted services, storage and cloud accounts" width="100%">
+
+</details>
+
+**Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image, text or file path and use the server button to change the destination for this upload. Click **Upload** to send it. Press Esc to cancel.
+
+**Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
 **Bring your history.** Click the download icon next to **History** and choose ShareX's `History.json`. RustX keeps up to 100 recent entries without copying the original files. The filter beside History cycles through images, recordings and uploaded items. For new uploads, the key icon copies a private deletion link when the uploader provides one. Keep that link to yourself.
 
