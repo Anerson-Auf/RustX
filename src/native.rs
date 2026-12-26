@@ -87,7 +87,10 @@ impl Rect {
                 && self.y >= d.y
                 && self.x.saturating_add(self.w) <= d.x + d.w
                 && self.y.saturating_add(self.h) <= d.y + d.h,
-            "Границы экрана изменились. Выберите область заново"
+            tr!(
+                "Display layout changed. Select a region again",
+                "Границы экрана изменились. Выберите область заново"
+            )
         );
         Ok(())
     }
@@ -154,7 +157,14 @@ pub enum CaptureSource {
 impl CaptureSource {
     pub fn label(&self) -> String {
         match self {
-            Self::Display(r) => format!("Монитор · {} × {} · ({}, {})", r.w, r.h, r.x, r.y),
+            Self::Display(r) => tr_format!(
+                "Display · {} × {} · ({}, {})",
+                "Монитор · {} × {} · ({}, {})",
+                r.w,
+                r.h,
+                r.x,
+                r.y
+            ),
             Self::Window { title, .. } => title.clone(),
         }
     }
@@ -169,7 +179,10 @@ impl CaptureSource {
                         && IsWindowVisible(hwnd) != 0
                         && IsIconic(hwnd) == 0
                         && GetForegroundWindow() == hwnd,
-                    "Выбранное окно больше не активно"
+                    tr!(
+                        "The selected window lost focus",
+                        "Выбранное окно больше не активно"
+                    )
                 );
                 active()
             },
@@ -191,12 +204,15 @@ impl CaptureSource {
                 GetWindowThreadProcessId(hwnd, &mut owner);
                 ensure!(
                     owner == *pid && IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0,
-                    "Окно закрыто или свёрнуто"
+                    tr!("Window closed or minimized", "Окно закрыто или свёрнуто")
                 );
                 SetForegroundWindow(hwnd);
                 ensure!(
                     GetForegroundWindow() == hwnd,
-                    "Не удалось вывести окно на передний план"
+                    tr!(
+                        "Could not bring the window to the front",
+                        "Не удалось вывести окно на передний план"
+                    )
                 );
                 active()
             },
@@ -266,7 +282,10 @@ pub fn active() -> Result<Rect> {
     let mut rect = RECT::default();
     unsafe {
         let win = GetForegroundWindow();
-        ensure!(!win.is_null(), "Нет активного окна");
+        ensure!(
+            !win.is_null(),
+            tr!("No active window", "Нет активного окна")
+        );
         if DwmGetWindowAttribute(
             win,
             DWMWA_EXTENDED_FRAME_BOUNDS as u32,
@@ -276,7 +295,10 @@ pub fn active() -> Result<Rect> {
         {
             ensure!(
                 GetWindowRect(win, &mut rect) != 0,
-                "Не удалось определить границы окна"
+                tr!(
+                    "Could not get window bounds",
+                    "Не удалось определить границы окна"
+                )
             );
         }
     }
@@ -286,7 +308,7 @@ pub fn active() -> Result<Rect> {
 pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
     ensure!(
         r.w > 0 && r.h > 0 && i64::from(r.w) * i64::from(r.h) <= 40_000_000,
-        "Выберите меньшую область"
+        tr!("Select a smaller region", "Выберите меньшую область")
     );
     let mut info = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
@@ -305,7 +327,10 @@ pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
     unsafe {
         DwmFlush();
         let screen = GetDC(null_mut());
-        ensure!(!screen.is_null(), "Нет доступа к экрану");
+        ensure!(
+            !screen.is_null(),
+            tr!("Screen access unavailable", "Нет доступа к экрану")
+        );
         let dc = CreateCompatibleDC(screen);
         let bitmap = CreateCompatibleBitmap(screen, r.w, r.h);
         let old = SelectObject(dc, bitmap);
@@ -352,7 +377,10 @@ pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
         DeleteObject(bitmap);
         DeleteDC(dc);
         ReleaseDC(null_mut(), screen);
-        ensure!(read, "Не удалось захватить экран");
+        ensure!(
+            read,
+            tr!("Could not capture screen", "Не удалось захватить экран")
+        );
     }
     let width = r.w as usize * 3;
     if width != stride {
@@ -441,11 +469,13 @@ impl Tray {
                 hIcon: icon,
                 ..Default::default()
             };
-            for (dst, c) in data
-                .szTip
-                .iter_mut()
-                .zip("RustX · открыть окно · ПКМ — выделить область".encode_utf16())
-            {
+            for (dst, c) in data.szTip.iter_mut().zip(
+                tr!(
+                    "RustX · click to open · right-click to capture a region",
+                    "RustX · открыть окно · ПКМ — выделить область"
+                )
+                .encode_utf16(),
+            ) {
                 *dst = c
             }
             if Shell_NotifyIconW(NIM_ADD, &data) == 0 {

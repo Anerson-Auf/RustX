@@ -89,7 +89,7 @@ pub fn select(
                     && w <= 16384
                     && h <= 16384
                     && u64::from(w) * u64::from(h) <= 40_000_000,
-                "Изображение слишком велико"
+                tr!("Image too large", "Изображение слишком велико")
             );
             return Ok(editor::render(image::open(path)?.into_rgba8()));
         }
@@ -247,7 +247,11 @@ impl Selection {
             Finish::Video | Finish::Gif | Finish::Scroll | Finish::Interval
         ) && (self.scene.crop.tool != Tool::Crop || !self.scene.marks.is_empty())
         {
-            self.hint = "Для съёмки в реальном времени нужен прямоугольник без разметки".into();
+            self.hint = tr!(
+                "Live capture requires a rectangle without annotations",
+                "Для съёмки в реальном времени нужен прямоугольник без разметки"
+            )
+            .into();
             w.refresh();
             return;
         }
@@ -343,7 +347,7 @@ impl Selection {
             self.color = value;
             let color = format!("#{value:06X}");
             cx.write_to_clipboard(ClipboardItem::new_string(color.clone()));
-            self.hint = format!("{color} скопирован");
+            self.hint = tr_format!("{color} copied", "{color} скопирован");
             if self.default == Finish::Pick {
                 self.finish(Finish::Pick, w);
                 return;
@@ -409,7 +413,11 @@ impl Selection {
                 .to_string()
             } else {
                 self.typing = true;
-                self.hint = "Введите текст · Enter для завершения".into()
+                self.hint = tr!(
+                    "Type a label · Enter to finish",
+                    "Введите текст · Enter для завершения"
+                )
+                .into()
             }
             self.scene.marks.push(m);
             self.redo.clear();
@@ -492,7 +500,11 @@ impl Selection {
                         Tool::Lift(Some(r))
                     };
                     self.tool = Tool::Move;
-                    self.hint = "Перетащите фрагмент · Ctrl+Z отменяет действие".into();
+                    self.hint = tr!(
+                        "Drag the selection · Ctrl+Z to undo",
+                        "Перетащите фрагмент · Ctrl+Z отменяет действие"
+                    )
+                    .into();
                 }
                 self.scene.marks.push(m);
                 self.redo.clear();
@@ -626,27 +638,42 @@ impl Selection {
         use Tool::*;
         let mut tools = strip();
         for (t, name, icon) in [
-            (Move, "Перемещение · M", I::Move),
-            (Crop, "Выделение · Tab", I::Crop),
-            (Oval, "Эллипс · E", I::Circle),
-            (Lasso, "Лассо · L", I::Lasso),
-            (Box, "Рамка · R", I::RectangleHorizontal),
-            (Ring, "Обвести", I::Circle),
-            (Pen, "Перо · F", I::Pen),
-            (Line, "Линия", I::Minus),
-            (Arrow, "Стрелка · A", I::ArrowUpRight),
-            (Text, "Текст · T", I::Type),
-            (Step, "Нумерация", I::Plus),
-            (Highlight, "Маркер", I::Highlighter),
-            (Hide, "Закрыть данные", I::EyeOff),
-            (Blur, "Размыть · B", I::Paintbrush),
-            (Pixel, "Пиксели", I::Grid2x2),
-            (Zoom, "Лупа", I::ZoomIn),
-            (Spot, "Подсветить", I::Focus),
-            (Lift(None), "Вырезать и переместить · X", I::Scissors),
-            (Clone(None), "Копировать и переместить · Shift+X", I::Copy),
-            (Cut, "Очистить фрагмент", I::Trash),
-            (Pick, "Цвет в буфер", I::Pipette),
+            (Move, tr!("Move · M", "Перемещение · M"), I::Move),
+            (Crop, tr!("Region · Tab", "Выделение · Tab"), I::Crop),
+            (Oval, tr!("Ellipse · E", "Эллипс · E"), I::Circle),
+            (Lasso, tr!("Lasso · L", "Лассо · L"), I::Lasso),
+            (
+                Box,
+                tr!("Rectangle · R", "Рамка · R"),
+                I::RectangleHorizontal,
+            ),
+            (Ring, tr!("Outline ellipse", "Обвести"), I::Circle),
+            (Pen, tr!("Pen · F", "Перо · F"), I::Pen),
+            (Line, tr!("Line", "Линия"), I::Minus),
+            (Arrow, tr!("Arrow · A", "Стрелка · A"), I::ArrowUpRight),
+            (Text, tr!("Text · T", "Текст · T"), I::Type),
+            (Step, tr!("Step", "Нумерация"), I::Plus),
+            (Highlight, tr!("Highlight", "Маркер"), I::Highlighter),
+            (Hide, tr!("Redact", "Закрыть данные"), I::EyeOff),
+            (Blur, tr!("Blur · B", "Размыть · B"), I::Paintbrush),
+            (Pixel, tr!("Pixelate", "Пиксели"), I::Grid2x2),
+            (Zoom, tr!("Magnify", "Лупа"), I::ZoomIn),
+            (Spot, tr!("Spotlight", "Подсветить"), I::Focus),
+            (
+                Lift(None),
+                tr!("Cut and move · X", "Вырезать и переместить · X"),
+                I::Scissors,
+            ),
+            (
+                Clone(None),
+                tr!(
+                    "Clone and move · Shift+X",
+                    "Копировать и переместить · Shift+X"
+                ),
+                I::Copy,
+            ),
+            (Cut, tr!("Clear pixels", "Очистить фрагмент"), I::Trash),
+            (Pick, tr!("Copy color", "Цвет в буфер"), I::Pipette),
         ] {
             tools = tools.child(button(cx, name, icon, self.tool == t, move |s, _, _| {
                 s.tool = t
@@ -664,7 +691,7 @@ impl Selection {
                     .rounded_full()
                     .bg(rgb(c))
                     .cursor_pointer()
-                    .aria_label(format!("Цвет #{c:06X}"))
+                    .aria_label(tr_format!("Color #{c:06X}", "Цвет #{c:06X}"))
                     .tooltip(move |w, cx| Tooltip::new(format!("#{c:06X}")).build(w, cx))
                     .border_2()
                     .border_color(rgb(if self.color == c { 0xbbbdcd } else { 0x34363e }))
@@ -678,43 +705,78 @@ impl Selection {
         actions = actions
             .child(button(
                 cx,
-                "Толщина",
+                tr!("Stroke width", "Толщина"),
                 I::Settings,
                 false,
                 |s, _, _| {
                     s.width = s.width % 8 + 2;
-                    s.hint = format!("Толщина {} px", s.width)
+                    s.hint = tr_format!("Stroke width {} px", "Толщина {} px", s.width)
                 },
             ))
             .child(button(
                 cx,
-                "Отменить · Ctrl+Z",
+                tr!("Undo · Ctrl+Z", "Отменить · Ctrl+Z"),
                 I::Undo2,
                 false,
                 |s, _, cx| s.undo(false, cx),
             ))
             .child(button(
                 cx,
-                "Повторить · Ctrl+Y",
+                tr!("Redo · Ctrl+Y", "Повторить · Ctrl+Y"),
                 I::Redo2,
                 false,
                 |s, _, cx| s.undo(true, cx),
             ));
         for (a, n, i) in [
-            (Finish::Copy, "В буфер · Ctrl+C", I::Copy),
-            (Finish::Ocr, "Распознать текст · O", I::ScanText),
-            (Finish::ScanQr, "Прочитать QR · Q", I::QrCode),
-            (Finish::Pin, "Закрепить · P", I::Pin),
-            (Finish::Gif, "Записать GIF · G", I::Image),
-            (Finish::Video, "Записать MP4 · V", I::Video),
+            (
+                Finish::Copy,
+                tr!("Copy · Ctrl+C", "В буфер · Ctrl+C"),
+                I::Copy,
+            ),
+            (
+                Finish::Ocr,
+                tr!("Recognize text · O", "Распознать текст · O"),
+                I::ScanText,
+            ),
+            (
+                Finish::ScanQr,
+                tr!("Scan QR code · Q", "Прочитать QR · Q"),
+                I::QrCode,
+            ),
+            (
+                Finish::Pin,
+                tr!("Pin to screen · P", "Закрепить · P"),
+                I::Pin,
+            ),
+            (
+                Finish::Gif,
+                tr!("Record GIF · G", "Записать GIF · G"),
+                I::Image,
+            ),
+            (
+                Finish::Video,
+                tr!("Record MP4 · V", "Записать MP4 · V"),
+                I::Video,
+            ),
             (
                 Finish::Scroll,
-                "Листайте вниз, затем остановитесь на 3 с · S",
+                tr!(
+                    "Scroll down, then pause for 3 seconds · S",
+                    "Листайте вниз, затем остановитесь на 3 с · S"
+                ),
                 I::ArrowDown,
             ),
-            (Finish::Interval, "Серия с интервалом · I", I::Timer),
-            (Finish::Upload, "Загрузить", I::CloudUpload),
-            (Finish::Save, "Сохранить · Ctrl+S", I::Save),
+            (
+                Finish::Interval,
+                tr!("Timed captures · I", "Серия с интервалом · I"),
+                I::Timer,
+            ),
+            (Finish::Upload, tr!("Upload", "Загрузить"), I::CloudUpload),
+            (
+                Finish::Save,
+                tr!("Save · Ctrl+S", "Сохранить · Ctrl+S"),
+                I::Save,
+            ),
         ] {
             if self.file
                 && matches!(
@@ -731,14 +793,14 @@ impl Selection {
         actions = actions
             .child(button(
                 cx,
-                "Переместить панель · H",
+                tr!("Move toolbar · H", "Переместить панель · H"),
                 I::ChevronDown,
                 false,
                 |s, _, _| s.bottom = !s.bottom,
             ))
             .child(button(
                 cx,
-                "Закрыть · Esc",
+                tr!("Close · Esc", "Закрыть · Esc"),
                 I::X,
                 false,
                 |_, w, _| w.remove_window(),
@@ -750,16 +812,30 @@ impl Selection {
         let hint = if !self.hint.is_empty() {
             self.hint.clone()
         } else if self.default == Finish::Scroll {
-            "После Enter прокручивайте вниз · пауза 3 с завершает снимок · Esc отменяет".into()
+            tr!(
+                "Enter to start · scroll down · pause for 3 seconds to finish · Esc to cancel",
+                "После Enter прокручивайте вниз · пауза 3 с завершает снимок · Esc отменяет"
+            )
+            .into()
         } else if self.default == Finish::Interval {
-            "После Enter начнётся серия снимков · Esc останавливает".into()
+            tr!(
+                "Enter to start timed captures · Esc to stop",
+                "После Enter начнётся серия снимков · Esc останавливает"
+            )
+            .into()
         } else if self.active || self.drag.is_some() {
-            format!(
+            tr_format!(
+                "{} × {}   ·   Enter to finish    H for toolbar    Esc to cancel",
                 "{} × {}   ·   Enter — готово    H — панель    Esc — отмена",
-                r.w, r.h
+                r.w,
+                r.h
             )
         } else {
-            "Выделите область   ·   Tab — рамка    H — панель    Esc — отмена".into()
+            tr!(
+                "Select a region   ·   Tab for rectangle    H for toolbar    Esc to cancel",
+                "Выделите область   ·   Tab — рамка    H — панель    Esc — отмена"
+            )
+            .into()
         };
         let m = self.monitor;
         let d = self.desktop;

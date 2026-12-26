@@ -1,4 +1,6 @@
 #![windows_subsystem = "windows"]
+#[macro_use]
+mod i18n;
 mod config;
 mod editor;
 mod media;
@@ -66,7 +68,13 @@ impl Shell {
     }
     fn save(&mut self, cx: &mut Cx) {
         if self.locked {
-            self.fail("Конфигурация повреждена. Исходный файл сохранён", cx)
+            self.fail(
+                tr!(
+                    "Damaged configuration. Original file preserved",
+                    "Конфигурация повреждена. Исходный файл сохранён"
+                ),
+                cx,
+            )
         } else if let Err(e) = self.config.save() {
             self.fail(e, cx)
         }
@@ -82,7 +90,13 @@ impl Shell {
         self.keys = Some(keys);
         self.failed = failed;
         if !self.failed.is_empty() {
-            self.fail("Некоторые сочетания заняты. Проверьте настройки", cx)
+            self.fail(
+                tr!(
+                    "Some shortcuts are taken. Check Settings",
+                    "Некоторые сочетания заняты. Проверьте настройки"
+                ),
+                cx,
+            )
         }
         cx.spawn(async move |weak, cx| {
             while let Ok(binding) = rx.recv().await {
@@ -135,13 +149,27 @@ impl Shell {
             let selection = save.await;
             let _ = weak.update(cx, move |s, cx| match selection {
                 Ok(Ok(Some(path))) => s.run(
-                    "Экспортирую профиль…",
+                    tr!("Exporting profile…", "Экспортирую профиль…"),
                     cx,
                     move || profile.export(&path),
-                    |s, _, cx| s.message("Файл .sxcu сохранён с ключами доступа", cx),
+                    |s, _, cx| {
+                        s.message(
+                            tr!(
+                                "Saved .sxcu with credentials",
+                                "Файл .sxcu сохранён с ключами доступа"
+                            ),
+                            cx,
+                        )
+                    },
                 ),
-                Ok(Ok(None)) => s.message("Экспорт отменён", cx),
-                _ => s.fail("Не удалось выбрать место для файла", cx),
+                Ok(Ok(None)) => s.message(tr!("Export cancelled", "Экспорт отменён"), cx),
+                _ => s.fail(
+                    tr!(
+                        "Could not select the file location",
+                        "Не удалось выбрать место для файла"
+                    ),
+                    cx,
+                ),
             });
         })
         .detach()
@@ -168,7 +196,13 @@ impl Shell {
         }
         cfg.auto = false;
         if self.locked {
-            self.fail("Не удалось открыть хранилище профилей", cx);
+            self.fail(
+                tr!(
+                    "Could not open the profile store",
+                    "Не удалось открыть хранилище профилей"
+                ),
+                cx,
+            );
             return;
         }
         if let Err(e) = cfg.save() {
@@ -177,12 +211,18 @@ impl Shell {
         }
         self.config = cfg;
         self.draft = None;
-        self.message("Профиль сохранён · автоотправка выключена", cx)
+        self.message(
+            tr!(
+                "Profile saved · automatic uploads off",
+                "Профиль сохранён · автоотправка выключена"
+            ),
+            cx,
+        )
     }
     fn import(&mut self, path: PathBuf, cx: &mut Cx) {
         let cfg = self.config.clone();
         self.run(
-            "Читаю настройки…",
+            tr!("Reading settings…", "Читаю настройки…"),
             cx,
             move || cfg.import(&path),
             |s, (cfg, msg), cx| {
@@ -202,10 +242,10 @@ impl Shell {
             multiple: false,
             prompt: Some(
                 match kind {
-                    "folder" => "Папка снимков",
-                    "import" => "Настройки ShareX",
-                    "edit" => "Открыть изображение",
-                    _ => "Загрузить файл",
+                    "folder" => tr!("Capture folder", "Папка снимков"),
+                    "import" => tr!("ShareX settings", "Настройки ShareX"),
+                    "edit" => tr!("Open image", "Открыть изображение"),
+                    _ => tr!("Upload file", "Загрузить файл"),
                 }
                 .into(),
             ),
@@ -253,7 +293,13 @@ impl Shell {
                     .enumerate()
                     .any(|(n, b)| n != i && native::combo(&b.keys) == Some(combo))
                 {
-                    self.fail("Это сочетание уже назначено в RustX", cx);
+                    self.fail(
+                        tr!(
+                            "RustX already uses this shortcut",
+                            "Это сочетание уже назначено в RustX"
+                        ),
+                        cx,
+                    );
                     self.listen(cx);
                     return;
                 }
@@ -266,11 +312,14 @@ impl Shell {
                 } else if let Some(binding) = self.config.keys.get_mut(i) {
                     binding.keys = keys;
                 }
-                self.message("Сочетание сохранено", cx);
+                self.message(tr!("Shortcut saved", "Сочетание сохранено"), cx);
                 self.save(cx)
             } else {
                 self.fail(
-                    "Используйте букву или цифру с Ctrl, Shift, Alt либо F1–F24",
+                    tr!(
+                        "Use a letter or digit with Ctrl, Shift or Alt, or F1–F24",
+                        "Используйте букву или цифру с Ctrl, Shift, Alt либо F1–F24"
+                    ),
                     cx,
                 )
             }
@@ -289,9 +338,9 @@ impl Shell {
             multiple: op.multiple(),
             prompt: Some(
                 if op.multiple() {
-                    "Выберите изображения"
+                    tr!("Select images", "Выберите изображения")
                 } else {
-                    "Выберите файл"
+                    tr!("Choose a file", "Выберите файл")
                 }
                 .into(),
             ),
@@ -303,13 +352,13 @@ impl Shell {
                 let _ = weak.update(cx, move |s, cx| {
                     let cfg = s.config.clone();
                     s.run(
-                        "Обрабатываю…",
+                        tr!("Processing…", "Обрабатываю…"),
                         cx,
                         move || utilities::apply(op, &paths, &cfg),
                         |s, out, cx| match out {
                             utilities::Output::Text(text) => {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                                s.message(format!("В буфере · {text}"), cx)
+                                s.message(tr_format!("Copied · {text}", "В буфере · {text}"), cx)
                             }
                             utilities::Output::File(path) => s.local_files(vec![path], cx),
                         },
@@ -333,16 +382,22 @@ impl Shell {
         }
         self.config.history.truncate(100);
         self.page = Page::Capture;
-        self.message(format!("Сохранено локально · {n}"), cx);
+        self.message(
+            tr_format!("Saved locally · {n}", "Сохранено локально · {n}"),
+            cx,
+        );
         self.save(cx)
     }
     fn qr(&mut self, cx: &mut Cx) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
-            self.fail("Скопируйте текст или ссылку", cx);
+            self.fail(
+                tr!("Copy text or a link first", "Скопируйте текст или ссылку"),
+                cx,
+            );
             return;
         };
         self.run(
-            "Создаю QR-код…",
+            tr!("Creating QR code…", "Создаю QR-код…"),
             cx,
             move || recognize::encode(&text),
             |s, image, cx| {
@@ -359,7 +414,13 @@ impl Shell {
                     area,
                     cx,
                 );
-                s.message("QR-код закреплён · ПКМ закрывает", cx)
+                s.message(
+                    tr!(
+                        "QR code pinned · right-click to close",
+                        "QR-код закреплён · ПКМ закрывает"
+                    ),
+                    cx,
+                )
             },
         )
     }
@@ -368,7 +429,7 @@ impl Shell {
             return;
         }
         self.busy = true;
-        self.message("Открываю редактор…", cx);
+        self.message(tr!("Opening editor…", "Открываю редактор…"), cx);
         let task = region::select(cx, region::Finish::Save, false, false, 0, Some(path));
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -380,7 +441,7 @@ impl Shell {
                         s.finish_region(choice, None, cx);
                         s.last = last
                     }
-                    Ok(None) => s.message("Редактор закрыт", cx),
+                    Ok(None) => s.message(tr!("Editor closed", "Редактор закрыт"), cx),
                     Err(e) => s.fail(e, cx),
                 }
             });
@@ -390,7 +451,13 @@ impl Shell {
     fn choose_source(&mut self, cx: &mut Cx) {
         self.sources = Some(native::sources(self.window));
         self.page = Page::Capture;
-        self.message("Выберите монитор или открытое окно · Esc для отмены", cx);
+        self.message(
+            tr!(
+                "Choose a display or an open window · Esc to cancel",
+                "Выберите монитор или открытое окно · Esc для отмены"
+            ),
+            cx,
+        );
     }
     fn capture_source(&mut self, source: native::CaptureSource, cx: &mut Cx) {
         if self.busy {
@@ -402,7 +469,7 @@ impl Shell {
         let cfg = self.config.clone();
         let initial = source.activate();
         self.run(
-            "Снимаю выбранную область…",
+            tr!("Capturing selection…", "Снимаю выбранную область…"),
             cx,
             move || {
                 let result = (|| {
@@ -412,7 +479,10 @@ impl Shell {
                     let frame = native::grab(r, cfg.cursor)?;
                     anyhow::ensure!(
                         source.current()? == r,
-                        "Во время захвата область изменилась"
+                        tr!(
+                            "The selection changed during capture",
+                            "Во время захвата область изменилась"
+                        )
                     );
                     media::save(frame, &cfg)
                 })();
@@ -445,7 +515,7 @@ impl Shell {
         if video && let Some(rec) = self.recording.take() {
             let dest = self.recording_profile.take();
             self.run(
-                "Завершаю запись…",
+                tr!("Finishing recording…", "Завершаю запись…"),
                 cx,
                 move || rec.stop(),
                 move |s, path, cx| s.add(path, dest, true, false, cx),
@@ -471,7 +541,13 @@ impl Shell {
             } {
                 Some(r) => Some(r),
                 None => {
-                    self.fail("Сначала выделите область и сохраните её координаты", cx);
+                    self.fail(
+                        tr!(
+                            "Select a region and save its position first",
+                            "Сначала выделите область и сохраните её координаты"
+                        ),
+                        cx,
+                    );
                     return;
                 }
             },
@@ -528,7 +604,9 @@ impl Shell {
                             }
                             match other {
                                 Err(e) => s.fail(e, cx),
-                                _ => s.message("Выделение отменено", cx),
+                                _ => {
+                                    s.message(tr!("Selection cancelled", "Выделение отменено"), cx)
+                                }
                             }
                         }
                     }
@@ -540,7 +618,7 @@ impl Shell {
         let cfg = self.config.clone();
         let id = self.window;
         self.run(
-            "Снимаю экран…",
+            tr!("Capturing screen…", "Снимаю экран…"),
             cx,
             move || {
                 let result = media::capture(target, &cfg);
@@ -568,7 +646,7 @@ impl Shell {
             Scroll | Interval => {
                 let id = self.window;
                 self.run(
-                    "Идёт съёмка · Esc для остановки",
+                    tr!("Capturing · Esc to stop", "Идёт съёмка · Esc для остановки"),
                     cx,
                     move || {
                         let res = if action == Scroll {
@@ -583,7 +661,7 @@ impl Shell {
                 )
             }
             Ocr | ScanQr => self.run(
-                "Распознаю…",
+                tr!("Recognizing…", "Распознаю…"),
                 cx,
                 move || {
                     let image = scene.flatten();
@@ -595,16 +673,16 @@ impl Shell {
                 },
                 |s, text, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    s.message("Результат скопирован", cx)
+                    s.message(tr!("Result copied", "Результат скопирован"), cx)
                 },
             ),
             Video | Gif => {
                 if self.recording.is_some() {
-                    self.fail("Уже идёт запись", cx);
+                    self.fail(tr!("Already recording", "Уже идёт запись"), cx);
                     return;
                 }
                 self.run(
-                    "Запускаю запись…",
+                    tr!("Starting recording…", "Запускаю запись…"),
                     cx,
                     move || {
                         std::thread::sleep(Duration::from_millis(220));
@@ -613,21 +691,33 @@ impl Shell {
                     move |s, rec, cx| {
                         s.recording_profile = profile;
                         s.recording = Some(rec);
-                        s.message("Идёт запись · нажмите «Стоп» для сохранения", cx)
+                        s.message(
+                            tr!(
+                                "Recording · press Stop to save",
+                                "Идёт запись · нажмите «Стоп» для сохранения"
+                            ),
+                            cx,
+                        )
                     },
                 )
             }
             Pin => self.run(
-                "Закрепляю фрагмент…",
+                tr!("Pinning…", "Закрепляю фрагмент…"),
                 cx,
                 move || Ok(editor::render(scene.flatten())),
                 move |s, img, cx| {
                     region::pin(img, rect, cx);
-                    s.message("Фрагмент закреплён · ПКМ закрывает", cx)
+                    s.message(
+                        tr!(
+                            "Pinned · right-click to close",
+                            "Фрагмент закреплён · ПКМ закрывает"
+                        ),
+                        cx,
+                    )
                 },
             ),
             Copy => self.run(
-                "Копирую…",
+                tr!("Copying…", "Копирую…"),
                 cx,
                 move || {
                     let mut out = std::io::Cursor::new(Vec::new());
@@ -638,11 +728,11 @@ impl Shell {
                 },
                 |s, image, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                    s.message("Фрагмент в буфере обмена", cx)
+                    s.message(tr!("Selection copied", "Фрагмент в буфере обмена"), cx)
                 },
             ),
             Save | Upload => self.run(
-                "Сохраняю…",
+                tr!("Saving…", "Сохраняю…"),
                 cx,
                 move || {
                     let rgba = scene.flatten();
@@ -684,9 +774,9 @@ impl Shell {
         self.page = Page::Capture;
         self.message(
             if video {
-                "Запись сохранена"
+                tr!("Recording saved", "Запись сохранена")
             } else {
-                "Снимок сохранён"
+                tr!("Screenshot saved", "Снимок сохранён")
             },
             cx,
         );
@@ -705,12 +795,12 @@ impl Shell {
     fn copy(&mut self, path: PathBuf, next: Option<Option<usize>>, cx: &mut Cx) {
         let file = path.clone();
         self.run(
-            "Копирую снимок…",
+            tr!("Copying screenshot…", "Копирую снимок…"),
             cx,
             move || media::clipboard(&file),
             move |s, image, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                s.message("Снимок в буфере обмена", cx);
+                s.message(tr!("Screenshot copied", "Снимок в буфере обмена"), cx);
                 if let Some(dest) = next {
                     s.upload(Some(path), dest, cx)
                 }
@@ -720,7 +810,13 @@ impl Shell {
     fn upload(&mut self, path: Option<PathBuf>, dest: Option<usize>, cx: &mut Cx) {
         let Some(profile) = dest.and_then(|i| self.config.profiles.get(i)).cloned() else {
             self.page = Page::Servers;
-            self.fail("Выберите сервер для этого типа данных", cx);
+            self.fail(
+                tr!(
+                    "Choose a destination for this type of content",
+                    "Выберите сервер для этого типа данных"
+                ),
+                cx,
+            );
             return;
         };
         let text = if path.is_none() {
@@ -730,13 +826,16 @@ impl Shell {
         };
         let source = path.clone();
         self.run(
-            "Отправляю…",
+            tr!("Uploading…", "Отправляю…"),
             cx,
             move || {
                 let data = if let Some(file) = &source {
                     upload::Source::File(file)
                 } else {
-                    upload::Source::Text(text.as_deref().context("Нет текста в буфере")?)
+                    upload::Source::Text(
+                        text.as_deref()
+                            .context(tr!("No text on the clipboard", "Нет текста в буфере"))?,
+                    )
                 };
                 upload::send(&profile, data)
             },
@@ -749,7 +848,10 @@ impl Shell {
                 }
                 if s.config.copy_url {
                     cx.write_to_clipboard(ClipboardItem::new_string(url));
-                    s.message("Загружено · ссылка скопирована", cx)
+                    s.message(
+                        tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
+                        cx,
+                    )
                 } else {
                     s.message(url, cx)
                 }
@@ -762,7 +864,7 @@ impl Shell {
         }
         self.checking = true;
         if manual {
-            self.message("Проверяю обновления…", cx)
+            self.message(tr!("Checking for updates…", "Проверяю обновления…"), cx)
         }
         let job = cx.background_spawn(async move {
             tokio::runtime::Builder::new_current_thread()
@@ -777,10 +879,15 @@ impl Shell {
                 match res {
                     Ok(Some(version)) => {
                         s.update = Some(version.clone());
-                        s.message(format!("Доступна версия {version}"), cx)
+                        s.message(
+                            tr_format!("Version {version} available", "Доступна версия {version}"),
+                            cx,
+                        )
                     }
                     Err(e) if manual => s.fail(e, cx),
-                    Ok(None) if manual => s.message("Установлена последняя версия", cx),
+                    Ok(None) if manual => {
+                        s.message(tr!("Up to date", "Установлена последняя версия"), cx)
+                    }
                     _ => {}
                 }
             });
@@ -792,7 +899,10 @@ impl Shell {
             return;
         };
         if self.recording.is_some() {
-            self.fail("Сначала завершите запись", cx);
+            self.fail(
+                tr!("Finish recording first", "Сначала завершите запись"),
+                cx,
+            );
             return;
         }
         let (tx, mut rx) = tokio::sync::watch::channel(updates::UpdateProgress::Connecting);
@@ -802,12 +912,15 @@ impl Shell {
                     updates::UpdateProgress::Downloading {
                         bytes,
                         bytes_per_second,
-                    } => format!(
+                    } => tr_format!(
+                        "Downloaded {} KB · {} KB/s",
                         "Загружено {} КБ · {} КБ/с",
                         bytes / 1024,
                         bytes_per_second / 1024
                     ),
-                    updates::UpdateProgress::Verifying => "Проверяю подпись…".into(),
+                    updates::UpdateProgress::Verifying => {
+                        tr!("Verifying signature…", "Проверяю подпись…").into()
+                    }
                     _ => continue,
                 };
                 let _ = weak.update(cx, |s, cx| s.message(status, cx));
@@ -815,7 +928,7 @@ impl Shell {
         })
         .detach();
         self.run(
-            "Загружаю обновление…",
+            tr!("Downloading update…", "Загружаю обновление…"),
             cx,
             move || {
                 tokio::runtime::Builder::new_current_thread()
@@ -903,6 +1016,17 @@ fn main() {
     } else {
         Config::load()
     };
+    let mut language = cfg.as_ref().map(|c| c.language).unwrap_or_default();
+    if cfg!(feature = "visual-tests") {
+        language = if std::env::args().any(|a| a == "--system") {
+            i18n::Language::System
+        } else if std::env::args().any(|a| a == "--ru") {
+            i18n::Language::Russian
+        } else {
+            i18n::Language::English
+        };
+    }
+    language.apply();
     gpui_kit::application()
         .with_assets(AppIcons)
         .run(move |cx| {
@@ -963,7 +1087,13 @@ fn main() {
                         s.listen(cx)
                     }
                     if s.locked {
-                        s.fail("Не удалось открыть настройки. Запись отключена", cx)
+                        s.fail(
+                            tr!(
+                                "Could not open settings. Saving disabled",
+                                "Не удалось открыть настройки. Запись отключена"
+                            ),
+                            cx,
+                        )
                     }
                     if !cfg!(feature = "visual-tests")
                         && s.config.updates

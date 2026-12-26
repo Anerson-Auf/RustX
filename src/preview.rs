@@ -2,6 +2,12 @@ use super::*;
 pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
     cx.spawn(async move|cx|{
         let (window,shell)=open.await.unwrap();
+        shell.update(cx,|s,_|{
+            s.config.folder="Pictures/RustX".into();
+            if !std::env::args().any(|a|a=="--system"){
+                s.config.language=if i18n::russian(){i18n::Language::Russian}else{i18n::Language::English};
+            }
+        });
         let (width,height)=if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
         window.update(cx,|_,w,_|w.resize(size(px(width),px(height)))).unwrap();
         cx.background_executor().timer(Duration::from_millis(250)).await;

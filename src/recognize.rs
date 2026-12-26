@@ -7,8 +7,10 @@ use windows::{
 };
 
 pub fn text(img: RgbaImage) -> Result<String> {
-    let engine = OcrEngine::TryCreateFromUserProfileLanguages()
-        .context("Установите распознавание текста для языка Windows")?;
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages().context(tr!(
+        "Install OCR support for your Windows language",
+        "Установите распознавание текста для языка Windows"
+    ))?;
     let limit = OcrEngine::MaxImageDimension()?;
     let mut gray = image::DynamicImage::ImageRgba8(img).into_luma8();
     if gray.width().max(gray.height()) > limit {
@@ -24,7 +26,10 @@ pub fn text(img: RgbaImage) -> Result<String> {
     let result = engine.RecognizeAsync(&bmp)?.get()?.Text()?.to_string();
     ensure!(
         !result.is_empty(),
-        "Текст не найден. Попробуйте увеличить фрагмент"
+        tr!(
+            "No text found. Try a larger selection",
+            "Текст не найден. Попробуйте увеличить фрагмент"
+        )
     );
     Ok(result)
 }
@@ -39,10 +44,13 @@ pub fn qr(img: RgbaImage) -> Result<String> {
         .detect_grids()
         .into_iter()
         .find_map(|g| g.decode().ok().map(|(_, data)| data))
-        .context("QR-код не найден")
+        .context(tr!("No QR code found", "QR-код не найден"))
 }
 pub fn encode(s: &str) -> Result<RgbImage> {
-    let code = qrcode::QrCode::new(s.as_bytes()).context("Текст не помещается в QR-код")?;
+    let code = qrcode::QrCode::new(s.as_bytes()).context(tr!(
+        "Too much text for a QR code",
+        "Текст не помещается в QR-код"
+    ))?;
     let modules = code.width() + 8;
     let scale = (360 / modules).max(3);
     let side = (modules * scale) as u32;

@@ -62,7 +62,10 @@ impl Strip {
         let tail = &img.as_raw()[self.width as usize * 3 * skip as usize..];
         ensure!(
             self.rows.len() + tail.len() <= 96_000_000,
-            "Достигнут лимит длинного снимка"
+            tr!(
+                "Scrolling capture reached its size limit",
+                "Достигнут лимит длинного снимка"
+            )
         );
         self.rows.extend_from_slice(tail);
         Ok(())
@@ -75,7 +78,10 @@ impl Strip {
 fn pause(ms: u64) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(ms) {
-        ensure!(!native::escape(), "Съёмка отменена");
+        ensure!(
+            !native::escape(),
+            tr!("Capture cancelled", "Съёмка отменена")
+        );
         thread::sleep(Duration::from_millis(50));
     }
     Ok(())
@@ -83,7 +89,10 @@ fn pause(ms: u64) -> Result<()> {
 pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
     ensure!(
         rect.h >= 64 && i64::from(rect.w) * i64::from(rect.h) < 10_000_000,
-        "Выберите текстовую область высотой от 64 пикселей"
+        tr!(
+            "Select a text area at least 64 pixels tall",
+            "Выберите текстовую область высотой от 64 пикселей"
+        )
     );
     pause(450)?;
     let mut prev = native::grab(rect, false)?;
@@ -112,7 +121,10 @@ pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
     }
     ensure!(
         steps > 0,
-        "Не нашёл совпадений. Выделите только прокручиваемую часть и листайте медленнее"
+        tr!(
+            "No matching rows. Select the scrolling content only and scroll more slowly",
+            "Не нашёл совпадений. Выделите только прокручиваемую часть и листайте медленнее"
+        )
     );
     media::save(strip.finish(), cfg)
 }

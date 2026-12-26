@@ -15,6 +15,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 DisableProgramGroupPage=yes
 WizardStyle=modern
+LanguageDetectionMethod=uilanguage
 Compression=zip/3
 OutputDir=..\..\target\installer
 OutputBaseFilename=RustX-{#Version}-windows-x64-setup
@@ -23,8 +24,8 @@ UninstallDisplayIcon={app}\rustx.exe
 CloseApplications=no
 RestartApplications=no
 [Languages]
-Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]
@@ -35,5 +36,3 @@ Name: "{autoprograms}\RustX"; Filename: "{app}\rustx.exe"
 Name: "{autodesktop}\RustX"; Filename: "{app}\rustx.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\rustx.exe"; Description: "{cm:LaunchProgram,RustX}"; Flags: postinstall nowait skipifsilent
-
-

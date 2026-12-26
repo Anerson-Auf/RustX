@@ -45,13 +45,17 @@ pub struct Binding {
 pub struct Profile(pub Value);
 
 pub fn parse_profile(raw: &str) -> Result<Profile> {
-    ensure!(raw.len() <= MAX as usize, "Профиль больше 8 МБ");
+    ensure!(
+        raw.len() <= MAX as usize,
+        tr!("Profile exceeds 8 MB", "Профиль больше 8 МБ")
+    );
     let v: Value = serde_json::from_str(raw).map_err(|e| {
-        anyhow::anyhow!(
+        anyhow::anyhow!(tr_format!(
+            "Check JSON at line {}, column {}",
             "Проверьте JSON · строка {}, позиция {}",
             e.line(),
             e.column()
-        )
+        ))
     })?;
     let p = Profile(v);
     p.endpoint()?;
@@ -61,7 +65,10 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
                 || p.0[key]
                     .as_object()
                     .is_some_and(|o| o.values().all(Value::is_string)),
-            "В поле {key} нужны текстовые пары ключ и значение"
+            tr_format!(
+                "{key} needs text keys and values",
+                "В поле {key} нужны текстовые пары ключ и значение"
+            )
         );
     }
     ensure!(
@@ -69,7 +76,7 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
             p.field("RequestMethod").to_ascii_uppercase().as_str(),
             "" | "GET" | "PUT" | "POST" | "PATCH"
         ),
-        "Метод не поддерживается"
+        tr!("Unsupported method", "Метод не поддерживается")
     );
     Ok(p)
 }
@@ -77,25 +84,32 @@ impl Profile {
     pub fn export(&self, path: &Path) -> Result<()> {
         self.endpoint()?;
         let path = path.with_extension("sxcu");
-        let dir = path.parent().context("Укажите папку")?;
+        let dir = path
+            .parent()
+            .context(tr!("Choose a folder", "Укажите папку"))?;
         let mut f = tempfile::NamedTempFile::new_in(dir)?;
         serde_json::to_writer_pretty(&mut f, &self.0)?;
         f.as_file().sync_all()?;
-        f.persist_noclobber(path)
-            .context("Не удалось записать профиль. Укажите свободное имя файла")?;
+        f.persist_noclobber(path).context(tr!(
+            "Could not save this profile. Choose an unused file name",
+            "Не удалось записать профиль. Укажите свободное имя файла"
+        ))?;
         Ok(())
     }
     pub fn field(&self, key: &str) -> &str {
         self.0[key].as_str().unwrap_or_default()
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
-        let url =
-            reqwest::Url::parse(self.field("RequestURL")).context("Проверьте адрес сервера")?;
+        let url = reqwest::Url::parse(self.field("RequestURL"))
+            .context(tr!("Check the server address", "Проверьте адрес сервера"))?;
         ensure!(
             matches!(url.scheme(), "http" | "https")
                 && url.username().is_empty()
                 && url.password().is_none(),
-            "Нужен адрес HTTP или HTTPS без пароля"
+            tr!(
+                "Use an HTTP or HTTPS address without a password",
+                "Нужен адрес HTTP или HTTPS без пароля"
+            )
         );
         Ok(url)
     }
@@ -122,6 +136,7 @@ pub struct Entry {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub language: crate::i18n::Language,
     pub profiles: Vec<Profile>,
     pub image: Option<usize>,
     pub file: Option<usize>,
@@ -145,6 +160,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            language: crate::i18n::Language::System,
             profiles: vec![],
             image: None,
             file: None,
@@ -213,7 +229,13 @@ fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
                 &mut output,
             )
         };
-        ensure!(ok != 0, "Windows не удалось открыть защищённые данные");
+        ensure!(
+            ok != 0,
+            tr!(
+                "Windows could not open the protected data",
+                "Windows не удалось открыть защищённые данные"
+            )
+        );
         let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData.cast());
         Ok(data)
@@ -262,7 +284,10 @@ impl Config {
             "sxb" | "zip"
         ) {
             let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
-            ensure!(archive.len() <= 4096, "Слишком много записей в архиве");
+            ensure!(
+                archive.len() <= 4096,
+                tr!("Too many archive entries", "Слишком много записей в архиве")
+            );
             for i in 0..archive.len() {
                 let file = archive.by_index(i)?;
                 if CONFIGS.iter().any(|name| {
@@ -274,7 +299,10 @@ impl Config {
                 }) {
                     ensure!(
                         docs.len() < 3,
-                        "Несколько наборов настроек. Выберите отдельные JSON"
+                        tr!(
+                            "Multiple settings found. Select individual JSON files",
+                            "Несколько наборов настроек. Выберите отдельные JSON"
+                        )
                     );
                     docs.push(parse(file)?);
                 }
@@ -285,7 +313,10 @@ impl Config {
         self.merge(docs)
     }
     fn merge(mut self, docs: Vec<Value>) -> Result<(Self, String)> {
-        ensure!(!docs.is_empty(), "Файлы ShareX не найдены");
+        ensure!(
+            !docs.is_empty(),
+            tr!("No ShareX files found", "Файлы ShareX не найдены")
+        );
         let mut skipped = 0;
         let mut indices = vec![];
         let mut upload = false;
@@ -293,7 +324,7 @@ impl Config {
             if v.get("RequestURL").is_some() {
                 let i = self
                     .add(Profile(v.clone()))
-                    .context("Неверный RequestURL")?;
+                    .context(tr!("Invalid RequestURL", "Неверный RequestURL"))?;
                 let dest = v["DestinationType"].as_str().unwrap_or("");
                 if dest.is_empty() || dest == "None" || dest.contains("ImageUploader") {
                     self.image = Some(i)
@@ -308,7 +339,10 @@ impl Config {
                 .as_array()
                 .or(v["CustomUploaders"].as_array())
             {
-                ensure!(list.len() <= 512, "Слишком много профилей");
+                ensure!(
+                    list.len() <= 512,
+                    tr!("Too many profiles", "Слишком много профилей")
+                );
                 indices = list
                     .iter()
                     .map(|raw| self.add(Profile(raw.clone())))
@@ -327,7 +361,10 @@ impl Config {
             } else if !v.is_object()
                 || (v.get("DefaultTaskSettings").is_none() && v.get("Hotkeys").is_none())
             {
-                bail!("Нужен профиль .sxcu или конфигурация ShareX")
+                bail!(tr!(
+                    "Choose an .sxcu file or a ShareX configuration",
+                    "Нужен профиль .sxcu или конфигурация ShareX"
+                ))
             }
         }
         for v in &docs {
@@ -405,14 +442,18 @@ impl Config {
             }
         }
         self.auto = false;
-        let mut msg = format!(
+        let mut msg = tr_format!(
+            "Servers {} · shortcuts {} · skipped {}",
             "Серверов {} · сочетаний {} · пропущено {}",
             self.profiles.len(),
             self.keys.len(),
             skipped
         );
         if upload {
-            msg.push_str(" · включите автоотправку вручную")
+            msg.push_str(tr!(
+                " · enable automatic uploads manually",
+                " · включите автоотправку вручную"
+            ))
         }
         Ok((self, msg))
     }
@@ -420,9 +461,12 @@ impl Config {
 fn parse(input: impl Read) -> Result<Value> {
     let mut data = vec![];
     input.take(MAX + 1).read_to_end(&mut data)?;
-    ensure!(data.len() <= MAX as usize, "Настройки больше 8 МБ");
+    ensure!(
+        data.len() <= MAX as usize,
+        tr!("Settings exceed 8 MB", "Настройки больше 8 МБ")
+    );
     serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data))
-        .context("Некорректный JSON ShareX")
+        .context(tr!("Invalid ShareX JSON", "Некорректный JSON ShareX"))
 }
 
 #[cfg(test)]

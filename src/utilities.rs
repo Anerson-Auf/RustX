@@ -34,10 +34,16 @@ impl Operation {
 }
 
 fn dimensions(path: &Path) -> Result<(u32, u32)> {
-    let (w, h) = image::image_dimensions(path).context("Не удалось прочитать изображение")?;
+    let (w, h) = image::image_dimensions(path).context(tr!(
+        "Could not read image",
+        "Не удалось прочитать изображение"
+    ))?;
     ensure!(
         w > 0 && h > 0 && w <= 32768 && h <= 32768 && u64::from(w) * u64::from(h) <= 16_000_000,
-        "Нужно изображение до 16 мегапикселей"
+        tr!(
+            "Select an image up to 16 megapixels",
+            "Нужно изображение до 16 мегапикселей"
+        )
     );
     Ok((w, h))
 }
@@ -50,13 +56,19 @@ fn read(path: &Path) -> Result<RgbaImage> {
     limits.max_alloc = Some(128 << 20);
     reader.limits(limits);
     let frame = reader.decode()?.into_rgba8();
-    ensure!(frame.dimensions() == size, "Файл изменился во время чтения");
+    ensure!(
+        frame.dimensions() == size,
+        tr!(
+            "File changed while reading",
+            "Файл изменился во время чтения"
+        )
+    );
     Ok(frame)
 }
 fn join(paths: &[PathBuf], vertical: bool) -> Result<RgbaImage> {
     ensure!(
         (2..=32).contains(&paths.len()),
-        "Выберите от 2 до 32 изображений"
+        tr!("Select 2 to 32 images", "Выберите от 2 до 32 изображений")
     );
     let (mut width, mut height) = (0, 0);
     for p in paths {
@@ -71,7 +83,7 @@ fn join(paths: &[PathBuf], vertical: bool) -> Result<RgbaImage> {
     }
     ensure!(
         u64::from(width) * u64::from(height) <= 24_000_000 && width.max(height) <= 65535,
-        "Уменьшите число изображений"
+        tr!("Select fewer images", "Уменьшите число изображений")
     );
     let mut canvas = RgbaImage::new(width, height);
     let (mut x, mut y) = (0, 0);
@@ -129,7 +141,9 @@ fn digest(path: &Path) -> Result<String> {
 }
 pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
     use Operation::*;
-    let path = paths.first().context("Выберите файл")?;
+    let path = paths
+        .first()
+        .context(tr!("Choose a file", "Выберите файл"))?;
     if op == Digest {
         return digest(path).map(Output::Text);
     }
@@ -140,7 +154,10 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
         match op {
             Palette => {
                 let text = palette(&frame);
-                ensure!(!text.is_empty(), "Изображение прозрачное");
+                ensure!(
+                    !text.is_empty(),
+                    tr!("Image is transparent", "Изображение прозрачное")
+                );
                 return Ok(Output::Text(text));
             }
             Convert => {
@@ -148,11 +165,20 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
                 return media::save(img.into_rgb8(), cfg).map(Output::File);
             }
             Diff => {
-                ensure!(paths.len() == 2, "Выберите ровно два изображения");
+                ensure!(
+                    paths.len() == 2,
+                    tr!(
+                        "Select exactly two images",
+                        "Выберите ровно два изображения"
+                    )
+                );
                 let other = read(&paths[1])?;
                 ensure!(
                     frame.dimensions() == other.dimensions(),
-                    "Размеры изображений должны совпадать"
+                    tr!(
+                        "Image dimensions must match",
+                        "Размеры изображений должны совпадать"
+                    )
                 );
                 for (p, q) in frame.pixels_mut().zip(other.pixels()) {
                     let delta =

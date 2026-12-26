@@ -32,7 +32,10 @@ fn field(json: &Value, path: &str) -> Result<String> {
     match node {
         Value::String(s) => Ok(s.to_owned()),
         Value::Number(n) => Ok(n.to_string()),
-        _ => bail!("В ответе сервера нет ссылки по этому JSON-пути"),
+        _ => bail!(tr!(
+            "No link at that JSON path",
+            "В ответе сервера нет ссылки по этому JSON-пути"
+        )),
     }
 }
 struct Reply<'a> {
@@ -41,18 +44,23 @@ struct Reply<'a> {
     url: &'a str,
 }
 fn extract(pattern: &str, group: &str, text: &str) -> Result<String> {
-    ensure!(pattern.len() <= 4096, "Слишком длинное правило Regex");
+    ensure!(
+        pattern.len() <= 4096,
+        tr!("Regex pattern too long", "Слишком длинное правило Regex")
+    );
     let re = regex::RegexBuilder::new(pattern)
         .size_limit(2 << 20)
         .build()
-        .map_err(|_| anyhow::anyhow!("Проверьте синтаксис Regex"))?;
-    let caps = re.captures(text).context("Regex не нашёл совпадений")?;
+        .map_err(|_| anyhow::anyhow!(tr!("Check regex syntax", "Проверьте синтаксис Regex")))?;
+    let caps = re
+        .captures(text)
+        .context(tr!("Regex found no match", "Regex не нашёл совпадений"))?;
     let capture = match group.parse() {
         Ok(n) => caps.get(n),
         Err(_) => caps.name(group),
     };
     Ok(capture
-        .context("Нет такой группы Regex")?
+        .context(tr!("Missing regex group", "Нет такой группы Regex"))?
         .as_str()
         .to_owned())
 }
@@ -62,13 +70,22 @@ fn link(p: &Profile, reply: Reply<'_>) -> Result<String> {
     if template.is_empty() {
         url = reply.text.trim().to_owned()
     } else {
-        ensure!(template.len() <= 8192, "Слишком длинный шаблон ссылки");
+        ensure!(
+            template.len() <= 8192,
+            tr!("Link template too long", "Слишком длинный шаблон ссылки")
+        );
         let token = Regex::new(
             r"(?i)\{(json:[^}]+|responseurl|header:[^}]+|response|regex:[^}]+)\}|\$(json:[^$]+|response|[0-9]+(?:,[0-9]+)?)\$",
         )?;
         let mut last = 0;
         for (i, cap) in token.captures_iter(template).enumerate() {
-            ensure!(i < 32, "Слишком много подстановок в ссылке");
+            ensure!(
+                i < 32,
+                tr!(
+                    "Too many substitutions in link",
+                    "Слишком много подстановок в ссылке"
+                )
+            );
             let span = cap.get(0).unwrap();
             url.push_str(&template[last..span.start()]);
             let key = cap.get(1).or_else(|| cap.get(2)).unwrap().as_str();
@@ -81,10 +98,14 @@ fn link(p: &Profile, reply: Reply<'_>) -> Result<String> {
                         .headers
                         .get(arg)
                         .and_then(|v| v.to_str().ok())
-                        .context("В ответе нет нужного заголовка")?,
+                        .context(tr!(
+                            "Missing response header",
+                            "В ответе нет нужного заголовка"
+                        ))?,
                 ),
                 "json" => url.push_str(&field(
-                    &serde_json::from_str(reply.text).context("Ожидался JSON")?,
+                    &serde_json::from_str(reply.text)
+                        .context(tr!("Expected JSON", "Ожидался JSON"))?,
                     arg,
                 )?),
                 "regex"
@@ -108,24 +129,35 @@ fn link(p: &Profile, reply: Reply<'_>) -> Result<String> {
                         .unwrap()
                         .parse::<usize>()?
                         .checked_sub(1)
-                        .context("Номер Regex начинается с 1")?;
-                    let pattern = p.0["RegexList"][n].as_str().context("Нет правила Regex")?;
+                        .context(tr!(
+                            "Regex numbering starts at 1",
+                            "Номер Regex начинается с 1"
+                        ))?;
+                    let pattern = p.0["RegexList"][n]
+                        .as_str()
+                        .context(tr!("Missing regex pattern", "Нет правила Regex"))?;
                     url.push_str(&extract(pattern, parts.next().unwrap_or("0"), reply.text)?)
                 }
             }
-            ensure!(url.len() <= 8192, "Слишком длинная ссылка");
+            ensure!(
+                url.len() <= 8192,
+                tr!("Link too long", "Слишком длинная ссылка")
+            );
             last = span.end();
         }
         url.push_str(&template[last..]);
     }
     ensure!(
         url.len() <= 8192 && !url.contains(['{', '}', '\n', '\r']),
-        "Сервер не вернул ссылку"
+        tr!("Server returned no link", "Сервер не вернул ссылку")
     );
-    let parsed = Url::parse(&url).context("Проверьте шаблон URL профиля")?;
+    let parsed = Url::parse(&url).context(tr!(
+        "Check the URL template in your profile",
+        "Проверьте шаблон URL профиля"
+    ))?;
     ensure!(
         matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some(),
-        "Ожидалась веб-ссылка"
+        tr!("Expected a web link", "Ожидалась веб-ссылка")
     );
     Ok(url)
 }
@@ -142,13 +174,16 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
         "PUT" => Method::PUT,
         "PATCH" => Method::PATCH,
         "GET" => Method::GET,
-        _ => bail!("Метод профиля не поддерживается"),
+        _ => bail!(tr!(
+            "Unsupported request method",
+            "Метод профиля не поддерживается"
+        )),
     };
     let (name, input) = match source {
         Source::File(path) => (
             path.file_name()
                 .and_then(|s| s.to_str())
-                .context("Неверное имя файла")?,
+                .context(tr!("Invalid file name", "Неверное имя файла"))?,
             "",
         ),
         Source::Text(s) => ("text.txt", s),
@@ -169,7 +204,13 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
     };
     let origin = p.endpoint()?.origin();
     let mut url = Url::parse(&expand(p.field("RequestURL")))?;
-    ensure!(url.origin() == origin, "Подстановка меняет адрес сервера");
+    ensure!(
+        url.origin() == origin,
+        tr!(
+            "Substitution changes the server address",
+            "Подстановка меняет адрес сервера"
+        )
+    );
     for (k, v) in params("Parameters") {
         url.query_pairs_mut().append_pair(&k, &v);
     }
@@ -180,7 +221,7 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
                 k.to_ascii_lowercase().as_str(),
                 "host" | "content-length" | "transfer-encoding"
             ),
-            "Недопустимый заголовок профиля"
+            tr!("Invalid profile header", "Недопустимый заголовок профиля")
         );
         let v = if let Some(token) = v
             .strip_prefix("Basic {base64:")
@@ -222,22 +263,27 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<String> {
                 .replace("{input}", &escaped[1..escaped.len() - 1]);
             req.json(&serde_json::from_str::<Value>(&raw)?)
         }
-        _ => bail!("Профиль не поддерживает этот тип данных"),
+        _ => bail!(tr!(
+            "Profile does not support this content type",
+            "Профиль не поддерживает этот тип данных"
+        )),
     };
-    let response = req
-        .send()
-        .map_err(|e| e.without_url())
-        .context("Не удалось подключиться к серверу")?;
+    let response = req.send().map_err(|e| e.without_url()).context(tr!(
+        "Could not connect to server",
+        "Не удалось подключиться к серверу"
+    ))?;
     ensure!(
         response.status().is_success(),
-        "Сервер ответил {}",
-        response.status()
+        tr_format!("Server returned {}", "Сервер ответил {}", response.status())
     );
     let headers = response.headers().clone();
     let response_url = response.url().as_str().to_owned();
     let mut out = String::new();
     response.take(1_048_577).read_to_string(&mut out)?;
-    ensure!(out.len() <= 1_048_576, "Ответ сервера больше 1 МБ");
+    ensure!(
+        out.len() <= 1_048_576,
+        tr!("Response exceeds 1 MB", "Ответ сервера больше 1 МБ")
+    );
     link(
         p,
         Reply {

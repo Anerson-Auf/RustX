@@ -70,11 +70,14 @@ pub fn clipboard(path: &Path) -> Result<gpui_kit::Image> {
         Some("jpg") => Jpeg,
         Some("bmp") => Bmp,
         Some("webp") => Webp,
-        _ => anyhow::bail!("Скопируйте путь к видео"),
+        _ => anyhow::bail!(tr!(
+            "Copy the video path instead",
+            "Скопируйте путь к видео"
+        )),
     };
     ensure!(
         path.metadata()?.len() < 100 << 20,
-        "Изображение больше 100 МБ"
+        tr!("Image exceeds 100 MB", "Изображение больше 100 МБ")
     );
     Ok(gpui_kit::Image::from_bytes(kind, fs::read(path)?))
 }
@@ -133,9 +136,18 @@ impl Recording {
             .stderr(Stdio::null())
             .stdout(Stdio::null())
             .spawn()
-            .context("Установите FFmpeg и добавьте его в PATH")?;
+            .context(tr!(
+                "Install FFmpeg and add it to PATH",
+                "Установите FFmpeg и добавьте его в PATH"
+            ))?;
         thread::sleep(Duration::from_millis(350));
-        ensure!(child.try_wait()?.is_none(), "FFmpeg не смог начать запись");
+        ensure!(
+            child.try_wait()?.is_none(),
+            tr!(
+                "FFmpeg could not start recording",
+                "FFmpeg не смог начать запись"
+            )
+        );
         Ok(Self { child, path })
     }
     pub fn stop(mut self) -> Result<PathBuf> {
@@ -147,13 +159,13 @@ impl Recording {
             if let Some(status) = self.child.try_wait()? {
                 ensure!(
                     status.success() && File::open(&self.path)?.metadata()?.len() > 0,
-                    "Запись не сохранена"
+                    tr!("Recording was not saved", "Запись не сохранена")
                 );
                 return Ok(self.path.clone());
             }
             ensure!(
                 start.elapsed() < Duration::from_secs(12),
-                "FFmpeg не отвечает"
+                tr!("FFmpeg is not responding", "FFmpeg не отвечает")
             );
             thread::sleep(Duration::from_millis(70));
         }

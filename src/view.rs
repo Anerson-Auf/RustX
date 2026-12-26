@@ -116,23 +116,23 @@ fn chip(
 }
 fn label(job: &str) -> &'static str {
     match job {
-        "PrintScreen" => "Весь экран",
-        "RectangleRegion" => "Область",
-        "ActiveWindow" => "Окно",
-        "ScreenRecorderGIF" => "Запись GIF",
-        "ScrollingCapture" => "Длинный снимок",
-        "AutoCapture" => "Серия",
-        "OCR" => "Распознавание текста",
-        "PinToScreen" => "Закрепление",
-        "ScreenRecorder" => "Запись MP4",
-        "Monitor" => "Монитор",
-        "CustomRegion" => "Сохранённая область",
-        "WindowMenu" => "Окна и мониторы",
-        "ScanQR" => "Прочитать QR",
-        "ColorPicker" => "Пипетка",
-        "QRCode" => "Создать QR",
-        "ImageEditor" => "Редактор",
-        _ => "Повтор области",
+        "PrintScreen" => tr!("Full screen", "Весь экран"),
+        "RectangleRegion" => tr!("Region", "Область"),
+        "ActiveWindow" => tr!("Window", "Окно"),
+        "ScreenRecorderGIF" => tr!("Record GIF", "Запись GIF"),
+        "ScrollingCapture" => tr!("Scrolling capture", "Длинный снимок"),
+        "AutoCapture" => tr!("Timed captures", "Серия"),
+        "OCR" => tr!("Text recognition", "Распознавание текста"),
+        "PinToScreen" => tr!("Pin to screen", "Закрепление"),
+        "ScreenRecorder" => tr!("Record MP4", "Запись MP4"),
+        "Monitor" => tr!("Display", "Монитор"),
+        "CustomRegion" => tr!("Saved region", "Сохранённая область"),
+        "WindowMenu" => tr!("Windows and displays", "Окна и мониторы"),
+        "ScanQR" => tr!("Scan QR code", "Прочитать QR"),
+        "ColorPicker" => tr!("Color picker", "Пипетка"),
+        "QRCode" => tr!("Create QR code", "Создать QR"),
+        "ImageEditor" => tr!("Editor", "Редактор"),
+        _ => tr!("Last region", "Повтор области"),
     }
 }
 fn line() -> Div {
@@ -148,7 +148,11 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
         chip(
             cx,
             label,
-            if value { "Вкл." } else { "Выкл." },
+            if value {
+                tr!("On", "Вкл.")
+            } else {
+                tr!("Off", "Выкл.")
+            },
             value,
             move |s, cx| {
                 f(&mut s.config);
@@ -183,19 +187,19 @@ impl Shell {
                 .gap_2()
                 .child(
                     row()
-                        .child(title("Окна и мониторы"))
+                        .child(title(tr!("Windows and displays", "Окна и мониторы")))
                         .child(div().flex_1())
                         .child(tool(
                             cx,
                             "refresh-targets",
-                            "Обновить список",
+                            tr!("Refresh list", "Обновить список"),
                             I::RefreshCw,
                             |s, cx| s.choose_source(cx),
                         ))
                         .child(tool(
                             cx,
                             "close-targets",
-                            "Закрыть список",
+                            tr!("Close list", "Закрыть список"),
                             I::X,
                             |s, cx| {
                                 s.sources = None;
@@ -213,7 +217,11 @@ impl Shell {
             ("ScreenRecorder", I::Video),
         ] {
             let recording = job == "ScreenRecorder" && self.recording.is_some();
-            let text = if recording { "Стоп" } else { label(job) };
+            let text = if recording {
+                tr!("Stop", "Стоп")
+            } else {
+                label(job)
+            };
             let keys = self
                 .config
                 .keys
@@ -221,7 +229,7 @@ impl Shell {
                 .enumerate()
                 .find(|(n, b)| b.job == job && !self.failed.contains(n))
                 .map(|(_, b)| b.keys.replace("Control", "Ctrl").replace(", ", " + "))
-                .unwrap_or_else(|| "Без сочетания".into());
+                .unwrap_or_else(|| tr!("Unassigned", "Без сочетания").into());
             let b = button(cx, job, text, move |s, cx| s.capture(job, None, cx))
                 .h(px(68.))
                 .flex_1()
@@ -247,13 +255,17 @@ impl Shell {
         let extras = row()
             .flex_wrap()
             .gap_1()
-            .child(btn(cx, "monitor", "Монитор", I::Monitor, |s, cx| {
-                s.capture("Monitor", None, cx)
-            }))
+            .child(btn(
+                cx,
+                "monitor",
+                tr!("Display", "Монитор"),
+                I::Monitor,
+                |s, cx| s.capture("Monitor", None, cx),
+            ))
             .child(tool(
                 cx,
                 "choose-target",
-                "Выбрать окно или монитор",
+                tr!("Choose a window or display", "Выбрать окно или монитор"),
                 I::Ellipsis,
                 |s, cx| s.choose_source(cx),
             ))
@@ -263,14 +275,14 @@ impl Shell {
             .child(tool(
                 cx,
                 "scroll",
-                "Длинный снимок с прокруткой",
+                tr!("Scrolling screenshot", "Длинный снимок с прокруткой"),
                 I::ArrowDown,
                 |s, cx| s.capture("ScrollingCapture", None, cx),
             ))
             .child(tool(
                 cx,
                 "series",
-                "Серия снимков",
+                tr!("Timed screenshots", "Серия снимков"),
                 I::Timer,
                 |s, cx| s.capture("AutoCapture", None, cx),
             ))
@@ -278,7 +290,7 @@ impl Shell {
                 b.child(btn(
                     cx,
                     "last",
-                    "Повторить",
+                    tr!("Repeat", "Повторить"),
                     I::RotateCcw,
                     |s, cx| s.capture("LastRegion", None, cx),
                 ))
@@ -287,25 +299,35 @@ impl Shell {
             .child(tool(
                 cx,
                 "edit",
-                "Открыть изображение в редакторе",
+                tr!(
+                    "Open an image in the editor",
+                    "Открыть изображение в редакторе"
+                ),
                 I::Pen,
                 |s, cx| s.pick("edit", cx),
             ))
             .child(tool(
                 cx,
                 "qr",
-                "QR-код из текста в буфере",
+                tr!(
+                    "Create QR code from clipboard text",
+                    "QR-код из текста в буфере"
+                ),
                 I::QrCode,
                 |s, cx| s.qr(cx),
             ))
-            .child(btn(cx, "send-file", "Файл", I::FileUp, |s, cx| {
-                s.pick("file", cx)
-            }))
+            .child(btn(
+                cx,
+                "send-file",
+                tr!("File", "Файл"),
+                I::FileUp,
+                |s, cx| s.pick("file", cx),
+            ))
             .child(if compact {
                 tool(
                     cx,
                     "send-text",
-                    "Отправить текст из буфера",
+                    tr!("Upload clipboard text", "Отправить текст из буфера"),
                     I::Clipboard,
                     |s, cx| s.upload(None, s.config.text, cx),
                 )
@@ -313,7 +335,7 @@ impl Shell {
                 btn(
                     cx,
                     "send-text",
-                    "Текст из буфера",
+                    tr!("Clipboard text", "Текст из буфера"),
                     I::Clipboard,
                     |s, cx| s.upload(None, s.config.text, cx),
                 )
@@ -348,11 +370,11 @@ impl Shell {
                     tool(
                         cx,
                         ("link", i),
-                        "Копировать ссылку",
+                        tr!("Copy link", "Копировать ссылку"),
                         I::Link2,
                         move |s, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-                            s.message("Ссылка скопирована", cx)
+                            s.message(tr!("Link copied", "Ссылка скопирована"), cx)
                         },
                     )
                     .text_color(rgb(ORANGE)),
@@ -362,14 +384,14 @@ impl Shell {
                 r = r.child(tool(
                     cx,
                     ("edit", i),
-                    "Изменить копию",
+                    tr!("Edit a copy", "Изменить копию"),
                     I::Pen,
                     move |s, cx| s.edit(s.config.history[i].path.clone(), cx),
                 ));
                 r = r.child(tool(
                     cx,
                     ("copy", i),
-                    "Копировать снимок",
+                    tr!("Copy screenshot", "Копировать снимок"),
                     I::Copy,
                     move |s, cx| s.copy(s.config.history[i].path.clone(), None, cx),
                 ));
@@ -378,7 +400,7 @@ impl Shell {
                 .child(tool(
                     cx,
                     ("upload", i),
-                    "Загрузить на сервер",
+                    tr!("Upload to server", "Загрузить на сервер"),
                     I::CloudUpload,
                     move |s, cx| {
                         s.upload(
@@ -391,14 +413,17 @@ impl Shell {
                 .child(tool(
                     cx,
                     ("show", i),
-                    "Показать в папке",
+                    tr!("Show in folder", "Показать в папке"),
                     I::FolderOpen,
                     move |s, cx| cx.reveal_path(&s.config.history[i].path),
                 ))
                 .child(tool(
                     cx,
                     ("remove", i),
-                    "Убрать из истории, оставить файл",
+                    tr!(
+                        "Remove from history and keep the file",
+                        "Убрать из истории, оставить файл"
+                    ),
                     I::X,
                     move |s, cx| {
                         s.config.history.remove(i);
@@ -416,8 +441,14 @@ impl Shell {
                     .justify_center()
                     .gap_2()
                     .child(Icon::new(I::Image).size(px(30.)).text_color(rgb(0x707784)))
-                    .child("Здесь появятся снимки и записи")
-                    .child(muted("Выберите область или снимите весь экран.")),
+                    .child(tr!(
+                        "Your captures will appear here",
+                        "Здесь появятся снимки и записи"
+                    ))
+                    .child(muted(tr!(
+                        "Select a region or capture the full screen.",
+                        "Выберите область или снимите весь экран."
+                    ))),
             )
         }
         col()
@@ -429,11 +460,11 @@ impl Shell {
                 row()
                     .mt_2()
                     .justify_between()
-                    .child(title("История"))
+                    .child(title(tr!("History", "История")))
                     .child(btn(
                         cx,
                         "folder",
-                        "Папка снимков",
+                        tr!("Capture folder", "Папка снимков"),
                         I::FolderOpen,
                         |s, cx| match std::fs::create_dir_all(&s.config.folder) {
                             Ok(()) => cx.reveal_path(&s.config.folder),
@@ -451,37 +482,47 @@ impl Shell {
                 .child(
                     row()
                         .child(title(if *index >= self.config.profiles.len() {
-                            "Новый сервер"
+                            tr!("New server", "Новый сервер")
                         } else {
-                            "Изменить сервер"
+                            tr!("Edit server", "Изменить сервер")
                         }))
                         .child(div().flex_1())
                         .child(btn(
                             cx,
                             "export",
-                            "Экспорт .sxcu",
+                            tr!("Export .sxcu", "Экспорт .sxcu"),
                             I::Download,
                             |s, cx| s.export_profile(cx),
                         ))
-                        .child(btn(cx, "cancel-edit", "Отмена", I::X, |s, cx| {
-                            s.draft = None;
-                            s.message("", cx)
-                        }))
+                        .child(btn(
+                            cx,
+                            "cancel-edit",
+                            tr!("Cancel", "Отмена"),
+                            I::X,
+                            |s, cx| {
+                                s.draft = None;
+                                s.message("", cx)
+                            },
+                        ))
                         .child(primary(btn(
                             cx,
                             "save-edit",
-                            "Сохранить",
+                            tr!("Save", "Сохранить"),
                             I::Check,
                             |s, cx| s.commit_profile(cx),
                         ))),
                 )
-                .child(muted(
-                    "Ключи видны в редакторе и войдут в .sxcu открытым текстом",
-                ))
+                .child(muted(tr!(
+                    "Credentials appear here and are exported as plain text in .sxcu files",
+                    "Ключи видны в редакторе и войдут в .sxcu открытым текстом"
+                )))
                 .child(
                     div().flex_1().min_h_0().child(
                         component::input::Textarea::new(state)
-                            .aria_label("Настройки сервера в формате ShareX")
+                            .aria_label(tr!(
+                                "ShareX server configuration",
+                                "Настройки сервера в формате ShareX"
+                            ))
                             .h_full(),
                     ),
                 );
@@ -490,9 +531,9 @@ impl Shell {
         for (i, p) in self.config.profiles.iter().enumerate() {
             let mut controls = row().gap_0().flex_wrap();
             for (kind, name, active) in [
-                ("img", "Снимки", self.config.image),
-                ("file", "Файлы", self.config.file),
-                ("text", "Текст", self.config.text),
+                ("img", tr!("Images", "Снимки"), self.config.image),
+                ("file", tr!("Files", "Файлы"), self.config.file),
+                ("text", tr!("Text", "Текст"), self.config.text),
             ] {
                 controls = controls.child(chip(
                     cx,
@@ -508,41 +549,53 @@ impl Shell {
                         *slot = if *slot == Some(i) { None } else { Some(i) };
                         s.config.auto = false;
                         s.save(cx);
-                        s.message("Назначения обновлены · автоотправка выключена", cx)
+                        s.message(
+                            tr!(
+                                "Destinations updated · automatic uploads off",
+                                "Назначения обновлены · автоотправка выключена"
+                            ),
+                            cx,
+                        )
                     },
                 ))
             }
             let remove = if self.confirm == Some(i) {
-                btn(cx, ("yes", i), "Удалить", I::X, move |s, cx| {
-                    s.config.profiles.remove(i);
-                    let shift = |idx: &mut Option<usize>| {
-                        *idx = idx.and_then(|n| {
-                            if n == i {
-                                None
-                            } else {
-                                Some(n - usize::from(n > i))
-                            }
-                        })
-                    };
-                    shift(&mut s.config.image);
-                    shift(&mut s.config.file);
-                    shift(&mut s.config.text);
-                    shift(&mut s.recording_profile);
-                    s.config.keys.retain(|b| b.profile != Some(i));
-                    for key in &mut s.config.keys {
-                        shift(&mut key.profile)
-                    }
-                    s.config.auto = false;
-                    s.confirm = None;
-                    s.listen(cx);
-                    s.save(cx)
-                })
+                btn(
+                    cx,
+                    ("yes", i),
+                    tr!("Delete", "Удалить"),
+                    I::X,
+                    move |s, cx| {
+                        s.config.profiles.remove(i);
+                        let shift = |idx: &mut Option<usize>| {
+                            *idx = idx.and_then(|n| {
+                                if n == i {
+                                    None
+                                } else {
+                                    Some(n - usize::from(n > i))
+                                }
+                            })
+                        };
+                        shift(&mut s.config.image);
+                        shift(&mut s.config.file);
+                        shift(&mut s.config.text);
+                        shift(&mut s.recording_profile);
+                        s.config.keys.retain(|b| b.profile != Some(i));
+                        for key in &mut s.config.keys {
+                            shift(&mut key.profile)
+                        }
+                        s.config.auto = false;
+                        s.confirm = None;
+                        s.listen(cx);
+                        s.save(cx)
+                    },
+                )
                 .text_color(rgb(0xff8888))
             } else {
                 tool(
                     cx,
                     ("del", i),
-                    "Удалить профиль",
+                    tr!("Delete profile", "Удалить профиль"),
                     I::X,
                     move |s, cx| {
                         s.confirm = Some(i);
@@ -565,7 +618,7 @@ impl Shell {
                             .child(tool(
                                 cx,
                                 ("profile", i),
-                                "Изменить JSON с ключами",
+                                tr!("Edit JSON including credentials", "Изменить JSON с ключами"),
                                 I::Pen,
                                 move |s, cx| {
                                     s.open_profile = Some(i);
@@ -583,58 +636,85 @@ impl Shell {
                     .items_center()
                     .justify_center()
                     .gap_2()
-                    .child(title("Серверы не выбраны"))
-                    .child(muted("Снимки сохраняются только на компьютере.")),
+                    .child(title(tr!("No servers selected", "Серверы не выбраны")))
+                    .child(muted(tr!(
+                        "Captures are saved on this computer only.",
+                        "Снимки сохраняются только на компьютере."
+                    ))),
             )
         }
         col().flex_1().gap_3()
-            .child(row().flex_wrap().child(title("Профили")).child(div().flex_1())
-                .child(btn(cx,"new","Создать",I::Plus,|s,cx|{s.open_profile=Some(s.config.profiles.len());cx.notify()}))
-                .child(btn(cx,"local","Из ShareX",I::Download,|s,cx|{
+            .child(row().flex_wrap().child(title(tr!("Profiles", "Профили"))).child(div().flex_1())
+                .child(btn(cx,"new",tr!("New", "Создать"),I::Plus,|s,cx|{s.open_profile=Some(s.config.profiles.len());cx.notify()}))
+                .child(btn(cx,"local",tr!("From ShareX", "Из ShareX"),I::Download,|s,cx|{
                     if let Some(dir)=dirs::document_dir(){s.import(dir.join("ShareX"),cx)}
                 }).bg(rgb(PANEL)))
-                .child(primary(btn(cx,"import","Импорт файла",I::FileUp,|s,cx|s.pick("import",cx)))))
-            .child(muted("Поддерживаются .sxcu, .sxb и JSON. Импорт также меняет параметры захвата и сочетания."))
+                .child(primary(btn(cx,"import",tr!("Import file", "Импорт файла"),I::FileUp,|s,cx|s.pick("import",cx)))))
+            .child(muted(tr!("Import .sxcu, .sxb or JSON. Settings files can also change capture options and shortcuts.", "Поддерживаются .sxcu, .sxb и JSON. Импорт также меняет параметры захвата и сочетания.")))
             .child(list)
-            .child(toggle(cx,"Отправлять снимки и записи автоматически",self.config.auto,|c|c.auto = !c.auto))
+            .child(toggle(cx,tr!("Upload screenshots and recordings automatically", "Отправлять снимки и записи автоматически"),self.config.auto,|c|c.auto = !c.auto))
     }
     fn utilities(&self, cx: &Cx) -> Div {
         use utilities::Operation::*;
-        let mut content = col().gap_3().child(title("Инструменты")).child(muted(
-            "Выберите действие, затем файл. Копии сохраняются локально, без отправки.",
-        ));
+        let mut content = col()
+            .gap_3()
+            .child(title(tr!("Tools", "Инструменты")))
+            .child(muted(tr!(
+                "Choose a tool, then a file. Copies stay on this computer.",
+                "Выберите действие, затем файл. Копии сохраняются локально, без отправки."
+            )));
         for (group, ops) in [
             (
-                "Размер и формат",
+                tr!("Size and format", "Размер и формат"),
                 vec![
-                    (Convert, "В формат снимков", I::Image),
-                    (Half, "Уменьшить вдвое", I::Minimize2),
-                    (Small, "Миниатюра 512 px", I::Crop),
-                    (Strip, "PNG без метаданных", I::EyeOff),
+                    (
+                        Convert,
+                        tr!("Convert to capture format", "В формат снимков"),
+                        I::Image,
+                    ),
+                    (Half, tr!("Half size", "Уменьшить вдвое"), I::Minimize2),
+                    (Small, tr!("512 px thumbnail", "Миниатюра 512 px"), I::Crop),
+                    (
+                        Strip,
+                        tr!("PNG without metadata", "PNG без метаданных"),
+                        I::EyeOff,
+                    ),
                 ],
             ),
             (
-                "Преобразования",
+                tr!("Transform", "Преобразования"),
                 vec![
-                    (Rotate, "Повернуть на 90°", I::RotateCcw),
-                    (Flip, "Отразить", I::Move),
-                    (Gray, "Оттенки серого", I::Circle),
-                    (Invert, "Инверсия", I::Focus),
+                    (Rotate, tr!("Rotate 90°", "Повернуть на 90°"), I::RotateCcw),
+                    (Flip, tr!("Flip", "Отразить"), I::Move),
+                    (Gray, tr!("Grayscale", "Оттенки серого"), I::Circle),
+                    (Invert, tr!("Invert", "Инверсия"), I::Focus),
                 ],
             ),
             (
-                "Несколько изображений",
+                tr!("Multiple images", "Несколько изображений"),
                 vec![
-                    (JoinV, "Склеить вертикально", I::ArrowDown),
-                    (JoinH, "Склеить в ряд", I::RectangleHorizontal),
-                    (Diff, "Показать отличия", I::Grid2x2),
+                    (
+                        JoinV,
+                        tr!("Stack vertically", "Склеить вертикально"),
+                        I::ArrowDown,
+                    ),
+                    (
+                        JoinH,
+                        tr!("Join horizontally", "Склеить в ряд"),
+                        I::RectangleHorizontal,
+                    ),
+                    (
+                        Diff,
+                        tr!("Show differences", "Показать отличия"),
+                        I::Grid2x2,
+                    ),
                 ],
             ),
             (
-                "Скопировать результат",
+                tr!("Copy result", "Скопировать результат"),
                 vec![
-                    (Palette, "Палитра HEX", I::Pipette),
-                    (Digest, "SHA-256 файла", I::File),
+                    (Palette, tr!("HEX palette", "Палитра HEX"), I::Pipette),
+                    (Digest, tr!("File SHA-256", "SHA-256 файла"), I::File),
                 ],
             ),
         ] {
@@ -666,7 +746,7 @@ impl Shell {
             delays = delays.child(chip(
                 cx,
                 ("delay", d as usize),
-                format!("{d} с"),
+                tr_format!("{d} s", "{d} с"),
                 d == c.delay,
                 move |s, cx| {
                     s.config.delay = d;
@@ -674,112 +754,149 @@ impl Shell {
                 },
             ))
         }
+        use crate::i18n::Language;
+        let mut languages = row().gap_1().flex_wrap();
+        for (choice, name) in [
+            (Language::System, tr!("System", "Системный")),
+            (Language::English, "English"),
+            (Language::Russian, "Русский"),
+        ] {
+            languages =
+                languages.child(chip(cx, name, name, c.language == choice, move |s, cx| {
+                    s.config.language = choice;
+                    choice.apply();
+                    s.editing = None;
+                    s.new_binding = None;
+                    s.message("", cx);
+                    if !cfg!(feature = "visual-tests") {
+                        s.listen(cx)
+                    }
+                    s.save(cx)
+                }));
+        }
         let mut content = col()
             .gap_1()
-            .child(title("Снимки"))
+            .child(
+                line()
+                    .flex_wrap()
+                    .child(tr!("Language", "Язык"))
+                    .child(languages),
+            )
+            .child(title(tr!("Images", "Снимки")).mt_2())
             .child(
                 line()
                     .child(muted(c.folder.to_string_lossy().to_string()))
                     .child(btn(
                         cx,
                         "choose",
-                        "Изменить",
+                        tr!("Change", "Изменить"),
                         I::FolderOpen,
                         |s, cx| s.pick("folder", cx),
                     )),
             )
-            .child(line().child("Формат").child(formats))
+            .child(line().child(tr!("Format", "Формат")).child(formats))
             .child(
-                line().flex_wrap().child("Сохранённая область").child(
-                    row()
-                        .gap_1()
-                        .when_some(self.config.region, |b, r| {
-                            b.child(btn(
+                line()
+                    .flex_wrap()
+                    .child(tr!("Saved region", "Сохранённая область"))
+                    .child(
+                        row()
+                            .gap_1()
+                            .when_some(self.config.region, |b, r| {
+                                b.child(btn(
+                                    cx,
+                                    "region",
+                                    format!("{} × {} · {}, {}", r.w, r.h, r.x, r.y),
+                                    I::Scan,
+                                    |s, cx| s.capture("CustomRegion", None, cx),
+                                ))
+                            })
+                            .child(btn(
                                 cx,
-                                "region",
-                                format!("{} × {} · {}, {}", r.w, r.h, r.x, r.y),
-                                I::Scan,
-                                |s, cx| s.capture("CustomRegion", None, cx),
-                            ))
-                        })
-                        .child(btn(
-                            cx,
-                            "set-region",
-                            "Из последнего выделения",
-                            I::Pin,
-                            |s, cx| {
-                                if let Some(r) = s.last {
-                                    s.config.region = Some(r);
-                                    s.save(cx);
-                                    s.message("Координаты сохранены", cx)
-                                } else {
-                                    s.fail("Сначала выделите область экрана", cx)
-                                }
-                            },
-                        )),
-                ),
+                                "set-region",
+                                tr!("Use last selection", "Из последнего выделения"),
+                                I::Pin,
+                                |s, cx| {
+                                    if let Some(r) = s.last {
+                                        s.config.region = Some(r);
+                                        s.save(cx);
+                                        s.message(tr!("Position saved", "Координаты сохранены"), cx)
+                                    } else {
+                                        s.fail(
+                                            tr!(
+                                                "Select a screen region first",
+                                                "Сначала выделите область экрана"
+                                            ),
+                                            cx,
+                                        )
+                                    }
+                                },
+                            )),
+                    ),
             )
             .child(
-                line().child("Серия снимков").child(
-                    row()
-                        .child(btn(
-                            cx,
-                            "count",
-                            format!("{} кадров", c.count),
-                            I::Camera,
-                            |s, cx| {
-                                s.config.count = match s.config.count {
-                                    5 => 10,
-                                    10 => 20,
-                                    _ => 5,
-                                };
-                                s.save(cx)
-                            },
-                        ))
-                        .child(btn(
-                            cx,
-                            "interval",
-                            format!("Каждые {} с", c.interval),
-                            I::Timer,
-                            |s, cx| {
-                                s.config.interval = match s.config.interval {
-                                    1 => 3,
-                                    3 => 5,
-                                    5 => 10,
-                                    10 => 30,
-                                    _ => 1,
-                                };
-                                s.save(cx)
-                            },
-                        )),
-                ),
+                line()
+                    .child(tr!("Timed screenshots", "Серия снимков"))
+                    .child(
+                        row()
+                            .child(btn(
+                                cx,
+                                "count",
+                                tr_format!("{} frames", "{} кадров", c.count),
+                                I::Camera,
+                                |s, cx| {
+                                    s.config.count = match s.config.count {
+                                        5 => 10,
+                                        10 => 20,
+                                        _ => 5,
+                                    };
+                                    s.save(cx)
+                                },
+                            ))
+                            .child(btn(
+                                cx,
+                                "interval",
+                                tr_format!("Every {} s", "Каждые {} с", c.interval),
+                                I::Timer,
+                                |s, cx| {
+                                    s.config.interval = match s.config.interval {
+                                        1 => 3,
+                                        3 => 5,
+                                        5 => 10,
+                                        10 => 30,
+                                        _ => 1,
+                                    };
+                                    s.save(cx)
+                                },
+                            )),
+                    ),
             )
             .child(toggle(
                 cx,
-                "Сразу сохранять выделение",
+                tr!("Save selection on release", "Сразу сохранять выделение"),
                 c.quick,
                 |c| c.quick = !c.quick,
             ))
             .child(
                 line()
-                    .child(format!("Задержка · {} с", c.delay))
+                    .child(tr_format!("Delay · {} s", "Задержка · {} с", c.delay))
                     .child(delays),
             )
             .child(toggle(
                 cx,
-                "Показывать курсор",
+                tr!("Show cursor", "Показывать курсор"),
                 c.cursor,
                 |c| c.cursor = !c.cursor,
             ))
             .child(toggle(
                 cx,
-                "Копировать снимок",
+                tr!("Copy screenshot", "Копировать снимок"),
                 c.copy,
                 |c| c.copy = !c.copy,
             ))
             .child(toggle(
                 cx,
-                "Копировать ссылку после загрузки",
+                tr!("Copy link after upload", "Копировать ссылку после загрузки"),
                 c.copy_url,
                 |c| c.copy_url = !c.copy_url,
             ))
@@ -787,11 +904,11 @@ impl Shell {
                 row()
                     .mt_4()
                     .justify_between()
-                    .child(title("Горячие клавиши"))
+                    .child(title(tr!("Shortcuts", "Горячие клавиши")))
                     .child(btn(
                         cx,
                         "reset",
-                        "По умолчанию",
+                        tr!("Default", "По умолчанию"),
                         I::RotateCcw,
                         |s, cx| {
                             s.editing = None;
@@ -804,12 +921,12 @@ impl Shell {
             );
         for (i, key) in c.keys.iter().enumerate() {
             let name = if self.editing == Some(i) {
-                "Нажмите клавиши…".to_string()
+                tr!("Press keys…", "Нажмите клавиши…").to_string()
             } else {
                 format!(
                     "{}{}",
                     if self.failed.contains(&i) {
-                        "Занято · "
+                        tr!("In use · ", "Занято · ")
                     } else {
                         ""
                     },
@@ -837,7 +954,7 @@ impl Shell {
                             .get(n)
                             .map(|p| format!("{} · {}", n + 1, p.name()))
                     })
-                    .unwrap_or_else(|| "По умолчанию".into());
+                    .unwrap_or_else(|| tr!("Default", "По умолчанию").into());
                 item = item.child(
                     button(cx, ("key-server", i), profile.clone(), move |s, cx| {
                         let binding = &mut s.config.keys[i];
@@ -846,7 +963,13 @@ impl Shell {
                         s.config.auto = false;
                         s.listen(cx);
                         s.save(cx);
-                        s.message("Сервер изменён · автоотправка отключена", cx)
+                        s.message(
+                            tr!(
+                                "Server changed · automatic uploads off",
+                                "Сервер изменён · автоотправка отключена"
+                            ),
+                            cx,
+                        )
                     })
                     .max_w(px(155.))
                     .child(icon(I::Server))
@@ -861,12 +984,18 @@ impl Shell {
                             s.keys.take();
                             s.new_binding = None;
                             s.editing = Some(i);
-                            s.message("Нажмите новое сочетание или Esc для отмены", cx)
+                            s.message(
+                                tr!(
+                                    "Press a new shortcut or Esc to cancel",
+                                    "Нажмите новое сочетание или Esc для отмены"
+                                ),
+                                cx,
+                            )
                         }))
                         .child(tool(
                             cx,
                             ("remove-key", i),
-                            "Убрать сочетание",
+                            tr!("Remove shortcut", "Убрать сочетание"),
                             I::X,
                             move |s, cx| {
                                 s.editing = None;
@@ -887,7 +1016,11 @@ impl Shell {
                     s.editing = Some(s.config.keys.len());
                     s.new_binding = Some(job);
                     s.message(
-                        format!("{} · нажмите сочетание или Esc для отмены", label(job)),
+                        tr_format!(
+                            "{} · press a shortcut or Esc to cancel",
+                            "{} · нажмите сочетание или Esc для отмены",
+                            label(job)
+                        ),
                         cx,
                     )
                 })
@@ -897,7 +1030,7 @@ impl Shell {
             );
         }
         content = content
-            .child(muted("Добавить сочетание"))
+            .child(muted(tr!("Add shortcut", "Добавить сочетание")))
             .child(jobs)
             .child(
                 row()
@@ -907,14 +1040,14 @@ impl Shell {
                     .child(btn(
                         cx,
                         "check",
-                        "Проверить обновления",
+                        tr!("Check for updates", "Проверить обновления"),
                         I::RefreshCw,
                         |s, cx| s.check(true, cx),
                     )),
             )
             .child(toggle(
                 cx,
-                "Проверять при запуске",
+                tr!("Check at startup", "Проверять при запуске"),
                 c.updates,
                 |c| c.updates = !c.updates,
             ));
@@ -943,10 +1076,10 @@ impl Render for Shell {
         let compact = w.viewport_size().width < px(705.);
         let mut nav = row().px_3().py_2().gap_1();
         for (page, name, i) in [
-            (Page::Capture, "Захват", I::Camera),
-            (Page::Servers, "Серверы", I::Server),
-            (Page::Tools, "Инструменты", I::Grid2x2),
-            (Page::Settings, "Настройки", I::Settings2),
+            (Page::Capture, tr!("Capture", "Захват"), I::Camera),
+            (Page::Servers, tr!("Servers", "Серверы"), I::Server),
+            (Page::Tools, tr!("Tools", "Инструменты"), I::Grid2x2),
+            (Page::Settings, tr!("Settings", "Настройки"), I::Settings2),
         ] {
             nav = nav.child(
                 {
@@ -979,19 +1112,19 @@ impl Render for Shell {
                 .child(primary(btn(
                     cx,
                     "upgrade",
-                    format!("До {v}"),
+                    tr_format!("Get {v}", "До {v}"),
                     I::Download,
                     |s, cx| s.upgrade(cx),
                 )))
                 .child(tool(
                     cx,
                     "postpone",
-                    "Отложить на сутки",
+                    tr!("Remind me in a day", "Отложить на сутки"),
                     I::Clock,
                     move |s, cx| {
                         let version = v.clone();
                         s.run(
-                            "Откладываю…",
+                            tr!("Postponing…", "Откладываю…"),
                             cx,
                             move || {
                                 tokio::runtime::Builder::new_current_thread()
@@ -1001,29 +1134,31 @@ impl Render for Shell {
                             },
                             |s, _, cx| {
                                 s.update = None;
-                                s.message("Проверю завтра", cx)
+                                s.message(tr!("Will check tomorrow", "Проверю завтра"), cx)
                             },
                         )
                     },
                 ))
         } else if self.recording.is_some() {
             nav = nav.child(
-                btn(cx, "stop", "Стоп", I::Square, |s, cx| {
+                btn(cx, "stop", tr!("Stop", "Стоп"), I::Square, |s, cx| {
                     s.capture("ScreenRecorder", None, cx)
                 })
                 .text_color(rgb(0xff7777)),
             )
         } else {
-            nav = nav.child(muted(format!(
+            nav = nav.child(muted(tr_format!(
+                "{}   ·   {} s",
                 "{}   ·   {} с",
-                self.config.format, self.config.delay
+                self.config.format,
+                self.config.delay
             )))
         }
         if self.keys.as_ref().is_some_and(|k| k.tray) {
             nav = nav.child(tool(
                 cx,
                 "tray",
-                "Свернуть в область уведомлений",
+                tr!("Minimize to tray", "Свернуть в область уведомлений"),
                 I::Minimize,
                 |s, _| {
                     native::hide(s.window);
@@ -1038,9 +1173,9 @@ impl Render for Shell {
         };
         let status = if self.status.is_empty() {
             if self.config.auto {
-                "Автоотправка включена".to_owned()
+                tr!("Automatic uploads on", "Автоотправка включена").to_owned()
             } else {
-                "Локальное сохранение".to_owned()
+                tr!("Saving locally", "Локальное сохранение").to_owned()
             }
         } else {
             self.status.clone()
@@ -1060,11 +1195,17 @@ impl Render for Shell {
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
                 if s.draft.is_some() {
-                    s.fail("Сохраните изменения профиля или отмените правку", cx);
+                    s.fail(
+                        tr!(
+                            "Save or discard profile changes first",
+                            "Сохраните изменения профиля или отмените правку"
+                        ),
+                        cx,
+                    );
                     return;
                 }
                 if files.paths().len() != 1 {
-                    s.fail("Перетащите один файл", cx);
+                    s.fail(tr!("Drop one file at a time", "Перетащите один файл"), cx);
                     return;
                 }
                 let p = files.paths()[0].clone();
