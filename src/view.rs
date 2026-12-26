@@ -989,11 +989,12 @@ impl Shell {
                     .child(
                         row()
                             .gap_1()
-                            .when_some(self.config.region, |b, r| {
+                            .when_some(self.config.region, |b, saved| {
+                                let r = saved.rect;
                                 b.child(btn(
                                     cx,
                                     "region",
-                                    format!("{} × {} · {}, {}", r.w, r.h, r.x, r.y),
+                                    format!("{} × {} ({}, {})", r.w, r.h, r.x, r.y),
                                     I::Scan,
                                     |s, cx| s.capture("CustomRegion", None, cx),
                                 ))

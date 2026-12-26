@@ -1,5 +1,6 @@
 use crate::{
     config::Config,
+    editor::{Scene, Tool},
     native::{self, Rect},
 };
 use anyhow::{Context, Result, ensure};
@@ -21,7 +22,10 @@ pub fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
     )))
 }
 pub fn capture(area: Option<Rect>, cfg: &Config) -> Result<PathBuf> {
-    thread::sleep(Duration::from_millis(170 + cfg.delay as u64 * 1000));
+    save(capture_frame(area, cfg.cursor, cfg.delay)?, cfg)
+}
+pub fn capture_frame(area: Option<Rect>, cursor: bool, delay: u32) -> Result<image::RgbImage> {
+    thread::sleep(Duration::from_millis(170 + delay as u64 * 1000));
     let rect = match area {
         Some(r) => {
             r.validate()?;
@@ -29,8 +33,21 @@ pub fn capture(area: Option<Rect>, cfg: &Config) -> Result<PathBuf> {
         }
         None => native::active()?,
     };
-    let frame = native::grab(rect, cfg.cursor)?;
-    save(frame, cfg)
+    native::grab(rect, cursor)
+}
+pub fn save_scene(scene: &Scene, cfg: &Config) -> Result<PathBuf> {
+    let rgba = scene.flatten();
+    if scene.crop.tool != Tool::Crop
+        || scene
+            .marks
+            .iter()
+            .any(|m| matches!(m.tool, Tool::Cut | Tool::Lift(_)))
+        || rgba.pixels().any(|p| p.0[3] != 255)
+    {
+        save_alpha(rgba, cfg)
+    } else {
+        save(image::DynamicImage::ImageRgba8(rgba).into_rgb8(), cfg)
+    }
 }
 pub fn save_alpha(img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
     let path = output(&cfg.folder, "png")?;
@@ -146,7 +163,11 @@ pub struct Recording {
 impl Recording {
     pub fn start(rect: Rect, cfg: &Config, gif: bool) -> Result<Self> {
         let path = output(&cfg.folder, if gif { "gif" } else { "mp4" })?;
-        let size = format!("{}x{}", rect.w & !1, rect.h & !1);
+        let cmd = Self::input(rect, cfg, gif);
+        Self::encode(cmd, path, gif, !gif && cfg.audio.is_some())
+    }
+    fn input(rect: Rect, cfg: &Config, gif: bool) -> Command {
+        let size = format!("{}x{}", rect.w, rect.h);
         let mut cmd = Command::new("ffmpeg.exe");
         cmd.creation_flags(0x08000000).args([
             "-hide_banner",
@@ -179,7 +200,7 @@ impl Recording {
                 &format!("audio={device}"),
             ]);
         }
-        Self::encode(cmd, path, gif, audio.is_some())
+        cmd
     }
     fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool) -> Result<Self> {
         if audio && !gif {
@@ -191,9 +212,12 @@ impl Recording {
         }
         cmd.args(["-threads", "2", "-filter_threads", "1"]);
         if gif {
-            cmd.args(["-vf", "scale='min(960,iw)':-2:flags=bilinear"]);
+            cmd.args(["-vf", "scale='min(960,iw)':-1:flags=bilinear"]);
         } else {
+            // Pad the encoded frame, never crop or expand the screen capture.
             cmd.args([
+                "-vf",
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -268,6 +292,132 @@ impl Drop for Recording {
 mod tests {
     use super::*;
     #[test]
+    fn redacted_source_cannot_change_export_copy_pin_or_thumbnail() {
+        use crate::editor::{Mark, render};
+        let capture = |format: &str, secret| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = Config {
+                folder: dir.path().to_owned(),
+                format: format.into(),
+                ..Config::default()
+            };
+            cfg.tasks.pin = true;
+            cfg.tasks.thumbnail = true;
+            let src = Rect {
+                x: 10,
+                y: 12,
+                w: 20,
+                h: 16,
+            };
+            let image = image::RgbaImage::from_fn(80, 60, |x, y| {
+                image::Rgba(if (10..30).contains(&x) && (12..28).contains(&y) {
+                    secret
+                } else {
+                    [x as u8, y as u8, 41, 255]
+                })
+            });
+            let mark = |tool, start, end| Mark {
+                tool,
+                points: vec![start, end],
+                text: String::new(),
+                color: 0xff3300,
+                width: 3,
+            };
+            let scene = Scene {
+                frame: render(image),
+                crop: mark(Tool::Crop, (75, 58), (5, 6)),
+                marks: vec![
+                    mark(Tool::Hide, (30, 28), (10, 12)),
+                    mark(Tool::Clone(Some(src)), (40, 12), (60, 28)),
+                    mark(Tool::Arrow, (20, 40), (54, 46)),
+                ],
+            };
+            let path = save_scene(&scene, &cfg).unwrap();
+            let file = fs::read(&path).unwrap();
+            assert_eq!(clipboard(&path).unwrap().bytes, file);
+            let saved = image::load_from_memory(&file).unwrap().into_rgba8();
+            assert_eq!(saved.dimensions(), (70, 52));
+            if format != "JPEG" {
+                assert_eq!(saved[(5, 6)].0, [16, 17, 20, 255]);
+                assert_eq!(saved[(35, 6)].0, [16, 17, 20, 255]);
+                assert!(saved.pixels().any(|p| p.0 == [255, 51, 0, 255]));
+            }
+            let result = crate::post::process(&path, &cfg, false).unwrap();
+            let thumb = fs::read_dir(dir.path().join("Thumbnails"))
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            (
+                file,
+                result.pin.unwrap().as_bytes(0).unwrap().to_vec(),
+                fs::read(thumb).unwrap(),
+            )
+        };
+        for format in ["PNG", "JPEG", "WebP", "BMP"] {
+            let a = capture(format, [2, 14, 255, 255]);
+            let b = capture(format, [235, 32, 1, 255]);
+            assert!(a == b, "Redacted source changed {format} output");
+        }
+    }
+
+    #[test]
+    fn save_and_copy_keep_invisible_input_pixels_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            folder: dir.path().to_owned(),
+            format: "JPEG".into(),
+            ..Config::default()
+        };
+        let mut input = image::RgbaImage::from_pixel(32, 24, image::Rgba([1, 2, 3, 255]));
+        input[(5, 6)] = image::Rgba([211, 88, 123, 0]);
+        input[(6, 6)] = image::Rgba([10, 25, 30, 128]);
+        let scene = Scene {
+            frame: crate::editor::render(input),
+            crop: crate::editor::Mark {
+                tool: Tool::Crop,
+                points: vec![(3, 4), (30, 20)],
+                text: String::new(),
+                color: 0,
+                width: 3,
+            },
+            marks: vec![],
+        };
+        let path = save_scene(&scene, &cfg).unwrap();
+        assert_eq!(path.extension().unwrap(), "png");
+        let img = image::load_from_memory(&clipboard(&path).unwrap().bytes)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(img.dimensions(), (27, 16));
+        assert_eq!(img[(2, 2)].0, [0; 4]);
+        assert_eq!(img[(3, 2)].0, [10, 25, 30, 128]);
+    }
+
+    #[test]
+    fn recording_keeps_odd_edges_and_audio_is_mp4_only() {
+        let rect = Rect {
+            x: -108,
+            y: 29,
+            w: 321,
+            h: 181,
+        };
+        let mut cfg = Config::default();
+        for gif in [false, true] {
+            for audio in [None, Some("Synthetic microphone".into())] {
+                cfg.audio = audio;
+                let cmd = Recording::input(rect, &cfg, gif);
+                let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+                let flag = |name| args.windows(2).find(|a| a[0] == name).unwrap()[1];
+                assert_eq!(flag("-offset_x"), "-108");
+                assert_eq!(flag("-offset_y"), "29");
+                assert_eq!(flag("-video_size"), "321x181");
+                assert_eq!(args.contains(&"dshow"), !gif && cfg.audio.is_some());
+            }
+        }
+    }
+
+    #[test]
     fn only_directshow_audio_inputs() {
         let log = "[dshow @ 00] \"Webcam\" (video)\n[dshow @ 00] \"Mic 1\" (audio)\n[dshow @ 00] Alternative name \"id\"\n";
         assert_eq!(names(log), vec!["Mic 1"]);
@@ -277,8 +427,8 @@ mod tests {
         if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
-        for gif in [false, true] {
+        for (gif, audio) in [(true, false), (false, false), (false, true)] {
+            let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join(if gif { "test.gif" } else { "test.mp4" });
             let mut cmd = Command::new("ffmpeg.exe");
             cmd.creation_flags(0x08000000).args([
@@ -289,11 +439,11 @@ mod tests {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc=size=320x180:rate=10",
+                "testsrc=size=321x181:rate=10",
                 "-t",
                 "5",
             ]);
-            if !gif {
+            if audio {
                 cmd.args([
                     "-f",
                     "lavfi",
@@ -303,7 +453,7 @@ mod tests {
                     "5",
                 ]);
             }
-            let rec = Recording::encode(cmd, path, gif, !gif).unwrap();
+            let rec = Recording::encode(cmd, path, gif, audio).unwrap();
             thread::sleep(Duration::from_millis(650));
             let saved = rec.stop().unwrap();
             let out = fs::read(&saved).unwrap();
@@ -319,13 +469,14 @@ mod tests {
                 .unwrap()
                 .render(&saved, &cfg)
                 .unwrap();
-            assert_eq!(image::image_dimensions(poster).unwrap(), (320, 180));
+            let size = if gif { (321, 181) } else { (322, 182) };
+            assert_eq!(image::image_dimensions(poster).unwrap(), size);
             assert!(out.len() > 512);
             if gif {
                 assert!(out.starts_with(b"GIF8"))
             } else {
                 assert_eq!(&out[4..8], b"ftyp");
-                assert!(out.windows(4).any(|s| s == b"mp4a"));
+                assert_eq!(out.windows(4).any(|s| s == b"mp4a"), audio);
             }
         }
     }

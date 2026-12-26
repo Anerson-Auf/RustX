@@ -1,6 +1,6 @@
 use crate::native::Rect;
 use gpui_kit::RenderImage;
-use image::{Frame, RgbaImage};
+use image::{Frame, Pixel, RgbaImage};
 use std::sync::Arc;
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 pub type Pt = (i32, i32);
@@ -135,7 +135,7 @@ impl Mark {
         let y = r.y.clamp(0, h as i32) as u32;
         let width = ((r.x + r.w).clamp(0, w as i32) as u32).saturating_sub(x);
         let height = ((r.y + r.h).clamp(0, h as i32) as u32).saturating_sub(y);
-        let fill = matches!(self.tool, Tool::Highlight | Tool::Hide | Tool::Step);
+        let fill = matches!(self.tool, Tool::Highlight | Tool::Step);
         match self.tool {
             Tool::Pixel | Tool::Blur | Tool::Zoom => {
                 if width == 0 || height == 0 {
@@ -213,22 +213,22 @@ impl Mark {
                 image::imageops::replace(img, &patch, (sx + dx) as i64, (sy + dy) as i64);
                 return;
             }
-            Tool::Cut => {
+            Tool::Cut | Tool::Hide => {
+                let pixel = if self.tool == Tool::Hide {
+                    image::Rgba([16, 17, 20, 255])
+                } else {
+                    image::Rgba([0; 4])
+                };
                 for row in y..y + height {
                     for col in x..x + width {
-                        img.put_pixel(col, row, image::Rgba([0; 4]));
+                        img.put_pixel(col, row, pixel);
                     }
                 }
                 return;
             }
             _ => {}
         }
-        let color = if self.tool == Tool::Hide {
-            0x101114
-        } else {
-            self.color
-        };
-        let [_, red, green, blue] = color.to_be_bytes();
+        let [_, red, green, blue] = self.color.to_be_bytes();
         let mut paint = Paint::default();
         paint.set_color_rgba8(
             red,
@@ -304,9 +304,7 @@ fn draw_text(
             let py = y + if step { 6 } else { size as i32 } - m.ymin - m.height as i32
                 + (i / m.width) as i32;
             if let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) {
-                for (ch, v) in p.0.iter_mut().zip(color) {
-                    *ch = ((*ch as u32 * (255 - *a as u32) + v as u32 * (*a as u32)) / 255) as u8
-                }
+                p.blend(&image::Rgba([color[0], color[1], color[2], *a]));
             }
         }
         x += m.advance_width.round() as i32;
@@ -314,7 +312,11 @@ fn draw_text(
 }
 pub fn render(mut img: RgbaImage) -> Arc<RenderImage> {
     for p in img.pixels_mut() {
-        p.0.swap(0, 2)
+        if p.0[3] == 0 {
+            p.0 = [0; 4];
+        } else {
+            p.0.swap(0, 2)
+        }
     }
     Arc::new(RenderImage::new([Frame::new(img)]))
 }
@@ -325,11 +327,23 @@ pub struct Scene {
     pub marks: Vec<Mark>,
 }
 impl Scene {
-    pub fn sample(&self, (x, y): Pt) -> u32 {
-        let s = self.frame.size(0);
-        let i = (y.clamp(0, s.height.0 - 1) * s.width.0 + x.clamp(0, s.width.0 - 1)) as usize * 4;
-        let p = &self.frame.as_bytes(0).unwrap()[i..i + 4];
-        u32::from_be_bytes([0, p[2], p[1], p[0]])
+    pub fn plain(&self) -> bool {
+        self.crop.tool == Tool::Crop && self.marks.is_empty()
+    }
+    pub fn sample(&self, (x, y): Pt, preview: Option<&RenderImage>) -> Option<u32> {
+        let (image, x, y) = if self.plain() {
+            (self.frame.as_ref(), x, y)
+        } else {
+            let r = self.crop.bounds();
+            (preview?, x - r.x, y - r.y)
+        };
+        let s = image.size(0);
+        if !(0..s.width.0).contains(&x) || !(0..s.height.0).contains(&y) {
+            return None;
+        }
+        let i = (y * s.width.0 + x) as usize * 4;
+        let p = &image.as_bytes(0)?[i..i + 4];
+        Some(u32::from_be_bytes([0, p[2], p[1], p[0]]))
     }
     pub fn flatten(&self) -> RgbaImage {
         let r = self.crop.bounds();
@@ -343,20 +357,44 @@ impl Scene {
                 p.swap(0, 2)
             }
         }
+        // Exclude hidden source pixels before any patch or filter can sample them.
+        let mask = (self.crop.tool != Tool::Crop).then(|| {
+            let mut mask = tiny_skia::Mask::new(r.w as u32, r.h as u32).unwrap();
+            if let Some(path) = self.crop.path(r) {
+                mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+            }
+            for (p, &a) in img.pixels_mut().zip(mask.data()) {
+                if a == 0 {
+                    p.0 = [0; 4];
+                }
+            }
+            mask
+        });
         let font = std::cell::OnceCell::new();
+        if let Some(first) = self.marks.iter().position(|m| {
+            matches!(
+                m.tool,
+                Tool::Lift(_) | Tool::Clone(_) | Tool::Pixel | Tool::Zoom | Tool::Blur
+            )
+        }) {
+            for hide in self.marks[first + 1..]
+                .iter()
+                .filter(|m| m.tool == Tool::Hide)
+            {
+                hide.draw(&mut img, r, &font);
+            }
+        }
         for mark in &self.marks {
             mark.draw(&mut img, r, &font)
         }
-        if self.crop.tool != Tool::Crop
-            && let Some(path) = self.crop.path(r)
-        {
-            let mut mask = tiny_skia::Mask::new(r.w as u32, r.h as u32).unwrap();
-            mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
-            for (p, a) in img.pixels_mut().zip(mask.data()) {
-                p.0[3] = p.0[3].min(*a);
-                if p.0[3] == 0 {
-                    p.0 = [0; 4]
-                }
+        if let Some(mask) = mask {
+            for (p, &a) in img.pixels_mut().zip(mask.data()) {
+                p.0[3] = p.0[3].min(a);
+            }
+        }
+        for p in img.pixels_mut() {
+            if p.0[3] == 0 {
+                p.0 = [0; 4];
             }
         }
         img
@@ -383,9 +421,144 @@ mod tests {
         }
     }
     #[test]
+    fn labels_and_numbered_steps_draw_on_cleared_pixels() {
+        let mut s = scene(Tool::Crop);
+        s.marks.push(Mark {
+            tool: Tool::Cut,
+            ..s.crop.clone()
+        });
+        for (tool, text, p) in [(Tool::Text, "OK", (12, 12)), (Tool::Step, "1", (62, 48))] {
+            s.marks.push(Mark {
+                tool,
+                text: text.into(),
+                points: vec![p, p],
+                color: 0xff3300,
+                ..s.crop.clone()
+            });
+        }
+        let img = s.flatten();
+        assert!(
+            img.enumerate_pixels()
+                .any(|(x, _, p)| x < 35 && p[0] > 0 && p[3] > 0)
+        );
+        assert!(
+            img.enumerate_pixels()
+                .any(|(x, _, p)| x > 40 && p[1] > 150 && p[3] == 255)
+        );
+        assert!(img.pixels().all(|p| p[3] != 0 || p.0 == [0; 4]));
+    }
+
+    #[test]
+    fn picker_does_not_copy_color_behind_redaction() {
+        let mut s = scene(Tool::Crop);
+        s.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(25, 30), (40, 45)],
+            ..s.crop.clone()
+        });
+        assert_eq!(s.sample((26, 31), None), None);
+        let preview = render(s.flatten());
+        assert_eq!(s.sample((26, 31), Some(&preview)), Some(0x101114));
+        assert_eq!(s.sample((2, 2), Some(&preview)), None);
+    }
+
+    #[test]
+    fn transparent_pixels_are_zero_before_copy_and_filtering() {
+        let mut s = scene(Tool::Crop);
+        let mut input = RgbaImage::from_pixel(100, 80, image::Rgba([36, 52, 94, 255]));
+        input[(20, 20)] = image::Rgba([90, 201, 88, 0]);
+        s.frame = render(input.clone());
+        assert_eq!(s.flatten()[(10, 10)].0, [0; 4]);
+        s.marks.push(Mark {
+            tool: Tool::Blur,
+            points: vec![(16, 16), (26, 26)],
+            ..s.crop.clone()
+        });
+        let filtered = s.flatten();
+        input[(20, 20)] = image::Rgba([0; 4]);
+        s.frame = render(input);
+        assert_eq!(s.flatten(), filtered);
+    }
+
+    #[test]
+    fn shaped_selection_never_samples_excluded_corners() {
+        for shape in [Tool::Oval, Tool::Lasso] {
+            let mut s = scene(shape);
+            if shape == Tool::Lasso {
+                s.crop.points = vec![(45, 10), (80, 40), (45, 70), (10, 40)];
+            }
+            let patch = Rect {
+                x: 10,
+                y: 10,
+                w: 4,
+                h: 4,
+            };
+            for tool in [Tool::Clone(Some(patch)), Tool::Lift(Some(patch))] {
+                s.marks = vec![Mark {
+                    tool,
+                    points: vec![(40, 35), (44, 39)],
+                    ..s.crop.clone()
+                }];
+                let mut input = RgbaImage::from_pixel(100, 80, image::Rgba([55, 46, 37, 255]));
+                s.frame = render(input.clone());
+                let expected = s.flatten();
+                input[(11, 11)] = image::Rgba([233, 22, 111, 255]);
+                s.frame = render(input);
+                assert_eq!(s.flatten(), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn redact_also_protects_pixels_sampled_by_earlier_edits() {
+        let mut s = scene(Tool::Crop);
+        let hide = Mark {
+            tool: Tool::Hide,
+            points: vec![(20, 20), (30, 30)],
+            ..s.crop.clone()
+        };
+        for tool in [
+            Tool::Clone(Some(hide.bounds())),
+            Tool::Lift(Some(hide.bounds())),
+            Tool::Zoom,
+            Tool::Pixel,
+            Tool::Blur,
+        ] {
+            let points = if matches!(tool, Tool::Clone(_) | Tool::Lift(_)) {
+                vec![(45, 20), (55, 30)]
+            } else {
+                vec![(10, 10), (50, 50)]
+            };
+            s.marks = vec![
+                Mark {
+                    tool,
+                    points,
+                    ..s.crop.clone()
+                },
+                hide.clone(),
+            ];
+            let mut input = RgbaImage::from_pixel(100, 80, image::Rgba([45, 67, 87, 255]));
+            s.frame = render(input.clone());
+            let expected = s.flatten();
+            for y in 20..30 {
+                for x in 20..30 {
+                    input[(x, y)] = image::Rgba([255, 0, 100, 255]);
+                }
+            }
+            s.frame = render(input);
+            let actual = s.flatten();
+            assert_eq!(actual[(10, 10)].0, [16, 17, 20, 255]);
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
     fn ellipse_removes_outside_data() {
         let s = scene(Tool::Oval);
-        assert_eq!(s.sample((30, 30)), 0xe9360a);
+        assert_eq!(
+            s.sample((30, 30), Some(&render(s.flatten()))),
+            Some(0xe9360a)
+        );
         let img = s.flatten();
         assert_eq!(img.dimensions(), (70, 60));
         assert_eq!(img[(0, 0)].0, [0; 4]);

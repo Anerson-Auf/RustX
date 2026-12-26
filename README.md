@@ -26,7 +26,11 @@
 
 **Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture it once and choose **Settings → Saved region → Use last selection**. Repeating a capture uses the coordinates only. It does not reapply annotations or redactions.
 
+If you marked up the original or used an ellipse or lasso, RustX opens the new rectangle for review before saving or uploading. Redact it again or press Esc to cancel. A plain rectangle still captures immediately.
+
 **Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Audio is off by default.
+
+Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX pads odd frame dimensions with black pixels without capturing outside the selection.
 
 **Record with audio.** In **Settings → MP4 audio**, choose a DirectShow input. The device is used only when you record MP4. Select **Disable** to go back to silent video. GIF never captures audio.
 
@@ -63,7 +67,7 @@ Change shortcuts in Settings if another app has registered them. You can assign 
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
 | H | Move the toolbar to the opposite edge |
-| Ctrl + Z, Ctrl + Y | Undo or redo an annotation |
+| Ctrl + Z, Ctrl + Y | Undo or redo an annotation or its movement. The selection stays in place |
 | O, Q | Copy recognized text or the contents of a QR code |
 | Ctrl + C | Copy without saving |
 | Ctrl + S | Save with the configured capture actions |

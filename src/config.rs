@@ -144,7 +144,7 @@ pub struct Config {
     pub file: Option<usize>,
     pub text: Option<usize>,
     pub folder: PathBuf,
-    pub region: Option<crate::native::Rect>,
+    pub region: Option<crate::region::Remembered>,
     pub format: String,
     pub quality: u8,
     pub delay: u32,

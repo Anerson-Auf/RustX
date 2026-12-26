@@ -24,20 +24,120 @@ pub enum Finish {
     Scroll,
     Interval,
 }
+impl Finish {
+    pub fn live(self) -> bool {
+        matches!(
+            self,
+            Self::Video | Self::Gif | Self::Scroll | Self::Interval
+        )
+    }
+
+    fn allowed(self, file: bool, scene: &Scene) -> bool {
+        !self.live() || (!file && scene.plain())
+    }
+}
 pub struct Choice {
     pub scene: Scene,
     pub rect: Rect,
     pub action: Finish,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Remembered {
+    #[serde(flatten)]
+    pub rect: Rect,
+    #[serde(default)]
+    review: bool,
+}
+impl Choice {
+    pub fn remembered(&self) -> Remembered {
+        Remembered {
+            rect: self.rect,
+            review: !self.scene.plain(),
+        }
+    }
+}
+impl Remembered {
+    pub fn review_input(self, cursor: bool, delay: u32) -> Option<Input> {
+        self.review.then_some(Input::Review {
+            rect: self.rect,
+            cursor,
+            delay,
+        })
+    }
 }
 enum Drag {
     Draw(Mark),
     Move(Pt, Mark, Option<usize>),
     Resize(Pt, Mark),
 }
+enum Change {
+    Remove,
+    Restore(Mark),
+    Shift(usize, i32, i32),
+}
+#[derive(Default)]
+struct History {
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+}
+impl History {
+    fn add(&mut self, marks: &mut Vec<Mark>, mark: Mark) {
+        marks.push(mark);
+        self.undo.push(Change::Remove);
+        self.redo.clear();
+    }
+    fn moved(&mut self, marks: &[Mark], index: usize, before: &Mark) {
+        let from = before.bounds();
+        let to = marks[index].bounds();
+        if from == to {
+            return;
+        }
+        self.redo.clear();
+        // Selecting a patch and placing it for the first time form one operation.
+        if index + 1 == marks.len()
+            && matches!(self.undo.last(), Some(Change::Remove))
+            && matches!(before.tool, Tool::Lift(Some(r)) | Tool::Clone(Some(r)) if r == from)
+        {
+            return;
+        }
+        self.undo
+            .push(Change::Shift(index, from.x - to.x, from.y - to.y));
+    }
+    fn apply(&mut self, marks: &mut Vec<Mark>, redo: bool) {
+        let (source, dest) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        let Some(change) = source.pop() else { return };
+        dest.push(match change {
+            Change::Remove => Change::Restore(marks.pop().unwrap()),
+            Change::Restore(m) => {
+                marks.push(m);
+                Change::Remove
+            }
+            Change::Shift(index, dx, dy) => {
+                marks[index].shift(dx, dy);
+                Change::Shift(index, -dx, -dy)
+            }
+        });
+    }
+}
+
+fn image_coordinate(pos: i32, length: i32, zoom: f32, boundary: bool) -> i32 {
+    // The final screen pixel must reach the exclusive edge, also on downscaled files.
+    if boundary && pos > 0 && pos >= (length as f32 * zoom).round() as i32 - 1 {
+        length
+    } else {
+        ((pos as f32 / zoom).round() as i32).clamp(0, length - 1)
+    }
+}
+
 struct Selection {
     scene: Scene,
     preview: Option<Arc<RenderImage>>,
     desktop: Rect,
+    review: Option<Rect>,
     monitor: Rect,
     file: bool,
     tool: Tool,
@@ -49,7 +149,7 @@ struct Selection {
     default: Finish,
     color: u32,
     width: i32,
-    redo: Vec<Mark>,
+    history: History,
     hint: String,
     generation: u64,
     repainting: bool,
@@ -72,6 +172,11 @@ fn popup() -> WindowOptions {
 pub enum Input {
     File(std::path::PathBuf),
     Clipboard(Vec<u8>),
+    Review {
+        rect: Rect,
+        cursor: bool,
+        delay: u32,
+    },
 }
 impl Input {
     fn decode(self) -> anyhow::Result<image::RgbaImage> {
@@ -80,6 +185,14 @@ impl Input {
         limits.max_image_height = Some(16384);
         limits.max_alloc = Some(160_000_000);
         let img = match self {
+            Self::Review {
+                rect,
+                cursor,
+                delay,
+            } => {
+                let frame = crate::media::capture_frame(Some(rect), cursor, delay)?;
+                image::DynamicImage::ImageRgb8(frame)
+            }
             Self::File(path) => {
                 let (w, h) = image::image_dimensions(&path)?;
                 anyhow::ensure!(
@@ -121,6 +234,10 @@ pub fn select(
     let d = native::desktop();
     let m = native::monitor();
     let file = input.is_some();
+    let review = match &input {
+        Some(Input::Review { rect, .. }) => Some(*rect),
+        _ => None,
+    };
     let capture = cx.background_spawn(async move {
         if let Some(input) = input {
             return Ok(editor::render(input.decode()?));
@@ -168,11 +285,14 @@ pub fn select(
                                 marks: vec![],
                             },
                             desktop: pixels,
+                            review,
                             file,
                             monitor: m,
                             preview: None,
                             tool: if default == Finish::Pick {
                                 Tool::Pick
+                            } else if review.is_some() {
+                                Tool::Move
                             } else {
                                 Tool::Crop
                             },
@@ -180,12 +300,19 @@ pub fn select(
                             active: file,
                             focus,
                             done,
-                            quick,
+                            quick: quick && !file,
                             default,
                             color: 0xff512d,
                             width: 4,
-                            redo: vec![],
-                            hint: String::new(),
+                            history: History::default(),
+                            hint: if review.is_some() {
+                                tr!(
+                                    "New capture. Check sensitive details and redact again before saving.",
+                                    "Новый снимок. Проверьте данные и заново закройте их перед сохранением."
+                                ).into()
+                            } else {
+                                String::new()
+                            },
                             generation: 0,
                             repainting: false,
                             preview_bounds: None,
@@ -260,25 +387,19 @@ impl Selection {
         let d = self.desktop;
         let (x, y) = native::cursor();
         let (z, l, t) = self.layout();
+        let boundary = self.tool.selects()
+            || matches!(
+                self.tool,
+                Tool::Hide | Tool::Cut | Tool::Lift(_) | Tool::Clone(_)
+            )
+            || matches!(self.drag, Some(Drag::Resize(..)));
         (
-            (((x - d.x - l) as f32 / z).round() as i32).clamp(0, d.w - 1),
-            (((y - d.y - t) as f32 / z).round() as i32).clamp(0, d.h - 1),
+            image_coordinate(x - d.x - l, d.w, z, boundary),
+            image_coordinate(y - d.y - t, d.h, z, boundary),
         )
     }
     fn finish(&mut self, action: Finish, w: &mut Window) {
-        if self.file
-            && matches!(
-                action,
-                Finish::Video | Finish::Gif | Finish::Scroll | Finish::Interval
-            )
-        {
-            return;
-        }
-        if matches!(
-            action,
-            Finish::Video | Finish::Gif | Finish::Scroll | Finish::Interval
-        ) && (self.scene.crop.tool != Tool::Crop || !self.scene.marks.is_empty())
-        {
+        if !action.allowed(self.file, &self.scene) {
             self.hint = tr!(
                 "Live capture requires a rectangle without annotations",
                 "Для съёмки в реальном времени нужен прямоугольник без разметки"
@@ -291,8 +412,9 @@ impl Selection {
         if r.w < 2 || r.h < 2 {
             return;
         }
-        r.x += self.desktop.x;
-        r.y += self.desktop.y;
+        let origin = self.review.unwrap_or(self.desktop);
+        r.x += origin.x;
+        r.y += origin.y;
         let _ = self.done.try_send(Choice {
             scene: self.scene.clone(),
             rect: r,
@@ -300,18 +422,23 @@ impl Selection {
         });
         w.remove_window();
     }
-    fn needs_preview(&self) -> bool {
-        !self.scene.marks.is_empty() || self.scene.crop.tool != Tool::Crop
+    fn sample(&self, p: Pt) -> Option<u32> {
+        let preview = if self.repainting {
+            None
+        } else {
+            self.preview.as_deref()
+        };
+        self.scene.sample(p, preview)
     }
     fn refresh(&mut self, cx: &mut Cx) {
         self.generation += 1;
-        if (!self.needs_preview() || self.preview_bounds != Some(self.scene.crop.bounds()))
+        if (self.scene.plain() || self.preview_bounds != Some(self.scene.crop.bounds()))
             && let Some(img) = self.preview.take()
         {
             cx.drop_image(img, None);
         }
         cx.notify();
-        if self.repainting || !self.needs_preview() {
+        if self.repainting || self.scene.plain() {
             return;
         }
         self.repainting = true;
@@ -322,7 +449,7 @@ impl Selection {
                     .timer(std::time::Duration::from_millis(32))
                     .await;
                 let Ok(Some((generation, scene))) = weak.update(cx, |s, _| {
-                    if !s.needs_preview() {
+                    if s.scene.plain() {
                         s.repainting = false;
                         return None;
                     }
@@ -354,18 +481,8 @@ impl Selection {
     }
     fn undo(&mut self, redo: bool, cx: &mut Cx) {
         self.typing = false;
-        if redo {
-            if let Some(m) = self.redo.pop() {
-                self.scene.marks.push(m)
-            }
-        } else if let Some(m) = self.scene.marks.pop() {
-            self.redo.push(m)
-        } else {
-            self.active = self.file;
-            self.scene.crop.tool = Tool::Crop;
-            self.scene.crop.points = vec![(0, 0), (self.desktop.w, self.desktop.h)];
-            self.tool = Tool::Crop
-        }
+        self.hint.clear();
+        self.history.apply(&mut self.scene.marks, redo);
         self.refresh(cx)
     }
     fn begin(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Cx) {
@@ -375,7 +492,7 @@ impl Selection {
         let r = self.scene.crop.bounds();
         let inside = |r: Rect| p.0 >= r.x && p.1 >= r.y && p.0 <= r.x + r.w && p.1 <= r.y + r.h;
         if self.tool == Tool::Pick {
-            let value = self.scene.sample(p);
+            let Some(value) = self.sample(p) else { return };
             self.color = value;
             let color = format!("#{value:06X}");
             cx.write_to_clipboard(ClipboardItem::new_string(color.clone()));
@@ -451,8 +568,7 @@ impl Selection {
                 )
                 .into()
             }
-            self.scene.marks.push(m);
-            self.redo.clear();
+            self.history.add(&mut self.scene.marks, m);
             self.refresh(cx);
             return;
         }
@@ -463,7 +579,9 @@ impl Selection {
         let p = self.point();
         let Some(drag) = &mut self.drag else {
             if self.tool == Tool::Pick {
-                self.hint = format!("#{:06X}  ·  {}, {}", self.scene.sample(p), p.0, p.1);
+                self.hint = self
+                    .sample(p)
+                    .map_or_else(String::new, |rgb| format!("#{rgb:06X} ({}, {})", p.0, p.1));
                 cx.notify()
             }
             return;
@@ -506,7 +624,11 @@ impl Selection {
             return;
         }
         self.motion(cx);
-        if let Some(Drag::Draw(mut m)) = self.drag.take() {
+        let drag = self.drag.take();
+        if let Some(Drag::Move(_, before, Some(index))) = &drag {
+            self.history.moved(&self.scene.marks, *index, before);
+        }
+        if let Some(Drag::Draw(mut m)) = drag {
             let r = m.bounds();
             if m.tool.selects() {
                 if r.w < 2 || r.h < 2 {
@@ -518,7 +640,9 @@ impl Selection {
                 self.tool = Tool::Move;
                 if self.quick {
                     self.finish(self.default, w);
-                    return;
+                    if self.default.allowed(self.file, &self.scene) {
+                        return;
+                    }
                 }
             } else {
                 if matches!(m.tool, Tool::Lift(None) | Tool::Clone(None)) {
@@ -538,8 +662,7 @@ impl Selection {
                     )
                     .into();
                 }
-                self.scene.marks.push(m);
-                self.redo.clear();
+                self.history.add(&mut self.scene.marks, m);
             }
         }
         self.refresh(cx)
@@ -547,6 +670,10 @@ impl Selection {
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
         let key = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control;
+        if ctrl && self.drag.is_none() && matches!(key, "z" | "y") {
+            self.undo(key == "y" || e.keystroke.modifiers.shift, cx);
+            return;
+        }
         if self.typing {
             if matches!(key, "enter" | "escape") {
                 self.typing = false;
@@ -575,15 +702,15 @@ impl Selection {
         match key {
             "escape" => w.remove_window(),
             "enter" if self.default == Finish::Pick => {
-                let rgb = self.scene.sample(self.point());
+                let Some(rgb) = self.sample(self.point()) else {
+                    return;
+                };
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("#{rgb:06X}")));
                 self.finish(Finish::Pick, w)
             }
             "enter" => self.finish(self.default, w),
             "c" if ctrl => self.finish(Finish::Copy, w),
             "s" if ctrl => self.finish(Finish::Save, w),
-            "z" if ctrl => self.undo(e.keystroke.modifiers.shift, cx),
-            "y" if ctrl => self.undo(true, cx),
             "delete" | "backspace" => self.undo(false, cx),
             "tab" => self.tool = Tool::Crop,
             "o" => self.finish(Finish::Ocr, w),
@@ -810,12 +937,7 @@ impl Selection {
                 I::Save,
             ),
         ] {
-            if self.file
-                && matches!(
-                    a,
-                    Finish::Gif | Finish::Video | Finish::Interval | Finish::Scroll
-                )
-            {
+            if self.file && a.live() {
                 continue;
             }
             actions = actions.child(button(cx, n, i, self.default == a, move |s, w, _| {
@@ -1055,7 +1177,244 @@ impl Render for Selection {
 }
 #[cfg(test)]
 mod tests {
-    use super::Input;
+    use super::{
+        Choice, Finish, History, Input, Mark, Rect, Remembered, Scene, Tool, editor,
+        image_coordinate,
+    };
+
+    fn selection() -> Scene {
+        Scene {
+            frame: editor::render(image::RgbaImage::from_pixel(
+                100,
+                80,
+                image::Rgba([90, 68, 51, 255]),
+            )),
+            crop: Mark {
+                tool: Tool::Crop,
+                points: vec![(70, 60), (20, 10)],
+                text: String::new(),
+                color: 0,
+                width: 3,
+            },
+            marks: vec![],
+        }
+    }
+
+    #[test]
+    fn outer_pixel_reaches_exclusive_crop_and_redaction_edges() {
+        let mut scene = selection();
+        let last = (
+            image_coordinate(99, 100, 1., true),
+            image_coordinate(79, 80, 1., true),
+        );
+        scene.crop.points = vec![last, (0, 0)];
+        scene.marks.push(Mark {
+            tool: Tool::Hide,
+            ..scene.crop.clone()
+        });
+        let output = scene.flatten();
+        assert_eq!(output.dimensions(), (100, 80));
+        assert!(output.pixels().all(|p| p.0 == [16, 17, 20, 255]));
+        assert_eq!(image_coordinate(49, 100, 0.5, true), 100);
+        assert_eq!(image_coordinate(199, 100, 2., true), 100);
+        assert_eq!(image_coordinate(99, 100, 1., false), 99);
+        assert_eq!(image_coordinate(-1, 100, 1., true), 0);
+    }
+
+    #[test]
+    fn undo_move_and_redo_preserve_mask_order_and_crop() {
+        let mut s = selection();
+        let mut h = History::default();
+        let mask = Mark {
+            tool: Tool::Hide,
+            points: vec![(35, 25), (50, 40)],
+            ..s.crop.clone()
+        };
+        let crop = s.crop.bounds();
+        h.add(&mut s.marks, mask.clone());
+        h.add(
+            &mut s.marks,
+            Mark {
+                tool: Tool::Arrow,
+                points: vec![(53, 28), (60, 42)],
+                ..s.crop.clone()
+            },
+        );
+        let before = s.flatten();
+        s.marks[0].shift(4, 2);
+        h.moved(&s.marks, 0, &mask);
+        let after = s.flatten();
+        assert_ne!(before, after);
+        h.apply(&mut s.marks, false);
+        assert_eq!(s.marks.len(), 2);
+        assert_eq!(s.flatten(), before);
+        for _ in 0..3 {
+            h.apply(&mut s.marks, false);
+        }
+        assert!(s.marks.is_empty());
+        assert_eq!(s.crop.bounds(), crop);
+        for _ in 0..3 {
+            h.apply(&mut s.marks, true);
+        }
+        assert_eq!(s.flatten(), after);
+        h.apply(&mut s.marks, false);
+        s.marks[0].shift(1, 1);
+        h.moved(&s.marks, 0, &mask);
+        h.apply(&mut s.marks, true);
+        assert_eq!(s.marks[0].bounds().x, 36);
+    }
+
+    #[test]
+    fn patch_placement_undo_is_one_step_and_redo_preserves_redaction() {
+        let mut s = selection();
+        let mut h = History::default();
+        let mark = Mark {
+            tool: Tool::Hide,
+            points: vec![(25, 16), (35, 26)],
+            ..s.crop.clone()
+        };
+        h.add(&mut s.marks, mark.clone());
+        let masked = s.flatten();
+        for tool in [
+            Tool::Lift(Some(mark.bounds())),
+            Tool::Clone(Some(mark.bounds())),
+        ] {
+            let patch = Mark {
+                tool,
+                ..mark.clone()
+            };
+            h.add(&mut s.marks, patch.clone());
+            s.marks[1].shift(20, 0);
+            h.moved(&s.marks, 1, &patch);
+            let moved = s.flatten();
+            assert_eq!(moved[(26, 7)].0, [16, 17, 20, 255]);
+            h.apply(&mut s.marks, false);
+            assert_eq!(s.marks.len(), 1);
+            assert_eq!(s.flatten(), masked);
+            h.apply(&mut s.marks, true);
+            assert_eq!(s.flatten(), moved);
+            h.apply(&mut s.marks, false);
+        }
+    }
+
+    #[test]
+    fn cancellation_keeps_previous_region_and_restores_only_visible_windows() {
+        let rect = Rect {
+            x: -180,
+            y: 120,
+            w: 50,
+            h: 50,
+        };
+        let mut choice = Choice {
+            scene: selection(),
+            rect,
+            action: Finish::Save,
+        };
+        choice.scene.crop.tool = Tool::Oval;
+        let mut last = None;
+        crate::selection_finished(&mut last, Some(&choice), false, || panic!(), || panic!());
+        let previous = last.unwrap();
+        let mut shown = false;
+        crate::selection_finished(&mut last, None, true, || shown = true, || panic!());
+        assert!(shown);
+        assert_eq!(last, Some(previous));
+        crate::selection_finished(&mut last, None, false, || panic!(), || panic!());
+        assert_eq!(last, Some(previous));
+
+        choice.scene.crop.tool = Tool::Crop;
+        choice.rect.x = 0;
+        for action in [Finish::Video, Finish::Gif, Finish::Scroll, Finish::Interval] {
+            choice.action = action;
+            let mut minimized = false;
+            crate::selection_finished(
+                &mut last,
+                Some(&choice),
+                true,
+                || panic!(),
+                || minimized = true,
+            );
+            assert!(minimized);
+            assert_eq!(last, Some(previous));
+        }
+    }
+
+    #[test]
+    fn repeat_keeps_coordinates_but_reviews_new_pixels_before_export() {
+        let rect = Rect {
+            x: -180,
+            y: 120,
+            w: 50,
+            h: 50,
+        };
+        let mut choice = Choice {
+            scene: selection(),
+            rect,
+            action: Finish::Save,
+        };
+        let plain = choice.remembered();
+        assert!(plain.review_input(true, 3).is_none());
+        let old: Remembered = serde_json::from_value(serde_json::to_value(rect).unwrap()).unwrap();
+        assert_eq!(plain, old);
+
+        for tool in [Tool::Oval, Tool::Lasso, Tool::Hide, Tool::Cut, Tool::Arrow] {
+            choice.scene = selection();
+            if tool.selects() {
+                choice.scene.crop.tool = tool;
+            } else {
+                choice.scene.marks.push(Mark {
+                    tool,
+                    text: "do not persist".into(),
+                    ..choice.scene.crop.clone()
+                });
+            }
+            let last = choice.remembered();
+            let json = serde_json::to_value(last).unwrap();
+            assert_eq!(
+                json,
+                serde_json::json!({"x":-180, "y":120, "w":50, "h":50, "review":true})
+            );
+            let saved = serde_json::from_value::<Remembered>(json).unwrap();
+            for selection in [last, saved] {
+                assert!(matches!(selection.review_input(true, 3),
+                    Some(Input::Review { rect: r, cursor: true, delay: 3 }) if r == rect));
+            }
+        }
+    }
+
+    #[test]
+    fn live_actions_accept_only_clean_screen_rectangles() {
+        for action in [Finish::Video, Finish::Gif, Finish::Scroll, Finish::Interval] {
+            let mut s = selection();
+            assert!(action.allowed(false, &s));
+            assert!(!action.allowed(true, &s));
+            for shape in [Tool::Oval, Tool::Lasso] {
+                s.crop.tool = shape;
+                assert!(!action.allowed(false, &s));
+            }
+            s.crop.tool = Tool::Crop;
+            let mut h = History::default();
+            for tool in [
+                Tool::Hide,
+                Tool::Cut,
+                Tool::Arrow,
+                Tool::Blur,
+                Tool::Clone(Some(s.crop.bounds())),
+            ] {
+                h.add(
+                    &mut s.marks,
+                    Mark {
+                        tool,
+                        ..s.crop.clone()
+                    },
+                );
+                assert!(!action.allowed(false, &s));
+                assert!(Finish::Save.allowed(false, &s));
+                h.apply(&mut s.marks, false);
+                assert!(action.allowed(false, &s));
+            }
+        }
+    }
+
     #[test]
     fn decode_clipboard_image() {
         let mut buffer = std::io::Cursor::new(Vec::new());

@@ -23,6 +23,7 @@ use gpui_kit::{
     component::{Theme, ThemeMode, TitleBar},
     *,
 };
+#[cfg(feature = "visual-tests")]
 use native::Rect;
 use std::{path::PathBuf, time::Duration};
 
@@ -34,6 +35,26 @@ enum Page {
     Settings,
 }
 type Cx<'a> = Context<'a, Shell>;
+
+fn selection_finished(
+    last: &mut Option<region::Remembered>,
+    choice: Option<&region::Choice>,
+    restore: bool,
+    show: impl FnOnce(),
+    minimize: impl FnOnce(),
+) {
+    let live = choice.is_some_and(|c| c.action.live());
+    if let Some(c) = choice
+        && !live
+        && c.action != region::Finish::Pick
+    {
+        *last = Some(c.remembered());
+    }
+    if restore {
+        if live { minimize() } else { show() }
+    }
+}
+
 struct Shell {
     config: Config,
     locked: bool,
@@ -41,7 +62,7 @@ struct Shell {
     status: String,
     error: bool,
     busy: bool,
-    last: Option<Rect>,
+    last: Option<region::Remembered>,
     sources: Option<Vec<native::CaptureSource>>,
     recording: Option<media::Recording>,
     inputs: Vec<String>,
@@ -468,11 +489,7 @@ impl Shell {
             let _ = weak.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok(Some(choice)) => {
-                        let last = s.last;
-                        s.finish_region(choice, None, cx);
-                        s.last = last
-                    }
+                    Ok(Some(choice)) => s.finish_region(choice, None, false, cx),
                     Ok(None) => s.message(tr!("Editor closed", "Редактор закрыт"), cx),
                     Err(e) => s.fail(e, cx),
                 }
@@ -566,13 +583,17 @@ impl Shell {
                     | "ScanQR"
                     | "ColorPicker"
             );
+        let mut review = None;
         let target = match job {
             "LastRegion" | "CustomRegion" => match if job == "LastRegion" {
                 self.last
             } else {
                 self.config.region
             } {
-                Some(r) => Some(r),
+                Some(saved) => {
+                    review = saved.review_input(self.config.cursor, self.config.delay);
+                    Some(saved.rect)
+                }
                 None => {
                     self.fail(
                         tr!(
@@ -589,7 +610,7 @@ impl Shell {
             _ => Some(native::desktop()),
         };
         let restore = native::hide(self.window);
-        if region {
+        if region || review.is_some() {
             let action = match job {
                 "ScrollingCapture" => region::Finish::Scroll,
                 "AutoCapture" => region::Finish::Interval,
@@ -607,41 +628,25 @@ impl Shell {
                 self.config.quick,
                 self.config.cursor,
                 self.config.delay,
-                None,
+                review,
             );
             self.busy = true;
             cx.spawn(async move |weak, cx| {
                 let result = select.await;
                 let _ = weak.update(cx, move |s, cx| {
                     s.busy = false;
+                    let id = s.window;
+                    selection_finished(
+                        &mut s.last,
+                        result.as_ref().ok().and_then(Option::as_ref),
+                        restore,
+                        || native::show(id),
+                        || native::minimize(id),
+                    );
                     match result {
-                        Ok(Some(choice)) => {
-                            if restore {
-                                if matches!(
-                                    choice.action,
-                                    region::Finish::Video
-                                        | region::Finish::Gif
-                                        | region::Finish::Scroll
-                                        | region::Finish::Interval
-                                ) {
-                                    native::minimize(s.window)
-                                } else {
-                                    native::show(s.window)
-                                }
-                            }
-                            s.finish_region(choice, profile, cx)
-                        }
-                        other => {
-                            if restore {
-                                native::show(s.window)
-                            }
-                            match other {
-                                Err(e) => s.fail(e, cx),
-                                _ => {
-                                    s.message(tr!("Selection cancelled", "Выделение отменено"), cx)
-                                }
-                            }
-                        }
+                        Ok(Some(choice)) => s.finish_region(choice, profile, restore, cx),
+                        Err(e) => s.fail(e, cx),
+                        Ok(None) => s.message(tr!("Selection cancelled", "Выделение отменено"), cx),
                     }
                 });
             })
@@ -663,17 +668,21 @@ impl Shell {
             move |s, path, cx| s.add(path, profile, false, false, cx),
         )
     }
-    fn finish_region(&mut self, choice: region::Choice, profile: Option<usize>, cx: &mut Cx) {
+    fn finish_region(
+        &mut self,
+        choice: region::Choice,
+        profile: Option<usize>,
+        restore: bool,
+        cx: &mut Cx,
+    ) {
         use region::Finish::*;
+        let remembered = choice.remembered();
         let region::Choice {
             scene,
             rect,
             action,
         } = choice;
-        if action != Pick {
-            self.last = Some(rect);
-        }
-        let mut cfg = self.config.clone();
+        let cfg = self.config.clone();
         match action {
             Pick => {}
             Scroll | Interval => {
@@ -687,10 +696,15 @@ impl Shell {
                         } else {
                             sequence::interval(rect, &cfg)
                         };
-                        native::show(id);
+                        if restore {
+                            native::show(id);
+                        }
                         res
                     },
-                    Self::local_files,
+                    move |s, paths, cx| {
+                        s.last = Some(remembered);
+                        s.local_files(paths, cx)
+                    },
                 )
             }
             Ocr | ScanQr => self.run(
@@ -711,17 +725,26 @@ impl Shell {
             ),
             Video | Gif => {
                 if self.recording.is_some() {
+                    if restore {
+                        native::show(self.window)
+                    }
                     self.fail(tr!("Already recording", "Уже идёт запись"), cx);
                     return;
                 }
+                let id = self.window;
                 self.run(
                     tr!("Starting recording…", "Запускаю запись…"),
                     cx,
                     move || {
                         std::thread::sleep(Duration::from_millis(220));
-                        media::Recording::start(rect, &cfg, action == Gif)
+                        let rec = media::Recording::start(rect, &cfg, action == Gif);
+                        if restore && rec.is_err() {
+                            native::show(id);
+                        }
+                        rec
                     },
                     move |s, rec, cx| {
+                        s.last = Some(remembered);
                         s.recording_profile = profile;
                         s.recording = Some(rec);
                         s.message(
@@ -767,20 +790,7 @@ impl Shell {
             Save | Upload => self.run(
                 tr!("Saving…", "Сохраняю…"),
                 cx,
-                move || {
-                    let rgba = scene.flatten();
-                    if scene.crop.tool != editor::Tool::Crop
-                        || scene
-                            .marks
-                            .iter()
-                            .any(|m| matches!(m.tool, editor::Tool::Cut | editor::Tool::Lift(_)))
-                    {
-                        cfg.format = "PNG".to_string();
-                        media::save_alpha(rgba, &cfg)
-                    } else {
-                        media::save(image::DynamicImage::ImageRgba8(rgba).into_rgb8(), &cfg)
-                    }
-                },
+                move || media::save_scene(&scene, &cfg),
                 move |s, path, cx| {
                     s.add(path, profile, false, action == Upload, cx);
                 },
