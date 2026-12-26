@@ -295,6 +295,7 @@ mod tests {
     fn old_bindings_inherit_changes_and_do_not_copy_secrets() {
         let mut cfg:Config=serde_json::from_value(json!({"keys":[{"keys":"Alt, F6","job":"PrintScreen","profile":null}],"format":"JPEG","profiles":[{"RequestURL":"https://example.org/"}],"image":0})).unwrap();
         cfg.history.push(Entry {
+            related: Default::default(),
             path: "test.png".into(),
             url: None,
             when: "".into(),

@@ -14,6 +14,7 @@ image = { version = "0.25", default-features = false, features = ["png","jpeg","
 reqwest = { version = "0.12", default-features = false, features = ["blocking","native-tls","multipart","json"] }
 chrono = "0.4"
 regex = "1"
+roxmltree = "0.21"
 ring = "0.17"
 semver = "1"
 dirs = "6"

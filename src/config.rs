@@ -184,6 +184,8 @@ impl Profile {
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Entry {
+    #[serde(default)]
+    pub related: crate::upload::Related,
     pub path: PathBuf,
     pub url: Option<String>,
     pub when: String,

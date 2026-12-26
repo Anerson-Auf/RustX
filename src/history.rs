@@ -94,7 +94,12 @@ impl Item {
             .and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S").ok())
             .map(|date| date.format("%d.%m.%Y  %H:%M").to_string())
             .unwrap_or_else(|| "ShareX".into());
-        Some(Entry { path, url, when })
+        Some(Entry {
+            path,
+            url,
+            when,
+            related: Default::default(),
+        })
     }
 }
 struct Recent;

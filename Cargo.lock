@@ -6560,6 +6560,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ring",
+ "roxmltree",
  "rqrr",
  "semver",
  "serde",

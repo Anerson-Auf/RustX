@@ -384,6 +384,49 @@ impl Shell {
                         .child(muted(item.when.clone())),
                 );
             if let Some(url) = item.url.clone() {
+                for (kind, name, link, glyph) in [
+                    (
+                        "thumbnail-url",
+                        tr!("Copy thumbnail link", "Копировать ссылку на миниатюру"),
+                        &item.related.thumbnail,
+                        I::Image,
+                    ),
+                    (
+                        "delete-url",
+                        tr!(
+                            "Copy private deletion link",
+                            "Копировать приватную ссылку на удаление"
+                        ),
+                        &item.related.deletion,
+                        I::Link2,
+                    ),
+                ] {
+                    if let Some(link) = link.clone() {
+                        r = r.child(
+                            tool(cx, (kind, i), name, glyph, move |s, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
+                                s.message(
+                                    if kind == "delete-url" {
+                                        tr!(
+                                            "Private deletion link copied · do not share",
+                                            "Приватная ссылка на удаление в буфере · не публикуйте"
+                                        )
+                                    } else {
+                                        tr!("Thumbnail link copied", "Ссылка на миниатюру в буфере")
+                                    },
+                                    cx,
+                                )
+                            })
+                            .text_color(rgb(
+                                if kind == "delete-url" {
+                                    0xff8585
+                                } else {
+                                    MUTED
+                                },
+                            )),
+                        )
+                    }
+                }
                 r = r.child(
                     tool(
                         cx,

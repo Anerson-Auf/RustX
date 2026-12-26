@@ -484,6 +484,7 @@ impl Shell {
             self.config.history.insert(
                 0,
                 Entry {
+                    related: Default::default(),
                     when: chrono::Local::now().format("%d.%m  %H:%M").to_string(),
                     path,
                     url: None,
@@ -938,6 +939,7 @@ impl Shell {
         self.config.history.insert(
             0,
             Entry {
+                related: Default::default(),
                 when: chrono::Local::now().format("%d.%m  %H:%M").to_string(),
                 path: path.clone(),
                 url: None,
@@ -1058,11 +1060,13 @@ impl Shell {
                 };
                 upload::send(&profile, data)
             },
-            move |s, url, cx| {
+            move |s, uploaded, cx| {
+                let url = uploaded.url;
                 if let Some(file) = path
                     && let Some(row) = s.config.history.iter_mut().find(|r| r.path == file)
                 {
                     row.url = Some(url.clone());
+                    row.related = uploaded.related;
                     s.save(cx);
                 }
                 if copy_url {
