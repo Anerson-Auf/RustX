@@ -16,6 +16,7 @@ pub(super) fn configurable(job: &str) -> bool {
                 | "ImageEditorFromClipboard"
                 | "ScrollingCapture"
                 | "AutoCapture"
+                | "StartAutoCapture"
         )
 }
 impl Shell {
@@ -32,7 +33,10 @@ impl Shell {
         let common = tr!("Default", "Общее");
         let recorder = crate::jobs::Recorder::from_job(&key.job);
         let video = recorder.is_some();
-        let sequence = matches!(key.job.as_str(), "ScrollingCapture" | "AutoCapture");
+        let sequence = matches!(
+            key.job.as_str(),
+            "ScrollingCapture" | "AutoCapture" | "StartAutoCapture"
+        );
         let editor = matches!(key.job.as_str(), "ImageEditor" | "ImageEditorFromClipboard");
         let header = row()
             .child(btn(

@@ -211,7 +211,8 @@ pub struct Config {
     pub record_ms: u32,
     pub quick: bool,
     pub count: u8,
-    pub interval: u8,
+    pub interval: f64,
+    pub series_region: Option<crate::native::Rect>,
     pub copy: bool,
     pub copy_url: bool,
     pub auto: bool,
@@ -243,7 +244,8 @@ impl Default for Config {
             record_ms: 0,
             quick: false,
             count: 5,
-            interval: 3,
+            interval: 3.0,
+            series_region: None,
             copy: true,
             copy_url: true,
             auto: false,
@@ -595,6 +597,12 @@ impl Config {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
+                if let Some(seconds) = v["AutoCaptureRepeatTime"].as_f64() {
+                    self.interval = (seconds.clamp(1.0, 86400.0) * 1000.0).round() / 1000.0;
+                }
+                if let Some(area) = v.get("AutoCaptureRegion") {
+                    self.series_region = crate::workflow::rectangle(area).map(|r| r.rect);
+                }
                 let global = Workflow::import(t, true, &mut skipped);
                 upload |= global.upload == Some(true);
                 global.apply(&mut self);
@@ -728,6 +736,40 @@ mod tests {
         let (reloaded, _) = Config::default().import(&path).unwrap();
         assert_eq!(reloaded.profiles[0].0, account.0);
         assert_eq!(reloaded.file, None);
+    }
+    #[test]
+    fn sharex_series_and_recording_controls_are_independent() {
+        let keys = [
+            "PauseScreenRecording",
+            "AbortScreenRecording",
+            "StartAutoCapture",
+            "StopAutoCapture",
+        ];
+        let hotkeys: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                json!({
+                    "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
+                    "TaskSettings":{"Job":name}
+                })
+            })
+            .collect();
+        let app = json!({"DefaultTaskSettings":{},"AutoCaptureRegion":"-300, 10, 230, 120","AutoCaptureRepeatTime":2.375});
+        let (cfg, _) = Config::default()
+            .merge(vec![app, json!({"Hotkeys":hotkeys})])
+            .unwrap();
+        assert_eq!(
+            cfg.keys.iter().map(|k| k.job.as_str()).collect::<Vec<_>>(),
+            keys
+        );
+        let plan = cfg.snapshot(Some(&cfg.keys[2]));
+        assert_eq!(plan.series_region.unwrap().x, -300);
+        assert!(plan.region.is_none());
+        assert_eq!(plan.interval, 2.375);
+        assert!(!plan.auto);
+        let old: Config = serde_json::from_str(r#"{"interval":5}"#).unwrap();
+        assert_eq!(old.interval, 5.0);
     }
     #[test]
     fn sharex_aliases_presets_and_broken_file_routes() {

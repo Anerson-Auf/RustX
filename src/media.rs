@@ -6,7 +6,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{BufRead, BufReader, BufWriter, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -221,26 +221,19 @@ pub struct Recording {
     child: Child,
     path: PathBuf,
     started: Instant,
+    progress: Option<thread::JoinHandle<Duration>>,
 }
 impl Recording {
-    pub fn elapsed(&self) -> u64 {
-        self.started.elapsed().as_secs()
-    }
-    pub fn pid(&self) -> u32 {
-        self.child.id()
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
     }
     pub fn finished(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
     }
-    pub fn start(rect: Rect, cfg: &Config, gif: bool) -> Result<Self> {
-        let path = output(&cfg.folder, if gif { "gif" } else { "mp4" })?;
-        let cmd = Self::input(rect, cfg, gif);
-        Self::encode(cmd, path, gif, !gif && cfg.audio.is_some(), cfg.record_ms)
-    }
-    fn input(rect: Rect, cfg: &Config, gif: bool) -> Command {
+    pub fn input(rect: Rect, cfg: &Config, gif: bool) -> Command {
         let size = format!("{}x{}", rect.w, rect.h);
         let mut cmd = Command::new("ffmpeg.exe");
-        cmd.creation_flags(0x08000000).args([
+        cmd.creation_flags(0x08000000 | 0x4000).args([
             "-hide_banner",
             "-loglevel",
             "error",
@@ -267,23 +260,19 @@ impl Recording {
         ]);
         let audio = cfg.audio.as_ref().filter(|_| !gif);
         if let Some(device) = audio {
-            cmd.args([
-                "-thread_queue_size",
-                "64",
-                "-f",
-                "dshow",
-                "-i",
-                &format!("audio={device}"),
-            ]);
+            cmd.args(["-f", "dshow", "-i", &format!("audio={device}")]);
         }
         cmd
     }
-    fn encode(mut cmd: Command, path: PathBuf, gif: bool, audio: bool, limit: u32) -> Result<Self> {
+    pub fn encode(
+        mut cmd: Command,
+        path: PathBuf,
+        gif: bool,
+        audio: bool,
+        limit: u32,
+    ) -> Result<Self> {
         if limit > 0 {
-            cmd.args([
-                "-t",
-                &format!("{:.3}", limit.clamp(1000, 3_600_000) as f64 / 1000.),
-            ]);
+            cmd.args(["-t", &format!("{:.3}", limit.min(3_600_000) as f64 / 1000.)]);
         }
         if audio && !gif {
             cmd.args([
@@ -302,6 +291,9 @@ impl Recording {
                 "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-c:v",
                 "libx264",
+                // Keep decode and presentation timestamps aligned at pause boundaries.
+                "-bf",
+                "0",
                 "-preset",
                 "veryfast",
                 "-crf",
@@ -314,30 +306,52 @@ impl Recording {
         }
         let started = Instant::now();
         let mut child = cmd
+            .args(["-nostats", "-progress", "pipe:1"])
             .arg(&path)
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .spawn()
             .context(tr!(
                 "Install FFmpeg and add it to PATH",
                 "Установите FFmpeg и добавьте его в PATH"
             ))?;
+        let pipe = child.stdout.take().unwrap();
+        let mut recording = Self {
+            child,
+            path,
+            started,
+            progress: None,
+        };
+        // Use the media clock for the next segment's time budget. Startup and
+        // encoder drain time must not consume the user's recording limit.
+        recording.progress = Some(
+            thread::Builder::new()
+                .name("ffmpeg-progress".into())
+                .spawn(move || {
+                    let micros = BufReader::new(pipe)
+                        .lines()
+                        .map_while(Result::ok)
+                        .filter_map(|line| line.strip_prefix("out_time_us=")?.parse::<u64>().ok())
+                        .max()
+                        .unwrap_or_default();
+                    Duration::from_micros(micros)
+                })?,
+        );
         thread::sleep(Duration::from_millis(350));
         ensure!(
-            child.try_wait()?.is_none(),
+            recording
+                .child
+                .try_wait()?
+                .is_none_or(|status| status.success()),
             tr!(
                 "FFmpeg could not start recording",
                 "FFmpeg не смог начать запись"
             )
         );
-        Ok(Self {
-            child,
-            path,
-            started,
-        })
+        Ok(recording)
     }
-    pub fn stop(mut self) -> Result<PathBuf> {
+    pub fn stop(mut self) -> Result<(PathBuf, Duration)> {
         if let Some(mut pipe) = self.child.stdin.take() {
             let _ = pipe.write_all(b"q\n");
         }
@@ -348,7 +362,8 @@ impl Recording {
                     status.success() && File::open(&self.path)?.metadata()?.len() > 0,
                     tr!("Recording was not saved", "Запись не сохранена")
                 );
-                return Ok(self.path.clone());
+                let elapsed = self.progress.take().unwrap().join().unwrap_or_default();
+                return Ok((self.path.clone(), elapsed));
             }
             ensure!(
                 start.elapsed() < Duration::from_secs(12),
@@ -545,14 +560,14 @@ mod tests {
             let mut rec =
                 Recording::encode(cmd, path, gif, audio, if gif { 1000 } else { 0 }).unwrap();
             if gif {
-                while !rec.finished() && rec.elapsed() < 4 {
+                while !rec.finished() && rec.elapsed() < Duration::from_secs(4) {
                     thread::sleep(Duration::from_millis(100))
                 }
                 assert!(rec.finished());
             } else {
                 thread::sleep(Duration::from_millis(650));
             }
-            let saved = rec.stop().unwrap();
+            let (saved, _) = rec.stop().unwrap();
             let out = fs::read(&saved).unwrap();
             let cfg = Config {
                 folder: dir.path().to_path_buf(),

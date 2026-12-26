@@ -123,6 +123,8 @@ fn label(job: &str) -> &'static str {
         "ScreenRecorderGIF" => tr!("Record GIF", "Запись GIF"),
         "ScrollingCapture" => tr!("Scrolling capture", "Длинный снимок"),
         "AutoCapture" => tr!("Timed captures", "Серия"),
+        "StartAutoCapture" => tr!("Start timed captures", "Начать серию снимков"),
+        "StopAutoCapture" => tr!("Stop timed captures", "Остановить серию"),
         "OCR" => tr!("Text recognition", "Распознавание текста"),
         "PinToScreen" => tr!("Pin to screen", "Закрепление"),
         "ScreenRecorder" => tr!("Record MP4", "Запись MP4"),
@@ -133,6 +135,8 @@ fn label(job: &str) -> &'static str {
         "StartScreenRecorder" => tr!("Start MP4", "Начать MP4"),
         "StartScreenRecorderGIF" => tr!("Start GIF", "Начать GIF"),
         "StopScreenRecording" => tr!("Stop recording", "Остановить запись"),
+        "PauseScreenRecording" => tr!("Pause / resume recording", "Пауза / продолжение записи"),
+        "AbortScreenRecording" => tr!("Discard recording…", "Удалить запись…"),
         "PinToScreenFromClipboard" => tr!("Pin clipboard image", "Закрепить из буфера"),
         "PinToScreenFromFile" => tr!("Pin image file", "Закрепить из файла"),
         "PinToScreenCloseAll" => tr!("Close all pins", "Закрыть закреплённые"),
@@ -244,12 +248,10 @@ impl Shell {
             ("ActiveWindow", I::AppWindow),
             ("ScreenRecorder", I::Video),
         ] {
-            let recording = job == "ScreenRecorder" && self.recording.is_some();
-            let text = if recording {
-                tr!("Stop", "Стоп")
-            } else {
-                label(job)
-            };
+            if job == "ScreenRecorder" && self.recording.is_some() {
+                continue;
+            }
+            let text = label(job);
             let keys = self
                 .config
                 .keys
@@ -266,16 +268,10 @@ impl Shell {
                 .gap_1()
                 .bg(rgb(PANEL))
                 .text_color(rgb(TEXT))
-                .child(
-                    row()
-                        .child(icon(if recording { I::Square } else { i }))
-                        .child(text),
-                )
+                .child(row().child(icon(i)).child(text))
                 .child(div().text_size(px(12.)).truncate().opacity(0.8).child(keys));
             actions = actions.child(if job == "RectangleRegion" {
                 primary(b)
-            } else if recording {
-                b.bg(rgb(0x862829))
             } else {
                 b
             })
@@ -297,9 +293,11 @@ impl Shell {
                 I::Ellipsis,
                 |s, cx| s.choose_source(cx),
             ))
-            .child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
-                s.capture("ScreenRecorderGIF", None, cx)
-            }))
+            .when(self.recording.is_none(), |row| {
+                row.child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
+                    s.capture("ScreenRecorderGIF", None, cx)
+                }))
+            })
             .child(tool(
                 cx,
                 "scroll",
@@ -1299,17 +1297,39 @@ impl Shell {
                                 I::Timer,
                                 |s, cx| {
                                     s.config.interval = match s.config.interval {
-                                        1 => 3,
-                                        3 => 5,
-                                        5 => 10,
-                                        10 => 30,
-                                        _ => 1,
+                                        1.0 => 3.0,
+                                        3.0 => 5.0,
+                                        5.0 => 10.0,
+                                        10.0 => 30.0,
+                                        30.0 => 60.0,
+                                        _ => 1.0,
                                     };
                                     s.save(cx)
                                 },
                             )),
                     ),
             )
+            .when_some(c.series_region, |body, rect| {
+                body.child(
+                    line()
+                        .flex_wrap()
+                        .child(tr!("Timed capture area", "Область серии"))
+                        .child(muted(format!(
+                            "{} × {}  ·  {}, {}",
+                            rect.w, rect.h, rect.x, rect.y
+                        )))
+                        .child(btn(
+                            cx,
+                            "clear-series",
+                            tr!("Clear", "Сбросить"),
+                            I::X,
+                            |s, cx| {
+                                s.config.series_region = None;
+                                s.save(cx)
+                            },
+                        )),
+                )
+            })
             .child(toggle(
                 cx,
                 tr!("Save selection on release", "Сразу сохранять выделение"),
@@ -1394,7 +1414,10 @@ impl Shell {
             );
             if !c.profiles.is_empty()
                 && (workflow_panel::configurable(&key.job) || key.job == "FileUpload")
-                && !matches!(key.job.as_str(), "AutoCapture" | "ScrollingCapture")
+                && !matches!(
+                    key.job.as_str(),
+                    "AutoCapture" | "StartAutoCapture" | "ScrollingCapture"
+                )
             {
                 let profile = key
                     .profile
@@ -1599,7 +1622,8 @@ impl Render for Shell {
                 }),
             ));
         }
-        let compact = w.viewport_size().width < px(705.);
+        let compact =
+            w.viewport_size().width < px(if self.recording.is_some() { 810. } else { 705. });
         let mut nav = row().px_3().py_2().gap_1();
         for (page, name, i) in [
             (Page::Capture, tr!("Capture", "Захват"), I::Camera),
@@ -1623,7 +1647,10 @@ impl Render for Shell {
                         s.confirm = None;
                         s.message("", cx)
                     };
-                    if compact && matches!(page, Page::Tools | Page::Settings) {
+                    if compact
+                        && (self.recording.is_some()
+                            || matches!(page, Page::Tools | Page::Settings))
+                    {
                         tool(cx, name, name, i, click)
                     } else {
                         btn(cx, name, name, i, click)
@@ -1637,7 +1664,18 @@ impl Render for Shell {
             )
         }
         nav = nav.child(div().flex_1());
-        if let Some(v) = self.update.clone().filter(|_| self.recording.is_none()) {
+        if self.series.is_some() && self.recording.is_none() {
+            nav = nav.child(
+                btn(
+                    cx,
+                    "stop-series",
+                    tr!("Stop timer", "Стоп"),
+                    I::Square,
+                    |s, cx| s.capture("StopAutoCapture", None, cx),
+                )
+                .text_color(rgb(0xff7777)),
+            );
+        } else if let Some(v) = self.update.clone().filter(|_| self.recording.is_none()) {
             nav = nav
                 .child(primary(btn(
                     cx,
@@ -1670,18 +1708,61 @@ impl Render for Shell {
                     },
                 ))
         } else if let Some(recording) = &self.recording {
-            let seconds = recording.elapsed();
+            let seconds = recording.seconds;
             let timer = format!("{:02}:{:02}", seconds / 60, seconds % 60);
-            nav = nav.child(
-                btn(
-                    cx,
-                    "stop",
-                    tr_format!("Stop · {timer}", "Стоп · {timer}"),
-                    I::Square,
-                    |s, cx| s.capture("ScreenRecorder", None, cx),
-                )
-                .text_color(rgb(0xff7777)),
-            )
+            if recording.pending {
+                nav = nav.child(icon(I::Clock)).child(muted(timer));
+            } else if recording.confirm {
+                nav = nav
+                    .child(muted(tr!("Discard recording?", "Удалить запись?")))
+                    .child(btn(
+                        cx,
+                        "keep",
+                        tr!("Keep", "Оставить"),
+                        I::Undo2,
+                        |s, cx| s.recording_action("KeepRecording", cx),
+                    ))
+                    .child(
+                        btn(
+                            cx,
+                            "discard",
+                            tr!("Delete", "Удалить"),
+                            I::Trash,
+                            |s, cx| s.recording_action("ConfirmDiscard", cx),
+                        )
+                        .text_color(rgb(0xff7777)),
+                    );
+            } else {
+                let (name, i) = if recording.paused {
+                    (tr!("Resume", "Продолжить"), I::Play)
+                } else {
+                    (tr!("Pause", "Пауза"), I::Pause)
+                };
+                nav = nav
+                    .child(
+                        btn(cx, "pause", name, i, |s, cx| {
+                            s.capture("PauseScreenRecording", None, cx)
+                        })
+                        .when(recording.paused, |b| b.text_color(rgb(ORANGE))),
+                    )
+                    .child(
+                        btn(
+                            cx,
+                            "stop",
+                            tr_format!("Save · {timer}", "Сохранить · {timer}"),
+                            I::Square,
+                            |s, cx| s.capture("StopScreenRecording", None, cx),
+                        )
+                        .text_color(rgb(0xff7777)),
+                    )
+                    .child(tool(
+                        cx,
+                        "abort",
+                        label("AbortScreenRecording"),
+                        I::Trash,
+                        |s, cx| s.capture("AbortScreenRecording", None, cx),
+                    ));
+            }
         } else {
             nav = nav.child(muted(tr_format!(
                 "{}   ·   {} s",
@@ -1770,6 +1851,9 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        if let Some(rec) = &mut s.recording {
+                            rec.confirm = false;
+                        }
                         s.job_group = None;
                         s.confirm = None;
                         s.workflow_key = None;

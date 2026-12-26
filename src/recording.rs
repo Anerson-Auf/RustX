@@ -1,0 +1,450 @@
+use crate::{
+    Cx, Shell,
+    config::Config,
+    media::{self, Recording},
+    native::{self, Rect},
+    region::Remembered,
+};
+use anyhow::{Context, Result, ensure};
+use std::{
+    fs,
+    io::Write,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Pause,
+    Resume,
+    Save,
+    Discard,
+}
+
+pub enum Event {
+    Running,
+    Tick(u64),
+    Paused(u64),
+    Done(Result<Option<PathBuf>>),
+}
+
+pub struct Controls {
+    tx: SyncSender<Action>,
+    pub paused: bool,
+    pub confirm: bool,
+    pub pending: bool,
+    pub seconds: u64,
+}
+
+impl Controls {
+    pub fn start(
+        rect: Rect,
+        cfg: Arc<Config>,
+        gif: bool,
+    ) -> Result<(Self, async_channel::Receiver<Event>)> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let (events, stream) = async_channel::bounded(4);
+        thread::Builder::new()
+            .name("recording".into())
+            .spawn(move || {
+                let result = Parts::new(&cfg.folder, gif).and_then(|mut parts| {
+                    parts
+                        .run(
+                            &rx,
+                            &events,
+                            cfg.record_ms,
+                            !gif && cfg.audio.is_some(),
+                            || {
+                                rect.validate()?;
+                                thread::sleep(Duration::from_millis(220));
+                                Ok(Recording::input(rect, &cfg, gif))
+                            },
+                        )
+                        .map_err(|error| parts.recovery(error))
+                });
+                let _ = events.send_blocking(Event::Done(result));
+            })?;
+        Ok((
+            Self {
+                tx,
+                paused: false,
+                pending: true,
+                confirm: false,
+                seconds: 0,
+            },
+            stream,
+        ))
+    }
+
+    pub fn send(&mut self, action: Action) -> bool {
+        if self.pending || (action == Action::Discard && !(self.confirm && self.paused)) {
+            return false;
+        }
+        self.pending = self.tx.try_send(action).is_ok();
+        self.pending
+    }
+
+    #[cfg(feature = "visual-tests")]
+    pub fn preview(name: &str) -> Option<Self> {
+        matches!(name, "recording" | "paused" | "discard").then(|| Self {
+            tx: mpsc::sync_channel(1).0,
+            seconds: 83,
+            paused: name != "recording",
+            pending: false,
+            confirm: name == "discard",
+        })
+    }
+}
+
+struct Parts {
+    dir: PathBuf,
+    output: PathBuf,
+    extension: &'static str,
+    count: usize,
+    elapsed: Duration,
+}
+
+impl Parts {
+    fn new(folder: &Path, gif: bool) -> Result<Self> {
+        let extension = if gif { "gif" } else { "mp4" };
+        let output = media::output(folder, extension)?;
+        // Keep completed segments recoverable on a crash or a failed remux.
+        let dir = tempfile::Builder::new()
+            .prefix("RustX-parts-")
+            .tempdir_in(folder)?
+            .keep();
+        Ok(Self {
+            dir,
+            output,
+            extension,
+            count: 0,
+            elapsed: Duration::ZERO,
+        })
+    }
+
+    fn name(&self, n: usize) -> String {
+        format!("part-{n}.{}", self.extension)
+    }
+
+    fn recovery(&self, error: anyhow::Error) -> anyhow::Error {
+        if fs::remove_dir(&self.dir).is_ok() || !self.dir.exists() {
+            return error;
+        }
+        let path = self.dir.display();
+        anyhow::anyhow!(tr_format!(
+            "Check {path} for recording parts · {error}",
+            "Проверьте фрагменты в {path} · {error}"
+        ))
+    }
+
+    fn run(
+        &mut self,
+        rx: &Receiver<Action>,
+        events: &async_channel::Sender<Event>,
+        limit_ms: u32,
+        audio: bool,
+        mut input: impl FnMut() -> Result<Command>,
+    ) -> Result<Option<PathBuf>> {
+        let limit = Duration::from_millis(limit_ms.min(3_600_000) as u64);
+        loop {
+            let remaining = limit.saturating_sub(self.elapsed);
+            if limit_ms > 0 && remaining < Duration::from_millis(1) {
+                break;
+            }
+            let path = self.dir.join(self.name(self.count));
+            let mut part = Recording::encode(
+                input()?,
+                path,
+                self.extension == "gif",
+                audio,
+                remaining.as_millis() as u32,
+            )?;
+            let _ = events.send_blocking(Event::Running);
+            let mut seconds = self.elapsed.as_secs();
+            let action = loop {
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(action) => break action,
+                    Err(RecvTimeoutError::Disconnected) => break Action::Save,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if part.finished() {
+                            break Action::Save;
+                        }
+                        let now = (self.elapsed + part.elapsed()).as_secs();
+                        if seconds != now {
+                            seconds = now;
+                            let _ = events.try_send(Event::Tick(now));
+                        }
+                    }
+                }
+            };
+            let (_, duration) = part.stop()?;
+            self.count += 1;
+            self.elapsed += duration;
+            if action != Action::Pause {
+                break;
+            }
+            let _ = events.send_blocking(Event::Paused(self.elapsed.as_secs()));
+            // The encoder and devices are closed. No timer runs while paused.
+            match rx.recv() {
+                Ok(Action::Resume) => continue,
+                Ok(Action::Discard) => {
+                    self.clean()?;
+                    return Ok(None);
+                }
+                _ => break,
+            }
+        }
+        self.publish().map(Some)
+    }
+
+    fn publish(&self) -> Result<PathBuf> {
+        let path = if self.count == 1 {
+            self.dir.join(self.name(0))
+        } else {
+            self.join()?
+        };
+        let mut file = tempfile::TempPath::try_from_path(path)?;
+        file.disable_cleanup(true);
+        file.persist_noclobber(&self.output)?;
+        self.clean()?;
+        Ok(self.output.clone())
+    }
+
+    fn clean(&self) -> Result<()> {
+        for n in 0..self.count {
+            let file = self.dir.join(self.name(n));
+            if let Err(e) = fs::remove_file(file)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e.into());
+            }
+        }
+        let _ = fs::remove_dir(&self.dir);
+        Ok(())
+    }
+
+    fn join(&self) -> Result<PathBuf> {
+        let list = self.dir.join("parts.ffconcat");
+        let mut file = fs::File::create_new(&list)?;
+        writeln!(file, "ffconcat version 1.0")?;
+        for n in 0..self.count {
+            writeln!(file, "file {}", self.name(n))?;
+        }
+        drop(file);
+        let out = self.dir.join(format!("joined.{}", self.extension));
+        let mut cmd = Command::new("ffmpeg.exe");
+        cmd.creation_flags(0x08000000 | 0x4000)
+            .args([
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-n",
+                "-protocol_whitelist",
+                "file",
+                "-f",
+                "concat",
+                "-safe",
+                "1",
+                "-i",
+            ])
+            .arg(&list)
+            .args(["-map", "0:v:0", "-map", "0:a:0?"]);
+        if self.extension == "gif" {
+            // Copying GIF packets keeps the first file's trailer. Decode and
+            // stream frames through one encoder so readers see every segment.
+            cmd.args([
+                "-threads",
+                "1",
+                "-filter_threads",
+                "1",
+                "-c:v",
+                "gif",
+                "-loop",
+                "0",
+            ]);
+        } else {
+            cmd.args(["-c", "copy"]);
+        }
+        let mut child = cmd
+            .arg(&out)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < Duration::from_secs(180) => {
+                    thread::sleep(Duration::from_millis(80))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    anyhow::bail!(tr!("FFmpeg is not responding", "FFmpeg не отвечает"));
+                }
+            }
+        };
+        ensure!(
+            status.success() && out.metadata()?.len() > 0,
+            tr!("Could not join recording", "Не удалось соединить фрагменты")
+        );
+        fs::remove_file(list).context(tr!(
+            "Cannot remove recording list",
+            "Не удалось удалить список фрагментов"
+        ))?;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Shell {
+    pub fn recording_action(&mut self, job: &str, cx: &mut Cx) {
+        let Some(rec) = &mut self.recording else {
+            return self.message(tr!("No recording in progress", "Сейчас нет записи"), cx);
+        };
+        if rec.pending {
+            return;
+        }
+        let action = match job {
+            "AbortScreenRecording" => {
+                rec.confirm = true;
+                if rec.paused {
+                    native::show(self.window);
+                    cx.notify();
+                    return;
+                }
+                Action::Pause
+            }
+            "PauseScreenRecording" if rec.confirm => return,
+            "PauseScreenRecording" if rec.paused => Action::Resume,
+            "PauseScreenRecording" => Action::Pause,
+            "ConfirmDiscard" => Action::Discard,
+            "KeepRecording" => {
+                rec.confirm = false;
+                self.message(tr!("Recording paused", "Запись приостановлена"), cx);
+                return;
+            }
+            _ => Action::Save,
+        };
+        if rec.send(action) {
+            let msg = match action {
+                Action::Pause => tr!("Pausing…", "Приостанавливаю…"),
+                Action::Resume => {
+                    if native::hide(self.window) {
+                        native::minimize(self.window);
+                    }
+                    tr!("Resuming…", "Продолжаю запись…")
+                }
+                Action::Discard => tr!("Discarding…", "Удаляю запись…"),
+                Action::Save => tr!("Finishing recording…", "Завершаю запись…"),
+            };
+            self.message(msg, cx);
+        }
+    }
+
+    pub fn begin_recording(
+        &mut self,
+        area: Remembered,
+        plan: Arc<Config>,
+        gif: bool,
+        restore: bool,
+        cx: &mut Cx,
+    ) {
+        let (controls, events) = match Controls::start(area.rect, plan.clone(), gif) {
+            Ok(session) => session,
+            Err(error) => {
+                if restore {
+                    native::show(self.window);
+                }
+                return self.fail(error, cx);
+            }
+        };
+        self.recording = Some(controls);
+        self.message(tr!("Starting recording…", "Запускаю запись…"), cx);
+        cx.spawn(async move |weak, cx| {
+            let result = loop {
+                let event = match events.recv().await {
+                    Ok(Event::Done(result)) => break result,
+                    Ok(event) => event,
+                    Err(_) => {
+                        break Err(anyhow::anyhow!(tr!(
+                            "Recorder stopped unexpectedly",
+                            "Запись прервалась"
+                        )));
+                    }
+                };
+                if weak
+                    .update(cx, |s, cx| {
+                        let Some(rec) = &mut s.recording else {
+                            return;
+                        };
+                        match event {
+                            Event::Running => {
+                                rec.paused = false;
+                                rec.pending = false;
+                                s.last = Some(area);
+                                s.message(tr!("Recording in progress", "Идёт запись"), cx)
+                            }
+                            Event::Tick(seconds) => {
+                                rec.seconds = seconds;
+                                cx.notify();
+                            }
+                            Event::Paused(seconds) => {
+                                rec.seconds = seconds;
+                                rec.paused = true;
+                                rec.pending = false;
+                                if rec.confirm {
+                                    native::show(s.window);
+                                }
+                                s.message(tr!("Recording paused", "Запись приостановлена"), cx)
+                            }
+                            Event::Done(_) => unreachable!(),
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            };
+            // Serialize post-capture tasks with other background transfers.
+            while weak
+                .update(cx, |s, cx| {
+                    if let Some(rec) = &mut s.recording
+                        && !rec.pending
+                    {
+                        rec.pending = true;
+                        cx.notify();
+                    }
+                    s.busy
+                })
+                .unwrap_or(false)
+            {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+            }
+            let _ = weak.update(cx, move |s, cx| {
+                s.recording = None;
+                match result {
+                    Ok(Some(path)) => s.add(path, plan, true, false, cx),
+                    Ok(None) => s.message(tr!("Recording discarded", "Запись удалена"), cx),
+                    Err(error) => {
+                        native::show(s.window);
+                        s.fail(error, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+}

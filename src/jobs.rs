@@ -12,6 +12,8 @@ pub const GROUPS: [&[&str]; 5] = [
         "CustomRegion",
         "ScrollingCapture",
         "AutoCapture",
+        "StartAutoCapture",
+        "StopAutoCapture",
     ],
     &[
         "ScreenRecorder",
@@ -22,7 +24,9 @@ pub const GROUPS: [&[&str]; 5] = [
         "ScreenRecorderGIFCustomRegion",
         "StartScreenRecorder",
         "StartScreenRecorderGIF",
+        "PauseScreenRecording",
         "StopScreenRecording",
+        "AbortScreenRecording",
     ],
     &[
         "ImageEditor",
@@ -137,7 +141,8 @@ mod tests {
         }
         assert_eq!(imported("UnknownAction"), None);
         for &name in GROUPS[1] {
-            if name != "StopScreenRecording" {
+            assert_eq!(imported(name), Some(name));
+            if !name.ends_with("Recording") {
                 let rec = Recorder::from_job(name).unwrap();
                 assert_eq!(rec.gif, name.contains("GIF"));
                 assert_eq!(rec.start_only, name.starts_with("Start"));

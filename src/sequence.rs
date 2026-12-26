@@ -7,6 +7,7 @@ use anyhow::{Result, ensure};
 use image::RgbImage;
 use std::{
     path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -75,15 +76,21 @@ impl Strip {
         RgbImage::from_raw(self.width, h, self.rows).unwrap()
     }
 }
-fn pause(ms: u64) -> Result<()> {
+fn wait(ms: u64, stopped: impl Fn() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(ms) {
-        ensure!(
-            !native::escape(),
-            tr!("Capture cancelled", "Съёмка отменена")
-        );
+        if stopped() {
+            return false;
+        }
         thread::sleep(Duration::from_millis(50));
     }
+    !stopped()
+}
+fn pause(ms: u64) -> Result<()> {
+    ensure!(
+        wait(ms, native::escape),
+        tr!("Capture cancelled", "Съёмка отменена")
+    );
     Ok(())
 }
 pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
@@ -128,21 +135,62 @@ pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
     );
     media::save(strip.finish(), cfg)
 }
-pub fn interval(rect: Rect, cfg: &Config) -> Result<Vec<PathBuf>> {
-    pause(400)?;
+pub fn interval(rect: Rect, cfg: &Config, stop: &AtomicBool) -> (Vec<PathBuf>, Result<()>) {
+    series(
+        cfg,
+        || stop.load(Ordering::Relaxed) || native::escape(),
+        || media::save(native::grab(rect, cfg.cursor)?, cfg),
+    )
+}
+
+fn series(
+    cfg: &Config,
+    stopped: impl Fn() -> bool,
+    mut capture: impl FnMut() -> Result<PathBuf>,
+) -> (Vec<PathBuf>, Result<()>) {
     let mut paths = Vec::new();
     for i in 0..cfg.count.clamp(2, 30) {
-        if i != 0 && pause(cfg.interval.clamp(1, 60) as u64 * 1000).is_err() {
+        let delay = if i == 0 {
+            400
+        } else {
+            (cfg.interval.clamp(1.0, 86400.0) * 1000.0).round() as u64
+        };
+        if !wait(delay, &stopped) {
             break;
         }
-        paths.push(media::save(native::grab(rect, cfg.cursor)?, cfg)?);
+        match capture() {
+            Ok(path) => paths.push(path),
+            Err(error) => return (paths, Err(error)),
+        }
     }
-    Ok(paths)
+    (paths, Ok(()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stop_interrupts_interval_without_losing_saved_paths() {
+        let cfg = Config {
+            interval: 60.0,
+            count: 10,
+            ..Default::default()
+        };
+        let stopped = AtomicBool::new(false);
+        let (paths, result) = series(
+            &cfg,
+            || stopped.load(Ordering::Relaxed),
+            || {
+                assert!(!stopped.swap(true, Ordering::Relaxed));
+                Ok("first.png".into())
+            },
+        );
+        result.unwrap();
+        assert_eq!(paths, [PathBuf::from("first.png")]);
+        let (paths, result) = series(&cfg, || true, || panic!("cancelled before capture"));
+        result.unwrap();
+        assert!(paths.is_empty());
+    }
     #[test]
     fn stitches_only_new_rows() {
         let src = RgbImage::from_fn(160, 280, |x, y| {

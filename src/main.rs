@@ -14,6 +14,7 @@ mod post;
 #[cfg(feature = "visual-tests")]
 mod preview;
 mod recognize;
+mod recording;
 mod region;
 mod sequence;
 mod storage;
@@ -70,7 +71,8 @@ struct Shell {
     busy: bool,
     last: Option<region::Remembered>,
     sources: Option<Vec<native::CaptureSource>>,
-    recording: Option<media::Recording>,
+    recording: Option<recording::Controls>,
+    series: Option<Arc<std::sync::atomic::AtomicBool>>,
     inputs: Vec<String>,
     keys: Option<native::Hotkeys>,
     failed: Vec<usize>,
@@ -82,7 +84,6 @@ struct Shell {
     editing: Option<usize>,
     new_binding: Option<&'static str>,
     job_group: Option<usize>,
-    recording_plan: Option<Arc<Config>>,
     source_plan: Option<Arc<Config>>,
     workflow_key: Option<usize>,
     history_filter: history::Filter,
@@ -698,11 +699,36 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
-        if self.busy {
+        if job == "StopAutoCapture" || (job == "AutoCapture" && self.series.is_some()) {
+            if let Some(stop) = &self.series {
+                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.message(tr!("Stopping timed captures…", "Останавливаю серию…"), cx);
+            } else {
+                self.message(
+                    tr!("No timed captures in progress", "Нет активной серии"),
+                    cx,
+                );
+            }
             return;
+        }
+        let recording = jobs::Recorder::from_job(job);
+        let video = recording.is_some();
+        if self.recording.is_some() && recording.is_some_and(|r| r.start_only) {
+            return self.message(tr!("Already recording", "Уже идёт запись"), cx);
+        }
+        if (video && self.recording.is_some())
+            || matches!(
+                job,
+                "StopScreenRecording" | "PauseScreenRecording" | "AbortScreenRecording"
+            )
+        {
+            return self.recording_action(job, cx);
         }
         if matches!(job, "Restore" | "OpenMainWindow") {
             native::show(self.window);
+            return;
+        }
+        if self.busy {
             return;
         }
         let plan = self.config.snapshot(binding);
@@ -758,34 +784,13 @@ impl Shell {
             "ImageEditorFromClipboard" => return self.paste_with(plan, cx),
             _ => {}
         }
-        let recording = jobs::Recorder::from_job(job);
-        let video = recording.is_some();
-        if self.recording.is_some() && recording.is_some_and(|r| r.start_only) {
-            self.message(tr!("Already recording", "Уже идёт запись"), cx);
-            return;
-        }
-        if (video || job == "StopScreenRecording")
-            && let Some(rec) = self.recording.take()
-        {
-            let dest = self.recording_plan.take().unwrap_or(plan);
-            self.run(
-                tr!("Finishing recording…", "Завершаю запись…"),
-                cx,
-                move || rec.stop(),
-                move |s, path, cx| s.add(path, dest, true, false, cx),
-            );
-            return;
-        }
-        if job == "StopScreenRecording" {
-            self.message(tr!("No recording in progress", "Сейчас нет записи"), cx);
-            return;
-        }
         let region = video
             || matches!(
                 job,
                 "RectangleRegion"
                     | "ScrollingCapture"
                     | "AutoCapture"
+                    | "StartAutoCapture"
                     | "OCR"
                     | "PinToScreen"
                     | "ScanQR"
@@ -793,6 +798,9 @@ impl Shell {
                     | "Ruler"
             );
         let mut review = None;
+        if matches!(job, "AutoCapture" | "StartAutoCapture") {
+            review = plan.series_region.map(region::Input::Preset);
+        }
         if let Some(rec) = recording {
             match rec.area {
                 jobs::Area::Choose => {}
@@ -847,7 +855,7 @@ impl Shell {
         if region || review.is_some() {
             let action = match job {
                 "ScrollingCapture" => region::Finish::Scroll,
-                "AutoCapture" => region::Finish::Interval,
+                "AutoCapture" | "StartAutoCapture" => region::Finish::Interval,
                 "OCR" => region::Finish::Ocr,
                 "ScanQR" => region::Finish::ScanQr,
                 "ColorPicker" => region::Finish::Pick,
@@ -922,17 +930,44 @@ impl Shell {
         match action {
             Pick => {}
             Measure => self.message(tr!("Measurement copied", "Размеры скопированы"), cx),
-            Scroll | Interval => {
+            Interval => {
+                let id = self.window;
+                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                self.series = Some(stop.clone());
+                self.run(
+                    tr!(
+                        "Timed captures · Esc to stop",
+                        "Серия снимков · Esc для остановки"
+                    ),
+                    cx,
+                    move || {
+                        let res = sequence::interval(rect, &cfg, &stop);
+                        if restore {
+                            native::show(id);
+                        }
+                        Ok(res)
+                    },
+                    move |s, (paths, result), cx| {
+                        s.series = None;
+                        if !paths.is_empty() {
+                            s.last = Some(remembered);
+                            s.local_files(paths, cx)
+                        } else {
+                            s.message(tr!("Timed captures cancelled", "Серия отменена"), cx)
+                        }
+                        if let Err(e) = result {
+                            s.fail(e, cx)
+                        }
+                    },
+                )
+            }
+            Scroll => {
                 let id = self.window;
                 self.run(
                     tr!("Capturing · Esc to stop", "Идёт съёмка · Esc для остановки"),
                     cx,
                     move || {
-                        let res = if action == Scroll {
-                            sequence::scroll(rect, &cfg).map(|p| vec![p])
-                        } else {
-                            sequence::interval(rect, &cfg)
-                        };
+                        let res = sequence::scroll(rect, &cfg).map(|p| vec![p]);
                         if restore {
                             native::show(id);
                         }
@@ -968,54 +1003,7 @@ impl Shell {
                     self.fail(tr!("Already recording", "Уже идёт запись"), cx);
                     return;
                 }
-                let id = self.window;
-                self.run(
-                    tr!("Starting recording…", "Запускаю запись…"),
-                    cx,
-                    move || {
-                        std::thread::sleep(Duration::from_millis(220));
-                        let rec = media::Recording::start(rect, &cfg, action == Gif);
-                        if restore && rec.is_err() {
-                            native::show(id);
-                        }
-                        rec
-                    },
-                    move |s, rec, cx| {
-                        s.last = Some(remembered);
-                        s.recording_plan = Some(plan);
-                        let pid = rec.pid();
-                        s.recording = Some(rec);
-                        cx.spawn(async move |weak, cx| {
-                            loop {
-                                cx.background_executor()
-                                    .timer(Duration::from_millis(500))
-                                    .await;
-                                let Ok(true) = weak.update(cx, |s, cx| {
-                                    let Some(rec) = s.recording.as_mut().filter(|r| r.pid() == pid)
-                                    else {
-                                        return false;
-                                    };
-                                    if rec.finished() && !s.busy {
-                                        s.capture("ScreenRecorder", None, cx);
-                                        return false;
-                                    }
-                                    cx.notify();
-                                    true
-                                }) else {
-                                    break;
-                                };
-                            }
-                        })
-                        .detach();
-                        s.message(
-                            tr!(
-                                "Recording · press Stop to save",
-                                "Идёт запись · нажмите «Стоп» для сохранения"
-                            ),
-                            cx,
-                        )
-                    },
-                )
+                self.begin_recording(remembered, plan, action == Gif, restore, cx);
             }
             Pin => self.run(
                 tr!("Pinning…", "Закрепляю фрагмент…"),
@@ -1372,6 +1360,8 @@ gpui_kit::assets::icon_assets!(
         Monitor,
         Scan,
         Video,
+        Play,
+        Pause,
         Square,
         AppWindow,
         Clock,
@@ -1500,6 +1490,7 @@ fn main() {
                         last: None,
                         sources: None,
                         recording: None,
+                        series: None,
                         inputs: vec![],
                         keys: None,
                         failed: vec![],
@@ -1511,7 +1502,6 @@ fn main() {
                         editing: None,
                         new_binding: None,
                         job_group: None,
-                        recording_plan: None,
                         source_plan: None,
                         workflow_key: None,
                         history_filter: history::Filter::All,
@@ -1537,6 +1527,23 @@ fn main() {
                     {
                         s.check(false, cx)
                     }
+                    let weak = cx.weak_entity();
+                    w.on_window_should_close(cx, move |_, cx| {
+                        weak.update(cx, |s, cx| {
+                            if s.recording.is_some() {
+                                s.message(
+                                    tr!(
+                                        "Save or discard the recording before closing",
+                                        "Перед выходом сохраните или удалите запись"
+                                    ),
+                                    cx,
+                                );
+                                return false;
+                            }
+                            true
+                        })
+                        .unwrap_or(true)
+                    });
                     let weak = cx.weak_entity();
                     w.on_next_frame(move |_, cx| {
                         if let Some(msg) = updates::windows::window_ready(None) {

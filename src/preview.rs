@@ -14,9 +14,19 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
+                s.recording=recording::Controls::preview(name);
+                s.series=(name=="series").then(Default::default);
+                s.config.series_region=(name=="settings").then_some(Rect{x:-1920,y:0,w:1920,h:1080});
+                s.config.interval=if name=="settings"{86400.0}else{3.0};
+                s.status=match name{
+                    "series"=>tr!("Timed captures · Esc to stop", "Серия снимков · Esc для остановки"),
+                    "recording"=>tr!("Recording in progress","Идёт запись"),
+                    "paused"|"discard"=>tr!("Recording paused","Запись приостановлена"),
+                    _=>""
+                }.into();
                 s.job_group=(name=="shortcuts").then_some(1);
                 s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
                 if name=="home"{

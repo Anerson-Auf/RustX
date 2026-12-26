@@ -73,7 +73,7 @@ pub struct Workflow {
     pub review: Option<bool>,
     pub upload: Option<bool>,
 }
-fn rectangle(value: &Value) -> Option<Remembered> {
+pub(crate) fn rectangle(value: &Value) -> Option<Remembered> {
     let [x, y, w, h] = if let Some(raw) = value.as_str() {
         let mut coords = raw.split(',').map(|n| n.trim().parse::<i32>().ok());
         let result = [
@@ -275,6 +275,7 @@ impl Config {
             audio: self.audio.clone(),
             count: self.count,
             interval: self.interval,
+            series_region: self.series_region,
             tasks: self.tasks,
             auto: self.auto,
             copy: self.copy,
