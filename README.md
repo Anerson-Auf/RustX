@@ -20,6 +20,10 @@
 
 <img src="docs/readme/editor.png" alt="A region selected in the editor with an arrow annotation" width="100%">
 
+Press **M** and click an object. Drag a blue handle to resize it, or drag an endpoint to change an arrow. Use the palette to recolor a drawing. Double-click a label or speech balloon to edit the text. Press Esc to discard your text changes.
+
+<img src="docs/readme/layer.png" alt="Arrow endpoints and controls for the selected layer" width="100%">
+
 </details>
 
 **Give each shortcut its own settings.** In **Settings**, click the sliders beside a shortcut. For example, use one region shortcut to copy a screenshot without writing a file. Use another to open the editor, save a PNG and copy its path. Set **Default** on any option to follow future changes to the global settings.
@@ -105,24 +109,34 @@ Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Edit
 | Tab, E, L | Rectangle, ellipse, lasso |
 | U, Shift + L | Rounded rectangle, polygon. Backspace removes the last vertex |
 | Ctrl + drag | Add a region to the current selection |
+| Hold Ctrl after starting a rectangle | Move the draft without changing its size |
+| Shift + drag | Draw a square or circle, or snap a line to a 45° increment |
 | M, arrow keys | Move by dragging or nudge a pixel at a time. Hold Shift for ten pixels |
+| Alt + click in Move mode | Cycle through overlapping objects |
+| Ctrl + D, Delete | Duplicate or delete the selected object |
+| Ctrl + C, Ctrl + X, Ctrl + V with a layer selected | Copy, cut or paste a layer inside this editor. Copying something else in Windows replaces that choice |
+| Shift + Delete twice | Remove annotations, including redactions. Ctrl + Z restores them together |
+| Ctrl + ↑, Ctrl + ↓ | Move one layer forward or backward |
+| Home, End | Bring to the front or send to the back |
+| F2, Ctrl + A while editing | Edit a label, select its text for replacement |
 | A, R, F, T, B | Arrow, rectangle, pen, text, blur |
-| Shift + T, K | Add a speech balloon or cursor |
+| Shift + T, K, N | Add a speech balloon, cursor or numbered step |
 | Shift + Enter, Ctrl + V while typing | Insert a line break or paste text |
 | W | Smart eraser for simple backgrounds. Use Redact for sensitive data |
 | J, middle drag, 0 | Pan tool, temporary pan, reset view |
 | D | Measure a line |
-| Ctrl + V, Shift + wheel | Insert a picture, resize a picture |
+| Ctrl + Shift + V, Shift + wheel | Insert a clipboard picture, resize a picture |
 | X, Shift + X | Move or clone pixels |
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
 | H | Move the toolbar to the opposite edge |
-| Ctrl + Z, Ctrl + Y | Undo or redo an annotation or its movement. The selection stays in place |
+| Ctrl + Z, Ctrl + Y | Undo or redo up to 256 layer changes. The primary crop stays in place |
 | O, Q | Copy recognized text or the contents of a QR code |
-| Ctrl + C | Copy without saving |
+| Ctrl + Shift + C | Copy the entire selection without saving. Ctrl + C also works when no layer or ruler is selected |
+| Ctrl + U | Upload the edited image |
 | Ctrl + S | Save with the configured capture actions |
 | Ctrl + Shift + S | Save as PNG, WebP, JPEG or BMP using a new name |
-| Esc | Cancel |
+| Esc | Cancel a drag or text edit, deselect an object, or close the editor |
 
 </details>
 
