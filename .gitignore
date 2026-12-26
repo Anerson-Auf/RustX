@@ -1,0 +1,6 @@
+/target/
+/dist/
+*.dpapi
+*.sxcu
+*.sxb
+*Config.json

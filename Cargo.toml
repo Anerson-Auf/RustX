@@ -1,0 +1,33 @@
+[package]
+name = "rustx"
+version = "0.1.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui-kit = "=1.0.0"
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png","jpeg","webp"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking","native-tls","multipart","json"] }
+chrono = "0.4"
+regex = "1"
+ring = "0.17"
+semver = "1"
+dirs = "6"
+tempfile = "3"
+raw-window-handle = "0.6"
+async-channel = "2"
+windows-sys = {version="0.61",features=["Win32_Foundation","Win32_System_Threading","Win32_System_DataExchange","Win32_System_Memory","Win32_Security_Cryptography","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_Input_KeyboardAndMouse","Win32_UI_HiDpi","Win32_UI_Shell","Win32_System_LibraryLoader","Win32_Security","Win32_Graphics_Dwm"]}
+uuid = {version="1",features=["v4"]}
+tokio = {version="1",features=["rt","fs","io-util","sync"]}
+base64 = "0.22"
+[build-dependencies]
+embed-resource = "3"
+
+[profile.release]
+strip = true
+opt-level = 2
+

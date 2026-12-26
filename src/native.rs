@@ -1,0 +1,339 @@
+use crate::config::Binding;
+use anyhow::{Result, ensure};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use std::{
+    mem::size_of,
+    ptr::{null, null_mut},
+    thread,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::*, Gdi::*},
+    System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+    UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+};
+
+pub fn hwnd(window: &gpui_kit::Window) -> isize {
+    let RawWindowHandle::Win32(handle) = HasWindowHandle::window_handle(window).unwrap().as_raw()
+    else {
+        unreachable!()
+    };
+    handle.hwnd.get()
+}
+pub fn icon(id: isize) {
+    unsafe {
+        for (kind, size) in [(ICON_BIG, 64), (ICON_SMALL, 16)] {
+            let icon = LoadImageW(
+                GetModuleHandleW(null()),
+                1usize as _,
+                IMAGE_ICON,
+                size,
+                size,
+                LR_SHARED,
+            );
+            SendMessageW(id as _, WM_SETICON, kind as usize, icon as isize);
+        }
+    }
+}
+pub fn hide(id: isize) -> bool {
+    unsafe {
+        if IsIconic(id as _) != 0 {
+            return false;
+        }
+        ShowWindow(id as _, SW_HIDE) != 0
+    }
+}
+pub fn show(id: isize) {
+    unsafe {
+        ShowWindow(id as _, SW_SHOW);
+        SetForegroundWindow(id as _);
+    }
+}
+pub fn overlay(id: isize, r: Rect) {
+    unsafe {
+        SetWindowPos(id as _, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_SHOWWINDOW);
+        SetForegroundWindow(id as _);
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+impl Rect {
+    pub fn from_points(a: (i32, i32), b: (i32, i32)) -> Self {
+        Self {
+            x: a.0.min(b.0),
+            y: a.1.min(b.1),
+            w: (a.0 - b.0).abs(),
+            h: (a.1 - b.1).abs(),
+        }
+    }
+    fn clip(r: RECT) -> Self {
+        let d = desktop();
+        let x = r.left.max(d.x);
+        let y = r.top.max(d.y);
+        Self {
+            x,
+            y,
+            w: r.right.min(d.x + d.w) - x,
+            h: r.bottom.min(d.y + d.h) - y,
+        }
+    }
+}
+pub fn desktop() -> Rect {
+    unsafe {
+        Rect {
+            x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+            y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+            w: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            h: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        }
+    }
+}
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}
+pub fn monitor() -> Rect {
+    let (x, y) = cursor();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        GetMonitorInfoW(
+            MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST),
+            &mut info,
+        );
+    }
+    Rect::clip(info.rcMonitor)
+}
+pub fn active() -> Result<Rect> {
+    let mut rect = RECT::default();
+    unsafe {
+        let win = GetForegroundWindow();
+        ensure!(!win.is_null(), "Нет активного окна");
+        if DwmGetWindowAttribute(
+            win,
+            DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+            (&mut rect as *mut RECT).cast(),
+            size_of::<RECT>() as u32,
+        ) != 0
+        {
+            ensure!(
+                GetWindowRect(win, &mut rect) != 0,
+                "Не удалось определить границы окна"
+            );
+        }
+    }
+    Ok(Rect::clip(rect))
+}
+
+pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
+    ensure!(
+        r.w > 0 && r.h > 0 && i64::from(r.w) * i64::from(r.h) <= 40_000_000,
+        "Выберите меньшую область"
+    );
+    let mut info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: r.w,
+            biHeight: -r.h,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let stride = ((r.w as usize * 3) + 3) & !3;
+    let mut pixels = vec![0u8; stride * r.h as usize];
+    unsafe {
+        DwmFlush();
+        let screen = GetDC(null_mut());
+        ensure!(!screen.is_null(), "Нет доступа к экрану");
+        let dc = CreateCompatibleDC(screen);
+        let bitmap = CreateCompatibleBitmap(screen, r.w, r.h);
+        let old = SelectObject(dc, bitmap);
+        let ok = !old.is_null()
+            && BitBlt(dc, 0, 0, r.w, r.h, screen, r.x, r.y, SRCCOPY | CAPTUREBLT) != 0;
+        if ok && cursor {
+            let mut ci = CURSORINFO {
+                cbSize: size_of::<CURSORINFO>() as u32,
+                ..Default::default()
+            };
+            let mut icon = ICONINFO::default();
+            if GetCursorInfo(&mut ci) != 0
+                && ci.flags == CURSOR_SHOWING
+                && GetIconInfo(ci.hCursor, &mut icon) != 0
+            {
+                DrawIconEx(
+                    dc,
+                    ci.ptScreenPos.x - r.x - icon.xHotspot as i32,
+                    ci.ptScreenPos.y - r.y - icon.yHotspot as i32,
+                    ci.hCursor,
+                    0,
+                    0,
+                    0,
+                    null_mut(),
+                    DI_NORMAL,
+                );
+                DeleteObject(icon.hbmMask);
+                if !icon.hbmColor.is_null() {
+                    DeleteObject(icon.hbmColor);
+                }
+            }
+        }
+        SelectObject(dc, old);
+        let read = ok
+            && GetDIBits(
+                dc,
+                bitmap,
+                0,
+                r.h as u32,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            ) == r.h;
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+        ReleaseDC(null_mut(), screen);
+        ensure!(read, "Не удалось захватить экран");
+    }
+    let width = r.w as usize * 3;
+    if width != stride {
+        for row in 1..r.h as usize {
+            pixels.copy_within(row * stride..row * stride + width, row * width)
+        }
+        pixels.truncate(width * r.h as usize);
+    }
+    for pixel in pixels.chunks_exact_mut(3) {
+        pixel.swap(0, 2)
+    }
+    Ok(image::RgbImage::from_raw(r.w as u32, r.h as u32, pixels).unwrap())
+}
+
+pub fn combo(s: &str) -> Option<(u32, u32)> {
+    let mut mods = MOD_NOREPEAT;
+    let mut key = None;
+    for part in s.split([',', '+']) {
+        match part.trim().to_ascii_uppercase().as_str() {
+            "CONTROL" | "CTRL" => mods |= MOD_CONTROL,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "ALT" => mods |= MOD_ALT,
+            "WIN" => mods |= MOD_WIN,
+            s if key.is_none() => {
+                key = Some(match s {
+                    "PRINTSCREEN" | "SNAPSHOT" => VK_SNAPSHOT as u32,
+                    "INSERT" => VK_INSERT as u32,
+                    "PAUSE" => VK_PAUSE as u32,
+                    s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
+                        s.as_bytes()[0] as u32
+                    }
+                    s if s.starts_with('F') => {
+                        VK_F1 as u32
+                            + s[1..]
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|n| (1..=24).contains(n))?
+                            - 1
+                    }
+                    s if s.len() == 2 && s.starts_with('D') && s.as_bytes()[1].is_ascii_digit() => {
+                        s.as_bytes()[1] as u32
+                    }
+                    _ => return None,
+                })
+            }
+            _ => return None,
+        }
+    }
+    let key = key?;
+    if key <= 90 && mods == MOD_NOREPEAT && key != VK_SNAPSHOT as u32 {
+        return None;
+    }
+    Some((mods, key))
+}
+pub struct Hotkeys {
+    tid: u32,
+    worker: Option<thread::JoinHandle<()>>,
+}
+impl Drop for Hotkeys {
+    fn drop(&mut self) {
+        unsafe {
+            PostThreadMessageW(self.tid, WM_QUIT, 0, 0);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+pub fn register(
+    keys: Vec<Binding>,
+    sender: async_channel::Sender<Binding>,
+) -> (Hotkeys, Vec<usize>) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || unsafe {
+        let mut msg = MSG::default();
+        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+        let mut failed = vec![];
+        for (i, key) in keys.iter().enumerate() {
+            if !combo(&key.keys)
+                .is_some_and(|(m, k)| RegisterHotKey(null_mut(), i as i32, m, k) != 0)
+            {
+                failed.push(i)
+            }
+        }
+        if tx.send((GetCurrentThreadId(), failed)).is_err() {
+            return;
+        }
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == WM_HOTKEY
+                && let Some(key) = keys.get(msg.wParam)
+            {
+                let _ = sender.try_send(key.clone());
+            }
+        }
+        for i in 0..keys.len() {
+            UnregisterHotKey(null_mut(), i as i32);
+        }
+    });
+    let (tid, failed) = rx.recv().unwrap();
+    (
+        Hotkeys {
+            tid,
+            worker: Some(worker),
+        },
+        failed,
+    )
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn hotkey_names() {
+        assert_eq!(
+            combo("PrintScreen, Control"),
+            Some((MOD_CONTROL | MOD_NOREPEAT, VK_SNAPSHOT as u32))
+        );
+        assert_eq!(combo("Ctrl+Shift+4"), combo("D4, Shift, Control"));
+        assert_eq!(combo("A"), None);
+    }
+    #[test]
+    fn reverse_drag() {
+        assert_eq!(
+            Rect::from_points((30, 200), (-51, 50)),
+            Rect {
+                x: -51,
+                y: 50,
+                w: 81,
+                h: 150
+            }
+        );
+    }
+}

@@ -1,0 +1,408 @@
+use anyhow::{Context, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    ptr::{null, null_mut},
+};
+use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
+
+const MAX: u64 = 8 << 20;
+const CONFIGS: [&str; 3] = [
+    "ApplicationConfig.json",
+    "HotkeysConfig.json",
+    "UploadersConfig.json",
+];
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Binding {
+    pub job: String,
+    pub keys: String,
+    pub profile: Option<usize>,
+}
+#[derive(Clone, Serialize, Deserialize, Default)]
+pub struct Profile(pub Value);
+
+impl Profile {
+    pub fn field(&self, key: &str) -> &str {
+        self.0[key].as_str().unwrap_or_default()
+    }
+    pub fn endpoint(&self) -> Result<reqwest::Url> {
+        let url =
+            reqwest::Url::parse(self.field("RequestURL")).context("Проверьте адрес сервера")?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none(),
+            "Нужен адрес HTTP или HTTPS без пароля"
+        );
+        Ok(url)
+    }
+    pub fn host(&self) -> String {
+        self.endpoint()
+            .map(|u| u.origin().ascii_serialization())
+            .unwrap_or_default()
+    }
+    pub fn name(&self) -> String {
+        let name = self.field("Name").trim();
+        if name.is_empty() {
+            self.host()
+        } else {
+            name.to_string()
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub url: Option<String>,
+    pub when: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub profiles: Vec<Profile>,
+    pub image: Option<usize>,
+    pub file: Option<usize>,
+    pub text: Option<usize>,
+    pub folder: PathBuf,
+    pub format: String,
+    pub quality: u8,
+    pub delay: u32,
+    pub cursor: bool,
+    pub copy: bool,
+    pub copy_url: bool,
+    pub auto: bool,
+    pub updates: bool,
+    pub keys: Vec<Binding>,
+    pub history: Vec<Entry>,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            profiles: vec![],
+            image: None,
+            file: None,
+            text: None,
+            folder: dirs::picture_dir().unwrap_or_else(root).join("RustX"),
+            format: "PNG".into(),
+            quality: 90,
+            delay: 0,
+            cursor: false,
+            copy: true,
+            copy_url: true,
+            auto: false,
+            updates: true,
+            history: vec![],
+            keys: [
+                ("RectangleRegion", "Control, Shift, 4"),
+                ("PrintScreen", "Control, Shift, 3"),
+                ("ActiveWindow", "Control, Shift, 5"),
+                ("ScreenRecorder", "Control, Shift, 6"),
+            ]
+            .into_iter()
+            .map(|(job, keys)| Binding {
+                job: job.into(),
+                keys: keys.into(),
+                profile: None,
+            })
+            .collect(),
+        }
+    }
+}
+pub fn root() -> PathBuf {
+    std::env::var_os("RUSTX_DATA_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| dirs::data_local_dir().unwrap().join("RustX"))
+}
+fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB {
+        cbData: bytes.len().try_into()?,
+        pbData: bytes.as_ptr().cast_mut(),
+    };
+    let mut output = CRYPT_INTEGER_BLOB::default();
+    // DPAPI allocates the result with LocalAlloc, even for an empty payload.
+    unsafe {
+        let ok = if seal {
+            CryptProtectData(
+                &input,
+                null(),
+                null(),
+                null_mut(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        } else {
+            CryptUnprotectData(
+                &input,
+                null_mut(),
+                null(),
+                null_mut(),
+                null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut output,
+            )
+        };
+        ensure!(ok != 0, "Windows не удалось открыть защищённые данные");
+        let data = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        LocalFree(output.pbData.cast());
+        Ok(data)
+    }
+}
+impl Config {
+    pub fn load() -> Result<Self> {
+        let path = root().join("config.dpapi");
+        if !path.try_exists()? {
+            return Ok(Self::default());
+        }
+        Ok(serde_json::from_slice(&protect(&fs::read(path)?, false)?)?)
+    }
+    pub fn save(&self) -> Result<()> {
+        let dir = root();
+        fs::create_dir_all(&dir)?;
+        let mut f = tempfile::NamedTempFile::new_in(&dir)?;
+        f.write_all(&protect(&serde_json::to_vec(self)?, true)?)?;
+        f.as_file().sync_all()?;
+        f.persist(dir.join("config.dpapi"))?;
+        Ok(())
+    }
+    fn add(&mut self, p: Profile) -> Option<usize> {
+        p.endpoint().ok()?;
+        if let Some(i) = self.profiles.iter().position(|v| v.0 == p.0) {
+            return Some(i);
+        }
+        self.profiles.push(p);
+        Some(self.profiles.len() - 1)
+    }
+    pub fn import(mut self, path: &Path) -> Result<(Self, String)> {
+        let mut docs = vec![];
+        if path.is_dir() {
+            for name in CONFIGS {
+                let p = path.join(name);
+                if p.try_exists()? {
+                    docs.push(parse(fs::File::open(p)?)?)
+                }
+            }
+        } else if matches!(
+            path.extension()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase()
+                .as_str(),
+            "sxb" | "zip"
+        ) {
+            let mut archive = zip::ZipArchive::new(fs::File::open(path)?)?;
+            ensure!(archive.len() <= 4096, "Слишком много записей в архиве");
+            for i in 0..archive.len() {
+                let file = archive.by_index(i)?;
+                if CONFIGS.iter().any(|name| {
+                    file.name()
+                        .unwrap_or_default()
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+                }) {
+                    ensure!(
+                        docs.len() < 3,
+                        "Несколько наборов настроек. Выберите отдельные JSON"
+                    );
+                    docs.push(parse(file)?);
+                }
+            }
+        } else {
+            docs.push(parse(fs::File::open(path)?)?)
+        }
+        self.merge(docs)
+    }
+    fn merge(&mut self, docs: Vec<Value>) -> Result<(Self, String)> {
+        ensure!(!docs.is_empty(), "Файлы ShareX не найдены");
+        let mut skipped = 0;
+        let mut indices = vec![];
+        let mut upload = false;
+        for v in &docs {
+            if v.get("RequestURL").is_some() {
+                let i = self
+                    .add(Profile(v.clone()))
+                    .context("Неверный RequestURL")?;
+                let dest = v["DestinationType"].as_str().unwrap_or("");
+                if dest.is_empty() || dest == "None" || dest.contains("ImageUploader") {
+                    self.image = Some(i)
+                }
+                if dest.is_empty() || dest == "None" || dest.contains("FileUploader") {
+                    self.file = Some(i)
+                }
+                if dest.contains("TextUploader") {
+                    self.text = Some(i)
+                }
+            } else if let Some(list) = v["CustomUploadersList"]
+                .as_array()
+                .or(v["CustomUploaders"].as_array())
+            {
+                ensure!(list.len() <= 512, "Слишком много профилей");
+                indices = list
+                    .iter()
+                    .map(|raw| self.add(Profile(raw.clone())))
+                    .collect();
+                skipped += indices.iter().filter(|v| v.is_none()).count()
+                    + v["FTPAccountList"].as_array().map_or(0, Vec::len);
+                let pick = |key: &str| {
+                    indices
+                        .get(v[key].as_u64().unwrap_or(0) as usize)
+                        .copied()
+                        .flatten()
+                };
+                self.image = pick("CustomImageUploaderSelected");
+                self.file = pick("CustomFileUploaderSelected");
+                self.text = pick("CustomTextUploaderSelected");
+            } else if !v.is_object()
+                || (v.get("DefaultTaskSettings").is_none() && v.get("Hotkeys").is_none())
+            {
+                bail!("Нужен профиль .sxcu или конфигурация ShareX")
+            }
+        }
+        for v in &docs {
+            if let Some(t) = v.get("DefaultTaskSettings") {
+                let img = &t["ImageSettings"];
+                match img["ImageFormat"].as_str() {
+                    Some(f @ ("PNG" | "JPEG" | "WebP" | "BMP")) => self.format = f.into(),
+                    Some(_) => skipped += 1,
+                    None => {}
+                }
+                if let Some(q) = img["ImageJPEGQuality"].as_u64() {
+                    self.quality = q.clamp(1, 100) as u8
+                }
+                if let Some(s) = t["AfterCaptureJob"].as_str() {
+                    self.copy = s.contains("CopyImageToClipboard");
+                    upload = s.contains("UploadImageToHost")
+                }
+                if let Some(s) = t["AfterUploadJob"].as_str() {
+                    self.copy_url = s.contains("CopyURLToClipboard")
+                }
+                if let Some(s) = t["CaptureSettings"]["ShowCursor"].as_bool() {
+                    self.cursor = s
+                }
+                if let Some(n) = t["CaptureSettings"]["ScreenshotDelay"].as_f64() {
+                    self.delay = n.clamp(0., 60.) as u32
+                }
+                if v["UseCustomScreenshotsPath"] == true
+                    && let Some(s) = v["CustomScreenshotsPath"].as_str()
+                {
+                    let p = PathBuf::from(s);
+                    if p.is_absolute() && !s.starts_with(r"\\") {
+                        self.folder = p
+                    } else {
+                        skipped += 1
+                    }
+                }
+            }
+            if let Some(h) = v["Hotkeys"].as_array() {
+                let mut keys = vec![];
+                for item in h {
+                    let t = &item["TaskSettings"];
+                    let job = t["Job"].as_str().unwrap_or("");
+                    let info = &item["HotkeyInfo"];
+                    let mut combo = info["Hotkey"].as_str().unwrap_or("").to_string();
+                    if info["Win"] == true {
+                        combo.push_str(", Win")
+                    }
+                    if !matches!(
+                        job,
+                        "PrintScreen"
+                            | "RectangleRegion"
+                            | "ActiveWindow"
+                            | "ScreenRecorder"
+                            | "ScreenRecorderGIF"
+                            | "LastRegion"
+                            | "Monitor"
+                    ) || crate::native::combo(&combo).is_none()
+                    {
+                        skipped += 1;
+                        continue;
+                    }
+                    let profile = if t["OverrideCustomUploader"] == true {
+                        let Some(i) = t["CustomUploaderIndex"]
+                            .as_u64()
+                            .and_then(|i| indices.get(i as usize))
+                            .copied()
+                            .flatten()
+                        else {
+                            skipped += 1;
+                            continue;
+                        };
+                        Some(i)
+                    } else {
+                        None
+                    };
+                    keys.push(Binding {
+                        keys: combo,
+                        job: job.into(),
+                        profile,
+                    });
+                }
+                self.keys = keys;
+            }
+        }
+        self.auto = false;
+        let mut msg = format!(
+            "Серверов {} · сочетаний {} · пропущено {}",
+            self.profiles.len(),
+            self.keys.len(),
+            skipped
+        );
+        if upload {
+            msg.push_str(" · включите автоотправку вручную")
+        }
+        Ok((self.clone(), msg))
+    }
+}
+fn parse(input: impl Read) -> Result<Value> {
+    let mut data = vec![];
+    input.take(MAX + 1).read_to_end(&mut data)?;
+    ensure!(data.len() <= MAX as usize, "Настройки больше 8 МБ");
+    serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data))
+        .context("Некорректный JSON ShareX")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn indices_survive_empty_slots() {
+        let mut cfg = Config::default();
+        let docs = vec![
+            json!({"CustomUploadersList":[{},{"RequestURL":"https://a.example"},{"RequestURL":"https://b.example"}],"CustomImageUploaderSelected":2,"CustomFileUploaderSelected":1}),
+            json!({"DefaultTaskSettings":{"ImageSettings":{"ImageFormat":"JPEG","ImageJPEGQuality":82},"AfterCaptureJob":"UploadImageToHost"}}),
+        ];
+        let (c, _) = cfg.merge(docs.clone()).unwrap();
+        assert_eq!(
+            (c.image, c.file, c.quality, c.auto),
+            (Some(1), Some(0), 82, false)
+        );
+        assert_eq!(cfg.merge(docs).unwrap().0.profiles.len(), 2);
+    }
+    #[test]
+    fn vault() {
+        let mut cipher = protect(b"example", true).unwrap();
+        assert_eq!(protect(&cipher, false).unwrap(), b"example");
+        cipher[0] ^= 1;
+        assert!(protect(&cipher, false).is_err());
+    }
+    #[test]
+    fn sharex_archive() {
+        let mut f = tempfile::Builder::new().suffix(".sxb").tempfile().unwrap();
+        let mut zip = zip::ZipWriter::new(&mut f);
+        zip.start_file(
+            "settings/UploadersConfig.json",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(br#"{"CustomUploadersList":[{"RequestURL":"https://example.org"}]}"#)
+            .unwrap();
+        zip.finish().unwrap();
+        assert_eq!(Config::default().import(f.path()).unwrap().0.image, Some(0));
+    }
+}
