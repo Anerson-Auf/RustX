@@ -52,6 +52,8 @@ struct Selection {
     redo: Vec<Mark>,
     hint: String,
     generation: u64,
+    repainting: bool,
+    preview_bounds: Option<Rect>,
     bottom: bool,
     typing: bool,
 }
@@ -153,6 +155,8 @@ pub fn select(
                             redo: vec![],
                             hint: String::new(),
                             generation: 0,
+                            repainting: false,
+                            preview_bounds: None,
                             bottom: false,
                             typing: false,
                         }
@@ -251,34 +255,55 @@ impl Selection {
         });
         w.remove_window();
     }
+    fn needs_preview(&self) -> bool {
+        !self.scene.marks.is_empty() || self.scene.crop.tool != Tool::Crop
+    }
     fn refresh(&mut self, cx: &mut Cx) {
         self.generation += 1;
-        if let Some(img) = self.preview.take() {
-            cx.drop_image(img, None)
+        if (!self.needs_preview() || self.preview_bounds != Some(self.scene.crop.bounds()))
+            && let Some(img) = self.preview.take()
+        {
+            cx.drop_image(img, None);
         }
         cx.notify();
-        if self.scene.marks.is_empty() && self.scene.crop.tool == Tool::Crop {
+        if self.repainting || !self.needs_preview() {
             return;
         }
-        let gen_id = self.generation;
+        self.repainting = true;
+        // Render at most one frame per editor. Intermediate edits coalesce until it finishes.
         cx.spawn(async move |weak, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(35))
-                .await;
-            let Ok(Some(scene)) =
-                weak.update(cx, |s, _| (s.generation == gen_id).then(|| s.scene.clone()))
-            else {
-                return;
-            };
-            let image = cx
-                .background_spawn(async move { editor::render(scene.flatten()) })
-                .await;
-            let _ = weak.update(cx, |s, cx| {
-                if s.generation == gen_id {
-                    s.preview = Some(image);
-                    cx.notify()
-                }
-            });
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(32))
+                    .await;
+                let Ok(Some((generation, scene))) = weak.update(cx, |s, _| {
+                    if !s.needs_preview() {
+                        s.repainting = false;
+                        return None;
+                    }
+                    Some((s.generation, s.scene.clone()))
+                }) else {
+                    return;
+                };
+                let bounds = scene.crop.bounds();
+                let image = cx
+                    .background_spawn(async move { editor::render(scene.flatten()) })
+                    .await;
+                let Ok(true) = weak.update(cx, |s, cx| {
+                    if s.generation != generation {
+                        return true;
+                    }
+                    if let Some(old) = s.preview.replace(image) {
+                        cx.drop_image(old, None)
+                    }
+                    s.preview_bounds = Some(bounds);
+                    s.repainting = false;
+                    cx.notify();
+                    false
+                }) else {
+                    return;
+                };
+            }
         })
         .detach()
     }
