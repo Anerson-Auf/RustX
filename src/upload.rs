@@ -267,6 +267,9 @@ pub fn send(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         .connect_timeout(Duration::from_secs(12))
         .timeout(Duration::from_secs(180))
         .build()?;
+    if let Some(service) = crate::cloud::Service::of(p) {
+        return service.send(&client, p, source);
+    }
     let method = match p.field("RequestMethod").to_ascii_uppercase().as_str() {
         "POST" | "" => Method::POST,
         "PUT" => Method::PUT,

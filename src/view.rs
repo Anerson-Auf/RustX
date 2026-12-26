@@ -398,7 +398,7 @@ impl Shell {
                             "Копировать приватную ссылку на удаление"
                         ),
                         &item.related.deletion,
-                        I::Link2,
+                        I::KeyRound,
                     ),
                 ] {
                     if let Some(link) = link.clone() {

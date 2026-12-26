@@ -20,7 +20,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
-                        s.config.history.push(Entry{related:Default::default(),path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
+                        s.config.history.push(Entry{related:if n==1{upload::Related{thumbnail:Some("https://example.org/thumb".into()),deletion:Some("https://example.org/remove".into())}}else{Default::default()},path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
                     }
                 }
                 if name=="targets"{

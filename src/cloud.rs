@@ -1,0 +1,600 @@
+use crate::{
+    config::Profile,
+    upload::{Source, Uploaded},
+};
+use anyhow::{Context, Result, ensure};
+use reqwest::{
+    Url,
+    blocking::{Body, Client, RequestBuilder, multipart},
+    header::CONTENT_TYPE,
+};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{Cursor, Read},
+    path::Path,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Dropbox,
+    GoogleDrive,
+    OneDrive,
+    Imgur,
+    Gist,
+}
+
+const SERVICES: [Service; 5] = [
+    Service::Dropbox,
+    Service::GoogleDrive,
+    Service::OneDrive,
+    Service::Imgur,
+    Service::Gist,
+];
+
+impl Service {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dropbox => "Dropbox",
+            Self::GoogleDrive => "GoogleDrive",
+            Self::OneDrive => "OneDrive",
+            Self::Imgur => "Imgur",
+            Self::Gist => "Gist",
+        }
+    }
+    pub fn of(p: &Profile) -> Option<Self> {
+        if p.0.get("RequestURL").is_some() {
+            return None;
+        }
+        SERVICES
+            .into_iter()
+            .find(|service| service.name() == p.field("RustXService"))
+    }
+    pub fn endpoint(self) -> &'static str {
+        match self {
+            Self::Dropbox => "https://content.dropboxapi.com/2/files/upload",
+            Self::GoogleDrive => {
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink,webContentLink&supportsAllDrives=true"
+            }
+            Self::OneDrive => "https://graph.microsoft.com/v1.0/me/drive",
+            Self::Imgur => "https://api.imgur.com/3/upload",
+            Self::Gist => "https://api.github.com/gists",
+        }
+    }
+    pub fn label(self, p: &Profile) -> &'static str {
+        if p.field("AccessToken").is_empty()
+            && (self != Self::Imgur || p.field("ClientID").is_empty())
+        {
+            tr!("Enter access token", "Нужен токен доступа")
+        } else if p.0["Share"] == true {
+            tr!("Public link", "Публичная ссылка")
+        } else if matches!(self, Self::Imgur | Self::Gist) {
+            tr!("Unlisted link", "Доступ по ссылке")
+        } else {
+            tr!("Account access", "Доступ по аккаунту")
+        }
+    }
+    fn account_key(self) -> String {
+        format!(
+            "{}OAuth2Info",
+            if self == Self::OneDrive {
+                "OneDriveV2"
+            } else {
+                self.name()
+            }
+        )
+    }
+    pub fn accounts(raw: &Value) -> impl Iterator<Item = Profile> + '_ {
+        SERVICES.into_iter().filter_map(move |service| {
+            let auth = &raw[service.account_key()];
+            let token = auth["Token"]["access_token"]
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            if service == Self::Gist
+                && raw["GistCustomURL"]
+                    .as_str()
+                    .is_some_and(|url| !url.is_empty())
+            {
+                return None;
+            }
+            let token = if token.starts_with("$DPAPIEncrypted$") {
+                ""
+            } else {
+                token
+            };
+            let mut account =
+                json!({"Name":service.name(),"RustXService":service.name(),"AccessToken":token});
+            let mut set = |key: &str, value: &Value| {
+                if value.is_boolean() || value.is_string() {
+                    account[key] = value.clone()
+                }
+            };
+            match service {
+                Self::Dropbox => {
+                    set("Folder", &raw["DropboxUploadPath"]);
+                    set("Share", &raw["DropboxAutoCreateShareableLink"]);
+                    set("Direct", &raw["DropboxUseDirectLink"]);
+                }
+                Self::GoogleDrive => {
+                    if raw["GoogleDriveUseFolder"] == true {
+                        set("FolderID", &raw["GoogleDriveFolderID"])
+                    }
+                    set("Share", &raw["GoogleDriveIsPublic"]);
+                    set("Direct", &raw["GoogleDriveDirectLink"]);
+                }
+                Self::OneDrive => {
+                    set("FolderID", &raw["OneDriveV2SelectedFolder"]["id"]);
+                    set("Share", &raw["OneDriveAutoCreateShareableLink"]);
+                }
+                Self::Gist => {
+                    set("Share", &raw["GistPublishPublic"]);
+                    set("Direct", &raw["GistRawURL"]);
+                }
+                Self::Imgur => {
+                    if raw["ImgurAccountType"] == "Anonymous" {
+                        return None;
+                    }
+                    set("Direct", &raw["ImgurDirectLink"]);
+                    if raw["ImgurUploadSelectedAlbum"] == true {
+                        set("Album", &raw["ImgurSelectedAlbum"]["id"])
+                    }
+                }
+            }
+            Some(Profile(account))
+        })
+    }
+    pub fn config(raw: &Value) -> bool {
+        SERVICES
+            .iter()
+            .any(|s| raw.get(s.account_key()).is_some_and(Value::is_object))
+    }
+}
+struct Content {
+    name: String,
+    mime: &'static str,
+    reader: Box<dyn Read + Send>,
+    len: u64,
+}
+impl Content {
+    fn new(source: Source<'_>) -> Result<Self> {
+        match source {
+            Source::Text(s) => {
+                ensure!(
+                    s.len() <= 8 << 20,
+                    tr!("Text exceeds 8 MB", "Текст больше 8 МБ")
+                );
+                Ok(Self {
+                    name: format!("{}.txt", Uuid::new_v4().simple()),
+                    mime: "text/plain",
+                    len: s.len() as u64,
+                    reader: Box::new(Cursor::new(s.as_bytes().to_vec())),
+                })
+            }
+            Source::File(path) => {
+                let file = File::open(path)?;
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .context(tr!("Invalid file name", "Неверное имя файла"))?;
+                Ok(Self {
+                    name: name.into(),
+                    mime: mime(path),
+                    len: file.metadata()?.len(),
+                    reader: Box::new(file),
+                })
+            }
+        }
+    }
+}
+fn mime(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "webp" => "image/webp",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "txt" | "md" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+fn ascii_json(value: &Value) -> String {
+    use std::fmt::Write;
+    let mut out = String::new();
+    for unit in value.to_string().encode_utf16() {
+        if unit < 127 {
+            out.push(unit as u8 as char)
+        } else {
+            write!(&mut out, "\\u{unit:04x}").unwrap()
+        }
+    }
+    out
+}
+fn related(meta: Value, content: Content) -> (String, Body) {
+    let boundary = Uuid::new_v4().simple().to_string();
+    let prefix = format!(
+        "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: {}\r\n\r\n",
+        content.mime
+    );
+    let tail = format!("\r\n--{boundary}--\r\n");
+    let size = (prefix.len() + tail.len()) as u64 + content.len;
+    let reader = Cursor::new(prefix.into_bytes())
+        .chain(content.reader)
+        .chain(Cursor::new(tail.into_bytes()));
+    (
+        format!("multipart/related; boundary={boundary}"),
+        Body::sized(reader, size),
+    )
+}
+fn id(s: &str) -> Result<&str> {
+    ensure!(
+        !s.is_empty()
+            && s.len() <= 512
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'!' | b'_' | b'-' | b'.'))
+            && s != "."
+            && s != "..",
+        tr!(
+            "Check the cloud folder or object ID",
+            "Проверьте ID папки или объекта"
+        )
+    );
+    Ok(s)
+}
+impl Service {
+    fn request(self, client: &Client, p: &Profile, mut file: Content) -> Result<RequestBuilder> {
+        let large = tr!(
+            "This file exceeds the single-request upload limit",
+            "Файл слишком большой для отправки одним запросом"
+        );
+        let folder = p.field("FolderID");
+        let request = match self {
+            Self::Dropbox => {
+                ensure!(file.len <= 150_000_000, large);
+                let dir = crate::storage::expand(p.field("Folder"), "", &chrono::Local::now());
+                let dir = dir.trim_matches('/');
+                ensure!(
+                    !dir.split('/').any(|v| matches!(v, "." | "..")),
+                    tr!("Invalid Dropbox folder", "Недопустимая папка Dropbox")
+                );
+                let path = if dir.is_empty() {
+                    format!("/{}", file.name)
+                } else {
+                    format!("/{dir}/{}", file.name)
+                };
+                let arg =
+                    ascii_json(&json!({"path":path,"mode":"add","autorename":true,"mute":false}));
+                client
+                    .post(self.endpoint())
+                    .header("Dropbox-API-Arg", arg)
+                    .header(CONTENT_TYPE, "application/octet-stream")
+                    .body(Body::sized(file.reader, file.len))
+            }
+            Self::GoogleDrive => {
+                ensure!(file.len <= 5_000_000, large);
+                let mut meta = json!({"name":file.name});
+                if !folder.is_empty() {
+                    meta["parents"] = json!([id(folder)?])
+                }
+                let (content_type, body) = related(meta, file);
+                client
+                    .post(self.endpoint())
+                    .header(CONTENT_TYPE, content_type)
+                    .body(body)
+            }
+            Self::OneDrive => {
+                ensure!(file.len <= 250_000_000, large);
+                let mut url = Url::parse(self.endpoint())?;
+                {
+                    let mut parts = url.path_segments_mut().unwrap();
+                    if folder.is_empty() || folder == "root" {
+                        parts.push("root:");
+                    } else {
+                        parts.push("items").push(&format!("{}:", id(folder)?));
+                    }
+                    parts.push(&format!("{}:", file.name)).push("content");
+                }
+                url.query_pairs_mut()
+                    .append_pair("@microsoft.graph.conflictBehavior", "rename");
+                client
+                    .put(url)
+                    .header(CONTENT_TYPE, file.mime)
+                    .body(Body::sized(file.reader, file.len))
+            }
+            Self::Imgur => {
+                ensure!(
+                    file.mime.starts_with("image/") || file.mime.starts_with("video/"),
+                    tr!(
+                        "Choose an image or video for Imgur",
+                        "Выберите изображение или видео для Imgur"
+                    )
+                );
+                let kind = if file.mime.starts_with("video/") {
+                    "video"
+                } else {
+                    "image"
+                };
+                let part = multipart::Part::reader_with_length(file.reader, file.len)
+                    .file_name(file.name)
+                    .mime_str(file.mime)?;
+                let mut form = multipart::Form::new().part(kind, part);
+                if !p.field("Album").is_empty() {
+                    form = form.text("album", id(p.field("Album"))?.to_owned())
+                }
+                client.post(self.endpoint()).multipart(form)
+            }
+            Self::Gist => {
+                ensure!(file.len <= 1_048_576, large);
+                let mut text = String::new();
+                file.reader
+                    .by_ref()
+                    .take(1_048_577)
+                    .read_to_string(&mut text)
+                    .context(tr!("Gist needs UTF-8 text", "Для Gist нужен текст UTF-8"))?;
+                ensure!(text.len() <= 1_048_576, large);
+                client.post(self.endpoint()).json(
+                    &json!({"public":p.0["Share"]==true,"files":{(file.name):{"content":text}}}),
+                )
+            }
+        };
+        if self == Self::Imgur
+            && p.field("AccessToken").is_empty()
+            && !p.field("ClientID").is_empty()
+        {
+            return Ok(request.header(
+                "Authorization",
+                format!("Client-ID {}", p.field("ClientID")),
+            ));
+        }
+        let token = p.field("AccessToken");
+        ensure!(
+            !token.is_empty() && !token.starts_with("$DPAPIEncrypted$"),
+            tr!(
+                "Set AccessToken in the server profile",
+                "Укажите AccessToken в профиле сервера"
+            )
+        );
+        Ok(request.bearer_auth(token))
+    }
+    pub fn send(self, client: &Client, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+        let file = Content::new(source)?;
+        let filename = file.name.clone();
+        let result = json_reply(self.request(client, p, file)?).with_context(|| {
+            tr_format!(
+                "{} upload failed. Check access and token expiry",
+                "Ошибка отправки в {}. Проверьте права и срок действия токена",
+                self.name()
+            )
+        })?;
+        let url = self.link(client, p, &result, &filename).context(tr!(
+            "Uploaded, but no link is available. Check sharing permissions before retrying",
+            "Файл загружен, но нет ссылки. Проверьте права доступа перед повтором"
+        ))?;
+        let parsed = Url::parse(&url)?;
+        ensure!(
+            parsed.scheme() == "https"
+                && parsed.has_host()
+                && parsed.username().is_empty()
+                && parsed.password().is_none()
+                && url.len() <= 8192,
+            tr!("Invalid cloud link", "Некорректная ссылка на файл")
+        );
+        Ok(Uploaded {
+            url,
+            related: Default::default(),
+        })
+    }
+    fn link(self, client: &Client, p: &Profile, record: &Value, name: &str) -> Result<String> {
+        let share = p.0["Share"] == true;
+        let direct = p.0["Direct"] == true;
+        let missing = tr!("Missing link", "Нет ссылки");
+        let token = p.field("AccessToken");
+        let field = |key: &str| record[key].as_str().context(missing);
+        match self {
+            Self::Dropbox => {
+                let path = field("path_display")?;
+                if !share {
+                    let mut link = Url::parse("https://www.dropbox.com/home")?;
+                    link.path_segments_mut()
+                        .unwrap()
+                        .extend(path.trim_matches('/').split('/'));
+                    return Ok(link.into());
+                }
+                let response = json_reply(
+                    client
+                        .post(
+                            "https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings",
+                        )
+                        .bearer_auth(token)
+                        .json(&json!({"path":path})),
+                )?;
+                let mut link = Url::parse(response["url"].as_str().context(missing)?)?;
+                if direct {
+                    let preserved: Vec<_> = link
+                        .query_pairs()
+                        .filter(|(k, _)| k != "dl" && k != "raw")
+                        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                        .collect();
+                    link.query_pairs_mut()
+                        .clear()
+                        .extend_pairs(preserved)
+                        .append_pair("raw", "1");
+                }
+                Ok(link.into())
+            }
+            Self::GoogleDrive => {
+                let item = id(field("id")?)?;
+                if share {
+                    json_reply(client.post(format!("https://www.googleapis.com/drive/v3/files/{item}/permissions?supportsAllDrives=true"))
+                        .bearer_auth(token).json(&json!({"type":"anyone","role":"reader","allowFileDiscovery":false})))?;
+                }
+                Ok(field(if direct {
+                    "webContentLink"
+                } else {
+                    "webViewLink"
+                })?
+                .into())
+            }
+            Self::OneDrive => {
+                if !share {
+                    return Ok(field("webUrl")?.into());
+                }
+                let item = id(field("id")?)?;
+                let response = json_reply(
+                    client
+                        .post(format!("{}/items/{item}/createLink", self.endpoint()))
+                        .bearer_auth(token)
+                        .json(&json!({"type":"view","scope":"anonymous"})),
+                )?;
+                Ok(response["link"]["webUrl"].as_str().context(missing)?.into())
+            }
+            Self::Gist => {
+                if direct {
+                    Ok(record["files"][name]["raw_url"]
+                        .as_str()
+                        .context(missing)?
+                        .into())
+                } else {
+                    Ok(field("html_url")?.into())
+                }
+            }
+            Self::Imgur => {
+                let data = &record["data"];
+                if direct {
+                    Ok(data["link"].as_str().context(missing)?.into())
+                } else {
+                    Ok(format!(
+                        "https://imgur.com/{}",
+                        id(data["id"].as_str().context(missing)?)?
+                    ))
+                }
+            }
+        }
+    }
+}
+fn json_reply(request: RequestBuilder) -> Result<Value> {
+    let response = request.send().map_err(|e| e.without_url())?;
+    ensure!(response.status().is_success(), "HTTP {}", response.status());
+    let mut bytes = Vec::new();
+    response.take(2_097_153).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= 2_097_152,
+        tr!("Response exceeds 2 MB", "Ответ больше 2 МБ")
+    );
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn access_tokens_only_to_fixed_provider_hosts() {
+        let client = Client::new();
+        for (service, host) in [
+            (Service::Dropbox, "content.dropboxapi.com"),
+            (Service::OneDrive, "graph.microsoft.com"),
+            (Service::Gist, "api.github.com"),
+            (Service::GoogleDrive, "www.googleapis.com"),
+            (Service::Imgur, "api.imgur.com"),
+        ] {
+            let p = Profile(
+                json!({"RustXService":service.name(),"AccessToken":"example","Folder":"screens","FolderID":"demoID!123","Endpoint":"https://other.invalid"}),
+            );
+            let mut file = Content::new(Source::Text("sample")).unwrap();
+            if service != Service::Gist {
+                file.mime = "image/png";
+                file.name = "тест #50.png".into();
+            }
+            let req = service.request(&client, &p, file).unwrap().build().unwrap();
+            assert_eq!(req.url().host_str(), Some(host));
+            assert_eq!(req.url().scheme(), "https");
+            assert_eq!(req.headers()["authorization"], "Bearer example");
+            match service {
+                Service::Dropbox => {
+                    let arg: Value =
+                        serde_json::from_str(req.headers()["dropbox-api-arg"].to_str().unwrap())
+                            .unwrap();
+                    assert_eq!(arg["path"], "/screens/тест #50.png");
+                    assert_eq!(arg["autorename"], true);
+                }
+                Service::OneDrive => assert!(req.url().path().contains("demoID!123:/%D1%82")),
+                Service::Gist => {
+                    let body: Value =
+                        serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+                    assert_eq!(body["public"], false);
+                }
+                Service::GoogleDrive => assert!(
+                    req.headers()["content-type"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("multipart/related;")
+                ),
+                Service::Imgur => assert!(
+                    req.headers()["content-type"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("multipart/form-data;")
+                ),
+            }
+        }
+    }
+    #[test]
+    fn missing_authorization_and_ambiguous_accounts() {
+        let p = Profile(json!({"RustXService":"Gist","AccessToken":""}));
+        assert!(
+            Service::Gist
+                .request(
+                    &Client::new(),
+                    &p,
+                    Content::new(Source::Text("example")).unwrap()
+                )
+                .is_err()
+        );
+        let mixed = Profile(json!({"RequestURL":"https://demo.invalid","RustXService":"Dropbox"}));
+        assert!(Service::of(&mixed).is_none());
+        assert_eq!(mixed.endpoint().unwrap().host_str(), Some("demo.invalid"));
+        assert!(id("../folders").is_err());
+        assert!(id("abc?key=k").is_err());
+    }
+    #[test]
+    fn import_omits_private_client_and_refresh_credentials() {
+        let raw = json!({"DropboxOAuth2Info":{"Client_Secret":"client","Token":{"access_token":"$DPAPIEncrypted$example","refresh_token":"refresh"}},"DropboxUploadPath":"screens/%y","DropboxAutoCreateShareableLink":true});
+        let p = Service::accounts(&raw).next().unwrap();
+        assert_eq!(p.field("AccessToken"), "");
+        assert_eq!(p.field("Folder"), "screens/%y");
+        assert!(p.0["Share"] == true);
+        assert!(!p.json().contains("refresh"));
+        assert!(!p.json().contains("client"));
+    }
+    #[test]
+    fn private_links_do_not_request_sharing() {
+        let client = Client::new();
+        let profile = Profile(json!({"Share":false}));
+        let result = Service::GoogleDrive
+            .link(
+                &client,
+                &profile,
+                &json!({"id":"xyz","webViewLink":"https://drive.google.com/file/d/xyz"}),
+                "x",
+            )
+            .unwrap();
+        assert_eq!(result, "https://drive.google.com/file/d/xyz");
+        let result = Service::OneDrive
+            .link(
+                &client,
+                &profile,
+                &json!({"webUrl":"https://example.org/private"}),
+                "x",
+            )
+            .unwrap();
+        assert_eq!(result, "https://example.org/private");
+    }
+}

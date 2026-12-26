@@ -1,3 +1,4 @@
+use crate::cloud::Service;
 use crate::storage::Storage;
 use crate::workflow::{Output, Workflow};
 use anyhow::{Context, Result, bail, ensure};
@@ -133,6 +134,9 @@ impl Profile {
         self.0[key].as_str().unwrap_or_default()
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
+        if let Some(service) = Service::of(self) {
+            return Ok(reqwest::Url::parse(service.endpoint())?);
+        }
         if let Some(store) = Storage::from(self)? {
             return store.base(self);
         }
@@ -165,6 +169,9 @@ impl Profile {
             .unwrap_or_default()
     }
     pub fn label(&self) -> &str {
+        if let Some(service) = Service::of(self) {
+            return service.label(self);
+        }
         match Storage::from(self) {
             Ok(Some(kind)) => kind.label(self),
             _ => self.field("Body"),
@@ -315,6 +322,7 @@ fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
 }
 #[derive(Default)]
 struct Destinations {
+    cloud: std::collections::HashMap<&'static str, usize>,
     custom: Vec<Option<usize>>,
     ftp: Vec<Option<usize>>,
     s3: Option<usize>,
@@ -345,7 +353,7 @@ impl Destinations {
             "" if self.custom.iter().any(Option::is_some) => custom,
             "" if self.ftp.iter().any(Option::is_some) => ftp,
             "" => self.s3,
-            _ => None,
+            _ => self.cloud.get(request).copied(),
         }
     }
     fn override_for(&self, task: &Value) -> Option<Option<usize>> {
@@ -455,7 +463,7 @@ impl Config {
         let mut destinations = Destinations::default();
         let defaults = docs
             .iter()
-            .filter(|doc| doc.get("RequestURL").is_none())
+            .filter(|doc| doc.get("RequestURL").is_none() && doc.get("RustXService").is_none())
             .find_map(|doc| doc.get("DefaultTaskSettings"))
             .unwrap_or(&Value::Null);
         let mut upload = false;
@@ -473,7 +481,15 @@ impl Config {
                 if has("TextUploader") {
                     self.text = Some(i)
                 }
-            } else if v.get("CustomUploadersList").is_some()
+            } else if v.get("RustXService").is_some() {
+                let profile = Profile(v.clone());
+                ensure!(
+                    Service::of(&profile).is_some(),
+                    tr!("Unsupported cloud service", "Сервис не поддерживается")
+                );
+                self.add(profile)?;
+            } else if Service::config(v)
+                || v.get("CustomUploadersList").is_some()
                 || v.get("CustomUploaders").is_some()
                 || v.get("FTPAccountList").is_some()
                 || v.get("AmazonS3Settings").is_some()
@@ -502,7 +518,10 @@ impl Config {
                         let mut p = Profile(raw.clone());
                         let obj = p.0.as_object_mut()?;
                         obj.entry("Protocol").or_insert_with(|| Value::from("FTP"));
-                        if obj.contains_key("RequestURL") || obj.contains_key("Bucket") {
+                        if obj.contains_key("RequestURL")
+                            || obj.contains_key("Bucket")
+                            || obj.contains_key("RustXService")
+                        {
                             return None;
                         }
                         obj.remove("Keypath");
@@ -524,10 +543,19 @@ impl Config {
                     .count();
                 let mut s3 = Profile(v["AmazonS3Settings"].clone());
                 destinations.s3 = None;
-                if !s3.field("Bucket").is_empty() && s3.0.get("RequestURL").is_none() {
+                if !s3.field("Bucket").is_empty()
+                    && s3.0.get("RequestURL").is_none()
+                    && s3.0.get("RustXService").is_none()
+                {
                     clear_protected(&mut s3, "SecretAccessKey");
                     destinations.s3 = self.add(s3).ok();
                     skipped += usize::from(destinations.s3.is_none());
+                }
+                destinations.cloud.clear();
+                for account in Service::accounts(v) {
+                    let service = Service::of(&account).unwrap();
+                    let idx = self.add(account)?;
+                    destinations.cloud.insert(service.name(), idx);
                 }
                 self.image = destinations.resolve(v, defaults, "Image");
                 self.file = destinations.resolve(v, defaults, "File");
@@ -543,18 +571,20 @@ impl Config {
         }
         let accounts = docs.iter().find(|v| {
             v.get("RequestURL").is_none()
-                && [
-                    "FTPAccountList",
-                    "CustomUploadersList",
-                    "AmazonS3Settings",
-                    "CustomUploaders",
-                ]
-                .iter()
-                .any(|k| v.get(k).is_some())
+                && v.get("RustXService").is_none()
+                && (Service::config(v)
+                    || [
+                        "FTPAccountList",
+                        "CustomUploadersList",
+                        "AmazonS3Settings",
+                        "CustomUploaders",
+                    ]
+                    .iter()
+                    .any(|k| v.get(k).is_some()))
         });
         for v in &docs {
             // A standalone uploader may contain extension fields named like app settings.
-            if v.get("RequestURL").is_some() {
+            if v.get("RequestURL").is_some() || v.get("RustXService").is_some() {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
@@ -646,6 +676,26 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn cloud_routes_and_single_account_roundtrip() {
+        let settings = json!({"DefaultTaskSettings":{"ImageDestination":"Imgur","FileDestination":"OneDrive","TextDestination":"Gist"}});
+        let raw = json!({"ImgurOAuth2Info":{"Token":{"access_token":"demo"}},
+        "OneDriveV2OAuth2Info":{"Token":{"access_token":"$DPAPIEncrypted$demo"}},"OneDriveV2SelectedFolder":{"id":"folder"},
+        "GistOAuth2Info":{"Token":{"access_token":"example"}}});
+        let (cfg, _) = Config::default().merge(vec![raw, settings]).unwrap();
+        assert!(!cfg.auto);
+        assert_eq!(cfg.profiles[cfg.image.unwrap()].name(), "Imgur");
+        assert_eq!(cfg.profiles[cfg.text.unwrap()].name(), "Gist");
+        let account = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(account.field("FolderID"), "folder");
+        assert_eq!(account.field("AccessToken"), "");
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("server.json");
+        account.export(&path).unwrap();
+        let (reloaded, _) = Config::default().import(&path).unwrap();
+        assert_eq!(reloaded.profiles[0].0, account.0);
+        assert_eq!(reloaded.file, None);
+    }
     #[test]
     fn workflows_resolve_in_any_file_order_without_enabling_uploads() {
         let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F5"},"TaskSettings":{

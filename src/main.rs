@@ -2,6 +2,7 @@
 #[macro_use]
 mod i18n;
 mod clips;
+mod cloud;
 mod config;
 mod editor;
 mod history;
@@ -1195,6 +1196,7 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         CloudUpload,
         Link2,
+        KeyRound,
         Plus,
         RotateCcw,
         X,
