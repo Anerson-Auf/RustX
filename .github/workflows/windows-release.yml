@@ -1,0 +1,50 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  package:
+    if: github.repository == 'Anerson-Auf/RustX' && !github.event.deleted
+    runs-on: windows-2025
+    timeout-minutes: 90
+    concurrency:
+      group: rustx-${{ github.ref_type }}
+      cancel-in-progress: false
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate tag and build Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_REF_NAME -cnotmatch '^v(\d+\.\d+\.\d+)$') { throw 'Invalid version' }
+          $version = $Matches[1]
+          $env:RUSTX_VERSION = $version
+          git merge-base --is-ancestor HEAD origin/main
+          cargo test --locked --release -p rustx --bin rustx
+          if ($LASTEXITCODE) { throw 'RustX tests failed' }
+          cargo build --locked --release -p rustx
+          if ($LASTEXITCODE) { throw 'Build failed' }
+          $binary = (Resolve-Path 'target/release/rustx.exe').Path
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DVersion=$env:RUSTX_VERSION" "/DBinary=$binary" packaging/windows/setup.iss
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          Copy-Item -LiteralPath $binary -Destination "target/installer/RustX-$env:RUSTX_VERSION-windows-x64-update.bin"
+          Set-Content -Path target/installer/commit.txt -Value $env:GITHUB_SHA -Encoding ascii
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: candidate
+          path: target/installer/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
