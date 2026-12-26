@@ -64,6 +64,19 @@ pub fn minimize(id: isize) {
         ShowWindow(id as _, SW_SHOWMINNOACTIVE);
     }
 }
+pub fn place_pin(id: isize, r: Rect, top: bool) {
+    unsafe {
+        SetWindowPos(
+            id as _,
+            if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            SWP_NOACTIVATE,
+        );
+    }
+}
 pub fn overlay(id: isize, r: Rect) {
     unsafe {
         SetWindowPos(id as _, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_SHOWWINDOW);

@@ -59,6 +59,9 @@ pub struct Workflow {
     pub delay: Option<u32>,
     pub cursor: Option<bool>,
     pub quick: Option<bool>,
+    pub pin_options: Option<crate::region::PinOptions>,
+    pub detect_windows: Option<bool>,
+    pub detect_controls: Option<bool>,
     pub video_fps: Option<u8>,
     pub gif_fps: Option<u8>,
     pub record_ms: Option<u32>,
@@ -143,9 +146,18 @@ impl Workflow {
                 .as_u64()
                 .map(|q| q.clamp(1, 100) as u8);
         }
+        if overrides("UseDefaultToolsSettings") {
+            flow.pin_options = crate::region::PinOptions::from_sharex(
+                &task["ToolsSettings"]["PinToScreenOptions"],
+            );
+        }
         if overrides("UseDefaultCaptureSettings") {
             let c = &task["CaptureSettings"];
             flow.cursor = c["ShowCursor"].as_bool();
+            let options = &c["RegionCaptureOptions"];
+            flow.quick = options["QuickCapture"].as_bool();
+            flow.detect_windows = options["DetectWindows"].as_bool();
+            flow.detect_controls = options["DetectControls"].as_bool();
             flow.delay = c["ScreenshotDelay"]
                 .as_f64()
                 .map(|n| n.clamp(0., 60.) as u32);
@@ -221,7 +233,19 @@ impl Workflow {
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
         }
         assign!(
-            quality, delay, cursor, quick, video_fps, gif_fps, record_ms, copy, copy_url, review,
+            quality,
+            delay,
+            cursor,
+            quick,
+            detect_windows,
+            detect_controls,
+            pin_options,
+            video_fps,
+            gif_fps,
+            record_ms,
+            copy,
+            copy_url,
+            review,
             output
         );
         if let Some(folder) = &self.folder {
@@ -270,6 +294,9 @@ impl Config {
             cursor: self.cursor,
             delay: self.delay,
             quick: self.quick,
+            detect_windows: self.detect_windows,
+            detect_controls: self.detect_controls,
+            pin_options: self.pin_options,
             video_fps: self.video_fps,
             gif_fps: self.gif_fps,
             record_ms: self.record_ms,

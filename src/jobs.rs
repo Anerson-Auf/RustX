@@ -31,6 +31,7 @@ pub const GROUPS: [&[&str]; 5] = [
     &[
         "ImageEditor",
         "ImageEditorFromClipboard",
+        "PinToScreenMenu",
         "PinToScreen",
         "PinToScreenFromFile",
         "PinToScreenFromClipboard",
@@ -71,6 +72,7 @@ pub fn imported(name: &str) -> Option<&'static str> {
         "ClassicRuler" => "Ruler",
         "QRCodeDecodeFromScreen" | "QRCodeScanRegion" => "ScanQR",
         "PinToScreenFromScreen" => "PinToScreen",
+        "PinToScreen" => "PinToScreenMenu",
         "CustomWindow" => "WindowMenu",
         name => name,
     };
@@ -137,6 +139,7 @@ mod tests {
             ("ActiveMonitor", "Monitor"),
             ("ScreenColorPicker", "ColorPicker"),
             ("PinToScreenFromScreen", "PinToScreen"),
+            ("PinToScreen", "PinToScreenMenu"),
             ("QRCodeScanRegion", "ScanQR"),
             ("ClassicRuler", "Ruler"),
         ] {

@@ -1,5 +1,12 @@
 mod choices;
 mod interaction;
+mod pins;
+mod targets;
+#[derive(Default, Clone, Copy)]
+pub struct Detection {
+    pub windows: bool,
+    pub controls: bool,
+}
 use crate::{
     editor::{self, Mark, Pt, Scene, Tool},
     native::{self, Rect},
@@ -104,6 +111,8 @@ fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
 }
 
 struct Selection {
+    targets: targets::Targets,
+    hovered: Option<Rect>,
     viewport: Option<(f32, i32, i32)>,
     loading: bool,
     ruler: Option<Mark>,
@@ -229,6 +238,7 @@ pub fn select(
     cursor: bool,
     delay: u32,
     input: Option<Input>,
+    detection: Detection,
 ) -> Task<anyhow::Result<Option<Choice>>> {
     let d = native::desktop();
     let m = native::monitor();
@@ -246,14 +256,28 @@ pub fn select(
             rect.validate()?
         }
         if let Some(input) = input {
-            return Ok(editor::render(input.decode()?));
+            return Ok::<_, anyhow::Error>((
+                editor::render(input.decode()?),
+                targets::Targets::default(),
+            ));
         }
         std::thread::sleep(std::time::Duration::from_millis(170 + delay as u64 * 1000));
-        native::grab(d, cursor)
-            .map(|p| editor::render(image::DynamicImage::ImageRgb8(p).into_rgba8()))
+        let targets = if detection.windows
+            && preset.is_none()
+            && !matches!(default, Finish::Measure | Finish::Pick)
+        {
+            targets::Targets::snapshot(d, detection.controls)
+        } else {
+            targets::Targets::default()
+        };
+        let frame = native::grab(d, cursor)?;
+        Ok((
+            editor::render(image::DynamicImage::ImageRgb8(frame).into_rgba8()),
+            targets,
+        ))
     });
     cx.spawn(async move |cx| {
-        let frame = capture.await?;
+        let (frame,targets) = capture.await?;
         let d = if file { m } else { d };
         let pixels = Rect {
             w: frame.size(0).width.0,
@@ -289,7 +313,10 @@ pub fn select(
                             let (x,y)=(area.x-d.x,area.y-d.y);
                             crop.points=vec![(x,y),(x+area.w,y+area.h)];
                         }
+                        let (x,y) = native::cursor();
+                        let hovered = targets.at((x-d.x, y-d.y), w.modifiers().alt);
                         Selection {
+                            targets,hovered,
                             viewport: None,
                             loading:false,
                             ruler:None,
@@ -346,7 +373,39 @@ pub fn select(
             .await?;
         #[cfg(feature = "visual-tests")]
         {
+            _selection.update(cx, |s,cx|{
+                s.active=false;
+                s.monitor=Rect{x:0,y:0,w:824,h:568};
+                s.desktop.x=0;
+                s.desktop.y=0;
+                s.viewport=Some((1.,0,0));
+                s.bottom=true;
+                s.tool=Tool::Crop;
+                cx.notify()
+            });
+            _handle.update(cx,|_,w,_|w.resize(size(px(824.),px(568.))))?;
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let highlighted=Rect{x:20,y:90,w:190,h:68};
+            _handle.update(cx,|_,w,cx|{
+                // Resizing can deliver mouse motion even to the hidden test window.
+                _selection.update(cx, |s,cx|{
+                    s.hovered=Some(highlighted);
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/detected.png").unwrap();
+                _selection.update(cx, |s, _| {
+                    let saved=s.scene.crop.clone();
+                    s.commit_highlight();
+                    assert!(s.active && s.hovered.is_none());
+                    assert_eq!(s.scene.bounds(),highlighted);
+                    s.scene.crop=saved;
+                });
+            })?;
             _selection.update(cx, |s, _| {
+                s.active=true;
+                s.viewport=None;
+                s.bottom=false;
                 let r = s.scene.crop.bounds();
                 s.monitor = Rect {
                     x: 0,
@@ -548,10 +607,23 @@ impl Selection {
             image_coordinate(y - d.y - t, d.h, z, boundary),
         )
     }
+    fn highlight(&self) -> Option<Rect> {
+        self.hovered
+            .filter(|_| self.tool == Tool::Crop && !self.active && self.drag.is_none())
+    }
+    fn commit_highlight(&mut self) {
+        if let Some(r) = self.highlight() {
+            self.scene.crop.points = vec![(r.x, r.y), (r.x + r.w, r.y + r.h)];
+            self.hovered = None;
+            self.active = true;
+            self.tool = Tool::Move;
+        }
+    }
     fn finish(&mut self, action: Finish, w: &mut Window) {
         if self.loading {
             return;
         }
+        self.commit_highlight();
         if action == Finish::Choose {
             self.asking = true;
             w.refresh();
@@ -757,6 +829,11 @@ impl Selection {
             self.refresh(cx);
             return;
         }
+        if self.tool == Tool::Crop && !self.active {
+            self.hovered = self.targets.at(p, e.modifiers.alt);
+        } else {
+            self.hovered = None;
+        }
         self.drag = Some(Drag::Draw(m));
         cx.notify()
     }
@@ -768,6 +845,15 @@ impl Selection {
         }
         let p = self.point();
         let Some(drag) = &mut self.drag else {
+            let next = if self.tool == Tool::Crop && !self.active {
+                self.targets.at(p, mods.alt)
+            } else {
+                None
+            };
+            if self.hovered != next {
+                self.hovered = next;
+                cx.notify()
+            }
             if self.tool == Tool::Pick {
                 self.hint = self
                     .sample(p)
@@ -891,6 +977,12 @@ impl Selection {
             self.history.record(Change::Replace(*index, before.clone()));
         }
         if let Some(Drag::Draw(mut m)) = drag {
+            if m.tool == Tool::Crop
+                && !self.active
+                && let Some(r) = targets::clicked(m.bounds(), self.hovered.take())
+            {
+                m.points = vec![(r.x, r.y), (r.x + r.w, r.y + r.h)];
+            }
             if m.tool == Tool::Ruler {
                 let dimensions = interaction::measured(m.points[0], m.points[1]);
                 self.hint = tr_format!(
@@ -1450,7 +1542,14 @@ impl Selection {
             Some(Drag::Draw(m)) => m.bounds(),
             _ => self.scene.bounds(),
         };
-        let hint = if self.tool == Ruler && self.hint.is_empty() {
+        let hint = if let Some(r) = self.highlight() {
+            tr_format!(
+                "{} × {} · Click to select · Alt for window · Drag for area",
+                "{} × {} · Клик — выбрать · Alt — окно · Потяните для рамки",
+                r.w,
+                r.h
+            )
+        } else if self.tool == Ruler && self.hint.is_empty() {
             tr!(
                 "Drag to measure · Ctrl+C to copy · Esc to close",
                 "Протяните линию · Ctrl+C для копирования · Esc для выхода"
@@ -1551,6 +1650,11 @@ impl Render for Selection {
             .track_focus(&self.focus)
             .bg(rgb(0x121212))
             .on_key_down(cx.listener(Self::key))
+            .on_modifiers_changed(cx.listener(|s, e: &ModifiersChangedEvent, _, cx| {
+                if s.tool == Tool::Crop && !s.active && s.drag.is_none() && !s.asking {
+                    s.motion(e.modifiers, cx);
+                }
+            }))
             .child(
                 img(self.scene.frame.clone())
                     .absolute()
@@ -1574,7 +1678,10 @@ impl Render for Selection {
                 .h(to_px(e))
         };
         let selected = self.scene.bounds();
-        let coverage = if draft.is_some_and(|m| m.tool.selects()) {
+        let detected = self.highlight();
+        let coverage = if let Some(r) = detected {
+            r
+        } else if draft.is_some_and(|m| m.tool.selects()) {
             crop.bounds()
         } else {
             selected
@@ -1585,7 +1692,7 @@ impl Render for Selection {
             w: sw,
             h: sh,
         } = self.preview_bounds.unwrap_or(selected);
-        if self.active || draft.is_some_and(|m| m.tool.selects()) {
+        if self.active || detected.is_some() || draft.is_some_and(|m| m.tool.selects()) {
             let Rect { x, y, w: width, h } = coverage;
 
             for (a, b, c, e) in [
@@ -1596,6 +1703,13 @@ impl Render for Selection {
             ] {
                 layer = layer.child(rect(a, b, c, e).bg(rgba(0x05070a88)));
             }
+        }
+        if let Some(r) = detected {
+            layer = layer.child(
+                rect(r.x, r.y, r.w, r.h)
+                    .border_2()
+                    .border_color(rgb(0xff852b)),
+            )
         }
         if let Some(image) = &self.preview
             && (matches!(
@@ -2103,92 +2217,8 @@ mod tests {
         assert!(Input::Clipboard(vec![0, 1]).decode().is_err());
     }
 }
-pub fn center_pin(image: Arc<RenderImage>, cx: &mut App) {
-    let d = native::monitor();
-    let size = image.size(0);
-    let factor = ((d.w as f32 * 0.8) / size.width.0 as f32)
-        .min((d.h as f32 * 0.8) / size.height.0 as f32)
-        .min(1.0);
-    let w = (size.width.0 as f32 * factor).round().max(1.) as i32;
-    let h = (size.height.0 as f32 * factor).round().max(1.) as i32;
-    let rect = Rect {
-        x: d.x + (d.w - w) / 2,
-        y: d.y + (d.h - h) / 2,
-        w,
-        h,
-    };
-    pin(image, rect, cx)
+#[cfg(feature = "visual-tests")]
+pub fn preview_pins(cx: &mut App) -> Task<anyhow::Result<()>> {
+    pins::exercise(cx)
 }
-pub fn pin(image: Arc<RenderImage>, rect: Rect, cx: &mut App) {
-    gpui_kit::open_window(
-        WindowOptions {
-            is_movable: true,
-            ..popup()
-        },
-        cx,
-        move |w, cx| {
-            native::overlay(native::hwnd(w), rect);
-            cx.new(|cx| {
-                let focus = cx.focus_handle();
-                w.focus(&focus, cx);
-                cx.on_release(|s: &mut Pin, app| app.drop_image(s.image.clone(), None))
-                    .detach();
-                Pin { image, focus, rect }
-            })
-        },
-    )
-    .detach_and_log_err(cx)
-}
-pub fn close_pins(cx: &mut App) {
-    for window in cx.windows() {
-        if window.downcast::<Pin>().is_some() {
-            let _ = window.update(cx, |_, window, _| window.remove_window());
-        }
-    }
-}
-struct Pin {
-    image: Arc<RenderImage>,
-    focus: FocusHandle,
-    rect: Rect,
-}
-impl Render for Pin {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .track_focus(&self.focus)
-            .cursor(CursorStyle::OpenHand)
-            .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move())
-            .on_mouse_down(MouseButton::Right, |_, w, _| w.remove_window())
-            .on_key_down(|e, w, _| {
-                if e.keystroke.key == "escape" {
-                    w.remove_window()
-                }
-            })
-            .on_scroll(cx.listener(|s, e: &ScrollEvent, w, _| {
-                let (x, y) = native::cursor();
-                let r = s.rect;
-                let zoom = if e.delta.pixel_delta(px(1.)).y > px(0.) {
-                    1.1
-                } else {
-                    1. / 1.1
-                };
-                let scale = |v: i32| (v as f32 * zoom) as i32;
-                let (width, height) = (scale(r.w), scale(r.h));
-                if width > 24 && height > 24 && width < 8192 && height < 8192 {
-                    let (left, top) = native::origin(native::hwnd(w));
-                    s.rect = Rect {
-                        x: x - scale(x - left),
-                        y: y - scale(y - top),
-                        w: width,
-                        h: height,
-                    };
-                    native::overlay(native::hwnd(w), s.rect)
-                }
-            }))
-            .child(
-                img(self.image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
-    }
-}
+pub use pins::{PinOptions, center_pin, close_pins, pin};

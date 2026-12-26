@@ -92,6 +92,8 @@ struct Shell {
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     response_test: Option<view::ResponseTest>,
     prompt: Option<view::Prompt>,
+    pin_menu: Option<config::Binding>,
+    pin_settings: bool,
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
@@ -395,7 +397,7 @@ impl Shell {
                         },
                     ),
                     "edit" => s.edit_input(region::Input::File(path), plan, cx),
-                    "pin" => s.pin_input(region::Input::File(path), cx),
+                    "pin" => s.pin_input(region::Input::File(path), plan.pin_options, cx),
                     "folder" => {
                         s.config.folder = path;
                         s.save(cx)
@@ -564,6 +566,7 @@ impl Shell {
             |s, image, cx| {
                 region::center_pin(
                     editor::render(image::DynamicImage::ImageRgb8(image).into_rgba8()),
+                    s.config.pin_options,
                     cx,
                 );
                 s.message(
@@ -593,13 +596,13 @@ impl Shell {
             )
         }
     }
-    fn pin_input(&mut self, input: region::Input, cx: &mut Cx) {
+    fn pin_input(&mut self, input: region::Input, options: region::PinOptions, cx: &mut Cx) {
         self.run(
             tr!("Opening image…", "Открываю изображение…"),
             cx,
             move || input.decode().map(editor::render),
-            |s, img, cx| {
-                region::center_pin(img, cx);
+            move |s, img, cx| {
+                region::center_pin(img, options, cx);
                 s.message(
                     tr!(
                         "Pinned · right-click to close",
@@ -619,7 +622,15 @@ impl Shell {
         }
         self.busy = true;
         self.message(tr!("Opening editor…", "Открываю редактор…"), cx);
-        let task = region::select(cx, plan.output.finish(), false, false, 0, Some(path));
+        let task = region::select(
+            cx,
+            plan.output.finish(),
+            false,
+            false,
+            0,
+            Some(path),
+            Default::default(),
+        );
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |s, cx| {
@@ -654,7 +665,7 @@ impl Shell {
                 )
             }
             FrameResult::Pin(image) => {
-                region::center_pin(image, cx);
+                region::center_pin(image, plan.pin_options, cx);
                 self.message(
                     tr!(
                         "Pinned without saving a file",
@@ -749,6 +760,27 @@ impl Shell {
             return;
         }
         let plan = self.config.snapshot(binding);
+        self.pin_menu = None;
+        if job == "PinToScreenMenu" {
+            self.clear_review(cx);
+            self.sources = None;
+            self.page = Page::Capture;
+            self.pin_menu = Some(binding.cloned().unwrap_or_else(|| config::Binding {
+                workflow: Default::default(),
+                job: job.into(),
+                keys: String::new(),
+                profile: None,
+            }));
+            native::show(self.window);
+            self.message(
+                tr!(
+                    "Choose an image to pin · Esc to cancel",
+                    "Выберите изображение · Esc для отмены"
+                ),
+                cx,
+            );
+            return;
+        }
         if let Some(op) = jobs::utility(job) {
             native::show(self.window);
             return self.utility(op, cx);
@@ -756,7 +788,7 @@ impl Shell {
         match job {
             "PinToScreenFromClipboard" => {
                 if let Some(input) = region::Input::clipboard(cx) {
-                    self.pin_input(input, cx)
+                    self.pin_input(input, plan.pin_options, cx)
                 } else {
                     self.fail(
                         tr!("Copy an image first", "Сначала скопируйте изображение"),
@@ -765,7 +797,7 @@ impl Shell {
                 }
                 return;
             }
-            "PinToScreenFromFile" => return self.pick("pin", cx),
+            "PinToScreenFromFile" => return self.pick_with("pin", plan, cx),
             "PinToScreenCloseAll" => {
                 region::close_pins(cx);
                 return;
@@ -892,6 +924,10 @@ impl Shell {
                 plan.cursor,
                 plan.delay,
                 review,
+                region::Detection {
+                    windows: plan.detect_windows,
+                    controls: plan.detect_controls,
+                },
             );
             self.busy = true;
             cx.spawn(async move |weak, cx| {
@@ -1030,7 +1066,7 @@ impl Shell {
                 cx,
                 move || Ok(editor::render(scene.flatten())),
                 move |s, img, cx| {
-                    region::pin(img, rect, cx);
+                    region::pin(img, rect, plan.pin_options, cx);
                     s.message(
                         tr!(
                             "Pinned · right-click to close",
@@ -1154,7 +1190,7 @@ impl Shell {
                         s.message(tr!("Saved", "Сохранено"), cx)
                     }
                     if let Some(image) = result.pin {
-                        region::center_pin(image, cx)
+                        region::center_pin(image, plan.pin_options, cx)
                     }
                     if send {
                         s.send_capture(path, plan, video, upload, cx)
@@ -1505,6 +1541,8 @@ fn main() {
                         draft: None,
                         response_test: None,
                         prompt: None,
+                        pin_menu: None,
+                        pin_settings: false,
                         open_profile: None,
                         new_server: false,
                         review: None,

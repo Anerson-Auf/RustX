@@ -222,6 +222,9 @@ pub struct Entry {
 #[serde(default)]
 pub struct Config {
     pub language: crate::i18n::Language,
+    pub pin_options: crate::region::PinOptions,
+    pub detect_windows: bool,
+    pub detect_controls: bool,
     pub tasks: crate::post::Tasks,
     pub profiles: Vec<std::sync::Arc<Profile>>,
     pub review: bool,
@@ -255,6 +258,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::System,
+            pin_options: Default::default(),
+            detect_windows: true,
+            detect_controls: true,
             tasks: crate::post::Tasks::default(),
             profiles: vec![],
             review: false,
