@@ -32,6 +32,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.config.profiles.push(config::Profile(serde_json::json!({"Protocol":"SFTP","Host":"storage.example.org","Name":"Archive"})).into());
                     s.config.profiles.push(config::Profile(serde_json::json!({"Endpoint":"s3.amazonaws.com","Bucket":"images","SetPublicACL":true})).into());
                     s.config.image=Some(0);
+                    s.config.profiles.push(config::Profile(serde_json::json!({"RequestURL":"https://short.example.org","DestinationType":"URLShortener","Name":"Short links","Body":"JSON"})).into());
+                    s.config.profiles.swap(3,1);
+                    s.config.shortener=Some(1);
+                    s.config.profiles.push(config::Profile(serde_json::json!({"RustXService":"GoogleDrive","Name":"Drive"})).into());
                     s.config.file=Some(0)
                 }
                 cx.notify()

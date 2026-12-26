@@ -68,6 +68,16 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     Ok(p)
 }
 impl Profile {
+    pub fn shortens_urls(&self) -> bool {
+        self.0.get("RequestURL").is_some()
+            && self
+                .field("DestinationType")
+                .split(',')
+                .any(|item| item.trim() == "URLShortener")
+    }
+    pub fn only_shortens(&self) -> bool {
+        self.shortens_urls() && self.field("DestinationType").trim() == "URLShortener"
+    }
     fn validate(&self) -> Result<()> {
         self.endpoint()?;
         for key in ["Headers", "Parameters", "Arguments"] {
@@ -208,6 +218,7 @@ pub struct Config {
     pub image: Option<usize>,
     pub file: Option<usize>,
     pub text: Option<usize>,
+    pub shortener: Option<usize>,
     pub folder: PathBuf,
     pub region: Option<crate::region::Remembered>,
     pub format: String,
@@ -239,6 +250,7 @@ impl Default for Config {
             image: None,
             file: None,
             text: None,
+            shortener: None,
             region: None,
             folder: dirs::picture_dir().unwrap_or_else(root).join("RustX"),
             format: "PNG".into(),
@@ -481,6 +493,9 @@ impl Config {
                 if has("TextUploader") {
                     self.text = Some(i)
                 }
+                if has("URLShortener") {
+                    self.shortener = Some(i);
+                }
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
                 ensure!(
@@ -560,6 +575,18 @@ impl Config {
                 self.image = destinations.resolve(v, defaults, "Image");
                 self.file = destinations.resolve(v, defaults, "File");
                 self.text = destinations.resolve(v, defaults, "Text");
+                self.shortener = v
+                    .get("CustomURLShortenerSelected")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| destinations.custom.get(n as usize))
+                    .copied()
+                    .flatten()
+                    .filter(|&i| self.profiles[i].shortens_urls());
+                for route in [&mut self.image, &mut self.file, &mut self.text] {
+                    if route.is_some_and(|i| self.profiles[i].only_shortens()) {
+                        *route = None;
+                    }
+                }
             } else if !v.is_object()
                 || (v.get("DefaultTaskSettings").is_none() && v.get("Hotkeys").is_none())
             {
@@ -676,6 +703,24 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn shorteners_never_default_to_a_file_server() {
+        let uploader =
+            json!({"RequestURL":"https://demo.invalid","DestinationType":"URLShortener"});
+        let (c, _) = Config::default().merge(vec![uploader.clone()]).unwrap();
+        assert_eq!(
+            (c.file, c.image, c.text, c.shortener),
+            (None, None, None, Some(0))
+        );
+        let mut bundle = json!({"CustomUploadersList":[{},uploader,{"RequestURL":"https://other.invalid"}],"CustomURLShortenerSelected":1});
+        let (c, _) = Config::default().merge(vec![bundle.clone()]).unwrap();
+        assert_eq!(c.shortener, Some(0));
+        bundle["CustomURLShortenerSelected"] = json!(2);
+        bundle["CustomFileUploaderSelected"] = json!(1);
+        let (c, _) = Config::default().merge(vec![bundle]).unwrap();
+        assert_eq!(c.shortener, None);
+        assert_eq!(c.file, None);
+    }
     #[test]
     fn cloud_routes_and_single_account_roundtrip() {
         let settings = json!({"DefaultTaskSettings":{"ImageDestination":"Imgur","FileDestination":"OneDrive","TextDestination":"Gist"}});

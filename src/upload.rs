@@ -255,6 +255,32 @@ fn links(p: &Profile, reply: &Reply<'_>) -> Result<Uploaded> {
     })
 }
 pub fn send(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+    ensure!(
+        !p.only_shortens(),
+        tr!("Choose an upload server", "Выберите сервер для загрузки")
+    );
+    request(p, source)
+}
+pub fn shorten(p: &Profile, input: &str) -> Result<String> {
+    let error = tr!(
+        "Copy a single HTTP or HTTPS URL without credentials",
+        "Скопируйте одну ссылку HTTP или HTTPS без логина и пароля"
+    );
+    ensure!(
+        p.shortens_urls() && input.len() <= 8192 && !input.contains(char::is_whitespace),
+        error
+    );
+    let url = Url::parse(input).context(error)?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.has_host()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        error
+    );
+    Ok(request(p, Source::Text(input))?.url)
+}
+fn request(p: &Profile, source: Source<'_>) -> Result<Uploaded> {
     if let Some(kind) = crate::storage::Storage::from(p)? {
         return Ok(Uploaded {
             url: crate::storage::send(kind, p, source)?,
@@ -481,6 +507,53 @@ mod tests {
             );
         }
         assert!(link(&Profile::default(), "file:///C:/").is_err());
+    }
+    #[test]
+    fn shortener_sends_one_encoded_url_only() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = Profile(
+            json!({"RequestURL":format!("http://{}/short",socket.local_addr().unwrap()),"DestinationType":"URLShortener","RequestMethod":"GET","Body":"None","Parameters":{"target":"{input}"},"URL":"{json:short}"}),
+        );
+        for input in [
+            "file:///C:/test",
+            "https://key@demo.invalid",
+            "https://test.invalid/ https://other.invalid",
+            "hello",
+        ] {
+            assert!(shorten(&p, input).is_err());
+        }
+        assert!(send(&p, Source::Text("example")).is_err());
+        let server =
+            std::thread::spawn(move || {
+                let (mut stream, _) = socket.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut data = Vec::new();
+                while !data.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    data.push(byte[0]);
+                    assert!(data.len() < 8192);
+                }
+                let input = String::from_utf8(data).unwrap();
+                assert!(input.starts_with(
+                    "GET /short?target=https%3A%2F%2Fdemo.invalid%2F%3Fa%3D1%26b%3D2 "
+                ));
+                let body = r#"{"short":"https://example.org/a"}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap()
+            });
+        assert_eq!(
+            shorten(&p, "https://demo.invalid/?a=1&b=2").unwrap(),
+            "https://example.org/a"
+        );
+        server.join().unwrap();
     }
     #[test]
     fn multipart_loopback() {

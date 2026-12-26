@@ -242,6 +242,7 @@ impl Config {
             image: self.image,
             file: self.file,
             text: self.text,
+            shortener: self.shortener,
             folder: self.folder.clone(),
             format: self.format.clone(),
             quality: self.quality,

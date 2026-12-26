@@ -635,7 +635,13 @@ impl Shell {
                 ("img", tr!("Images", "Снимки"), self.config.image),
                 ("file", tr!("Files", "Файлы"), self.config.file),
                 ("text", tr!("Text", "Текст"), self.config.text),
+                ("shorten", tr!("Links", "Ссылки"), self.config.shortener),
             ] {
+                if (kind == "shorten" && !p.shortens_urls())
+                    || (kind != "shorten" && p.only_shortens())
+                {
+                    continue;
+                }
                 controls = controls.child(chip(
                     cx,
                     (kind, i),
@@ -645,6 +651,7 @@ impl Shell {
                         let slot = match kind {
                             "img" => &mut s.config.image,
                             "file" => &mut s.config.file,
+                            "shorten" => &mut s.config.shortener,
                             _ => &mut s.config.text,
                         };
                         *slot = if *slot == Some(i) { None } else { Some(i) };
@@ -659,6 +666,15 @@ impl Shell {
                         )
                     },
                 ))
+            }
+            if p.shortens_urls() && self.config.shortener == Some(i) {
+                controls = controls.child(btn(
+                    cx,
+                    "shorten-url",
+                    tr!("Shorten clipboard URL", "Сократить ссылку из буфера"),
+                    I::Link2,
+                    |s, cx| s.shorten(cx),
+                ));
             }
             let remove = if self.confirm == Some(i) {
                 btn(
@@ -680,6 +696,7 @@ impl Shell {
                         shift(&mut s.config.image);
                         shift(&mut s.config.file);
                         shift(&mut s.config.text);
+                        shift(&mut s.config.shortener);
                         s.workflow_key = None;
                         s.config.keys.retain(|b| b.profile != Some(i));
                         for key in &mut s.config.keys {

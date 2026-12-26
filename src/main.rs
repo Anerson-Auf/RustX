@@ -239,10 +239,25 @@ impl Shell {
         };
         let mut cfg = self.config.clone();
         if *i < cfg.profiles.len() {
+            if !profile.shortens_urls() && cfg.shortener == Some(*i) {
+                cfg.shortener = None;
+            }
+            if profile.only_shortens() {
+                for slot in [&mut cfg.image, &mut cfg.file, &mut cfg.text] {
+                    if *slot == Some(*i) {
+                        *slot = None;
+                    }
+                }
+            }
             cfg.profiles[*i] = profile.into()
         } else {
-            cfg.image.get_or_insert(cfg.profiles.len());
-            cfg.file.get_or_insert(cfg.profiles.len());
+            if profile.shortens_urls() {
+                cfg.shortener.get_or_insert(cfg.profiles.len());
+            }
+            if !profile.only_shortens() && cloud::Service::of(&profile).is_none() {
+                cfg.image.get_or_insert(cfg.profiles.len());
+                cfg.file.get_or_insert(cfg.profiles.len());
+            }
             cfg.profiles.push(profile.into());
         }
         cfg.auto = false;
@@ -1012,6 +1027,29 @@ impl Shell {
         }
         let dest = plan.checked_destination(&self.config, video);
         self.upload_with(Some(path), dest, plan.copy_url, plan.tasks.link_qr, cx)
+    }
+    fn shorten(&mut self, cx: &mut Cx) {
+        let Some(p) = self
+            .config
+            .shortener
+            .and_then(|i| self.config.profiles.get(i))
+            .cloned()
+        else {
+            return;
+        };
+        let input = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        self.run(
+            tr!("Shortening link…", "Сокращаю ссылку…"),
+            cx,
+            move || upload::shorten(&p, input.trim()),
+            |s, url, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(url));
+                s.message(tr!("Short link copied", "Короткая ссылка в буфере"), cx)
+            },
+        )
     }
     fn upload(&mut self, path: Option<PathBuf>, dest: Option<usize>, cx: &mut Cx) {
         self.upload_with(
