@@ -412,8 +412,25 @@ impl Scene {
         let (image, x, y) = if self.plain() {
             (self.frame.as_ref(), x, y)
         } else {
-            let r = self.bounds();
-            (preview?, x - r.x, y - r.y)
+            let image = preview?;
+            let area = self.bounds();
+            if !(area.x..area.x + area.w).contains(&x) || !(area.y..area.y + area.h).contains(&y) {
+                return None;
+            }
+            let size = image.size(0);
+            let r = if (size.width.0, size.height.0) == (area.w, area.h) {
+                area
+            } else {
+                self.preview_rect()
+            };
+            if (size.width.0, size.height.0) != (r.w, r.h) {
+                return None;
+            }
+            if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) {
+                (image, x - r.x, y - r.y)
+            } else {
+                (self.frame.as_ref(), x, y)
+            }
         };
         let s = image.size(0);
         if !(0..s.width.0).contains(&x) || !(0..s.height.0).contains(&y) {
@@ -442,8 +459,57 @@ impl Scene {
     pub fn shaped(&self) -> bool {
         self.crop.tool != Tool::Crop || self.regions().next().is_some()
     }
+    pub fn preview_rect(&self) -> Rect {
+        let area = self.bounds();
+        if self.shaped() {
+            return area;
+        }
+        let (mut x, mut y, mut right, mut bottom) =
+            (area.x + area.w, area.y + area.h, area.x, area.y);
+        let mut include = |bounds: Rect, pad: i32| {
+            x = x.min(bounds.x - pad);
+            y = y.min(bounds.y - pad);
+            right = right.max(bounds.x + bounds.w + pad);
+            bottom = bottom.max(bounds.y + bounds.h + pad);
+        };
+        for mark in &self.marks {
+            let pad = match mark.tool {
+                // These tools depend on the crop boundary or font metrics.
+                Tool::Spot | Tool::Balloon | Tool::Text | Tool::Step => return area,
+                Tool::Lift(Some(source)) | Tool::Clone(Some(source)) => {
+                    include(source, 1);
+                    1
+                }
+                Tool::Pointer => 56,
+                Tool::Arrow => 26,
+                Tool::Erase => 2,
+                _ => mark.width + 2,
+            };
+            include(mark.bounds(), pad)
+        }
+        let x = x.max(area.x);
+        let y = y.max(area.y);
+        let w = right.min(area.x + area.w) - x;
+        let h = bottom.min(area.y + area.h) - y;
+        if w <= 0 || h <= 0 {
+            Rect {
+                x: area.x,
+                y: area.y,
+                w: 1,
+                h: 1,
+            }
+        } else {
+            Rect { x, y, w, h }
+        }
+    }
+    pub fn preview(&self) -> (Rect, Arc<RenderImage>) {
+        let area = self.preview_rect();
+        (area, render(self.flatten_area(area)))
+    }
     pub fn flatten(&self) -> RgbaImage {
-        let r = self.bounds();
+        self.flatten_area(self.bounds())
+    }
+    fn flatten_area(&self, r: Rect) -> RgbaImage {
         let w = self.frame.size(0).width.0 as usize;
         let bytes = self.frame.as_bytes(0).unwrap();
         let mut img = RgbaImage::new(r.w as u32, r.h as u32);
@@ -520,6 +586,81 @@ mod tests {
             },
             marks: vec![],
         }
+    }
+    #[test]
+    fn bounded_preview_matches_composited_frame_and_picker() {
+        let mut s = scene(Tool::Crop);
+        s.frame = render(RgbaImage::from_fn(720, 460, |x, y| {
+            image::Rgba([x as u8, y as u8, 66, 255])
+        }));
+        s.crop.points = vec![(20, 20), (700, 430)];
+        for tool in [
+            Tool::Hide,
+            Tool::Pixel,
+            Tool::Arrow,
+            Tool::Erase,
+            Tool::Blur,
+            Tool::Zoom,
+            Tool::Highlight,
+            Tool::Pointer,
+            Tool::Cut,
+            Tool::Lift(Some(Rect {
+                x: 82,
+                y: 96,
+                w: 40,
+                h: 30,
+            })),
+            Tool::Clone(Some(Rect {
+                x: 82,
+                y: 96,
+                w: 40,
+                h: 30,
+            })),
+        ] {
+            s.marks = vec![Mark {
+                tool,
+                points: vec![(200, 210), (240, 240)],
+                color: 0xfd7e30,
+                ..s.crop.clone()
+            }];
+            let area = s.preview_rect();
+            assert!(area.w * area.h < 50_000);
+            let tile = s.flatten_area(area);
+            let mut expected = s.clone();
+            expected.marks.clear();
+            let mut frame = expected.flatten();
+            image::imageops::replace(
+                &mut frame,
+                &tile,
+                (area.x - 20) as i64,
+                (area.y - 20) as i64,
+            );
+            assert!(frame == s.flatten());
+            let (_, preview) = s.preview();
+            assert_eq!(s.sample((50, 50), Some(&preview)), Some(0x323242));
+            let pixel = frame[(199, 199)].0;
+            assert_eq!(
+                s.sample((219, 219), Some(&preview)),
+                Some(u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]))
+            );
+            assert_eq!(s.sample((210, 215), None), None);
+        }
+        s.crop.tool = Tool::Oval;
+        assert_eq!(s.preview_rect(), s.bounds());
+    }
+    #[test]
+    fn small_annotation_does_not_allocate_another_4k_frame() {
+        let mut s = scene(Tool::Crop);
+        s.crop.points = vec![(0, 0), (3840, 2160)];
+        s.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(240, 300), (440, 360)],
+            width: 4,
+            ..s.crop.clone()
+        });
+        let area = s.preview_rect();
+        assert_eq!((area.w, area.h), (212, 72));
+        assert_eq!(area.w * area.h * 4, 61056);
     }
     #[test]
     fn eraser_continues_rows_and_respects_later_masks() {

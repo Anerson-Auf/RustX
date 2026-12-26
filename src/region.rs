@@ -511,6 +511,12 @@ pub fn select(
             })?;
             _selection.update(cx, |s, cx| {
                 s.bottom=true;
+                s.scene.crop.tool=Tool::Crop;
+                s.scene.crop.points=vec![(20,50),(s.desktop.w-20,s.desktop.h-30)];
+                s.scene.marks=vec![Mark{tool:Tool::Hide,points:vec![(140,270),(315,291)],..s.scene.crop.clone()}];
+                let (area,preview)=s.scene.preview();
+                s.preview_bounds=Some(area);
+                if let Some(old)=s.preview.replace(preview){cx.drop_image(old,None)}
                 s.tool=Tool::Ruler;
                 s.ruler=Some(Mark{tool:Tool::Ruler,points:vec![(250,178),(395,235)],..s.scene.crop.clone()});
                 s.hint=interaction::measured((250,178),(395,235));
@@ -614,9 +620,14 @@ impl Selection {
     }
     fn refresh(&mut self, cx: &mut Cx) {
         self.generation += 1;
-        if (self.scene.plain() || self.preview_bounds != Some(self.scene.bounds()))
+        if (self.scene.plain()
+            || self.preview_bounds.is_some_and(|p| {
+                let r = self.scene.bounds();
+                p.x < r.x || p.y < r.y || p.x + p.w > r.x + r.w || p.y + p.h > r.y + r.h
+            }))
             && let Some(img) = self.preview.take()
         {
+            self.preview_bounds = None;
             cx.drop_image(img, None);
         }
         cx.notify();
@@ -639,10 +650,7 @@ impl Selection {
                 }) else {
                     return;
                 };
-                let bounds = scene.bounds();
-                let image = cx
-                    .background_spawn(async move { editor::render(scene.flatten()) })
-                    .await;
+                let (bounds, image) = cx.background_spawn(async move { scene.preview() }).await;
                 let Ok(true) = weak.update(cx, |s, cx| {
                     if s.generation != generation {
                         return true;
@@ -1513,7 +1521,7 @@ impl Render for Selection {
             y: sy,
             w: sw,
             h: sh,
-        } = selected;
+        } = self.preview_bounds.unwrap_or(selected);
         if self.active || draft.is_some_and(|m| m.tool.selects()) {
             let Rect { x, y, w: width, h } = coverage;
 
