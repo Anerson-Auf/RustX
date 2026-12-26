@@ -113,6 +113,13 @@ pub fn select(
                     cx.new(|cx| {
                         let focus = cx.focus_handle();
                         w.focus(&focus, cx);
+                        cx.on_release(|s: &mut Selection, app| {
+                            app.drop_image(s.scene.frame.clone(), None);
+                            if let Some(img) = s.preview.take() {
+                                app.drop_image(img, None)
+                            }
+                        })
+                        .detach();
                         let crop = Mark {
                             tool: Tool::Crop,
                             points: vec![(0, 0), (pixels.w, pixels.h)],
@@ -890,6 +897,8 @@ pub fn pin(image: Arc<RenderImage>, rect: Rect, cx: &mut App) {
             cx.new(|cx| {
                 let focus = cx.focus_handle();
                 w.focus(&focus, cx);
+                cx.on_release(|s: &mut Pin, app| app.drop_image(s.image.clone(), None))
+                    .detach();
                 Pin { image, focus, rect }
             })
         },

@@ -527,6 +527,60 @@ impl Shell {
             .child(list)
             .child(toggle(cx,"Отправлять снимки и записи автоматически",self.config.auto,|c|c.auto = !c.auto))
     }
+    fn utilities(&self, cx: &Cx) -> Div {
+        use utilities::Operation::*;
+        let mut content = col().gap_3().child(title("Инструменты")).child(muted(
+            "Выберите действие, затем файл. Копии сохраняются локально, без отправки.",
+        ));
+        for (group, ops) in [
+            (
+                "Размер и формат",
+                vec![
+                    (Convert, "В формат снимков", I::Image),
+                    (Half, "Уменьшить вдвое", I::Minimize2),
+                    (Small, "Миниатюра 512 px", I::Crop),
+                    (Strip, "PNG без метаданных", I::EyeOff),
+                ],
+            ),
+            (
+                "Преобразования",
+                vec![
+                    (Rotate, "Повернуть на 90°", I::RotateCcw),
+                    (Flip, "Отразить", I::Move),
+                    (Gray, "Оттенки серого", I::Circle),
+                    (Invert, "Инверсия", I::Focus),
+                ],
+            ),
+            (
+                "Несколько изображений",
+                vec![
+                    (JoinV, "Склеить вертикально", I::ArrowDown),
+                    (JoinH, "Склеить в ряд", I::RectangleHorizontal),
+                    (Diff, "Показать отличия", I::Grid2x2),
+                ],
+            ),
+            (
+                "Скопировать результат",
+                vec![
+                    (Palette, "Палитра HEX", I::Pipette),
+                    (Digest, "SHA-256 файла", I::File),
+                ],
+            ),
+        ] {
+            let mut buttons = row().flex_wrap().gap_1();
+            for (op, name, i) in ops {
+                buttons = buttons.child(
+                    btn(cx, name, name, i, move |s, cx| s.utility(op, cx))
+                        .bg(rgb(PANEL))
+                        .text_color(rgb(TEXT)),
+                )
+            }
+            content = content.child(col().gap_1().child(muted(group)).child(buttons))
+        }
+        col()
+            .flex_1()
+            .child(div().id("utilities").overflow_y_scroll().child(content))
+    }
     fn settings(&self, cx: &Cx) -> Div {
         let c = &self.config;
         let mut formats = row().gap_1().flex_wrap();
@@ -784,22 +838,31 @@ impl Render for Shell {
                 }),
             ));
         }
-        let mut nav = row().px_4().py_2().gap_1();
+        let compact = w.viewport_size().width < px(705.);
+        let mut nav = row().px_3().py_2().gap_1();
         for (page, name, i) in [
             (Page::Capture, "Захват", I::Camera),
             (Page::Servers, "Серверы", I::Server),
+            (Page::Tools, "Инструменты", I::Grid2x2),
             (Page::Settings, "Настройки", I::Settings2),
         ] {
             nav = nav.child(
-                btn(cx, name, name, i, move |s, cx| {
-                    s.new_binding = None;
-                    if s.editing.take().is_some() {
-                        s.listen(cx)
+                {
+                    let click = move |s: &mut Shell, cx: &mut Cx| {
+                        s.new_binding = None;
+                        if s.editing.take().is_some() {
+                            s.listen(cx)
+                        }
+                        s.page = page;
+                        s.confirm = None;
+                        s.message("", cx)
+                    };
+                    if compact && matches!(page, Page::Tools | Page::Settings) {
+                        tool(cx, name, name, i, click)
+                    } else {
+                        btn(cx, name, name, i, click)
                     }
-                    s.page = page;
-                    s.confirm = None;
-                    s.message("", cx)
-                })
+                }
                 .when(self.page == page, |b| {
                     b.bg(rgb(HOVER))
                         .text_color(rgb(TEXT))
@@ -868,6 +931,7 @@ impl Render for Shell {
             Page::Capture => self.home(cx),
             Page::Servers => self.servers(cx),
             Page::Settings => self.settings(cx),
+            Page::Tools => self.utilities(cx),
         };
         let status = if self.status.is_empty() {
             if self.config.auto {

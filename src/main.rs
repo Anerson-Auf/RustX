@@ -10,6 +10,7 @@ mod region;
 mod sequence;
 mod updates;
 mod upload;
+mod utilities;
 mod view;
 
 use anyhow::{Context as _, Result};
@@ -25,6 +26,7 @@ use std::{path::PathBuf, time::Duration};
 enum Page {
     Capture,
     Servers,
+    Tools,
     Settings,
 }
 type Cx<'a> = Context<'a, Shell>;
@@ -251,6 +253,63 @@ impl Shell {
         }
         self.listen(cx);
     }
+    fn utility(&mut self, op: utilities::Operation, cx: &mut Cx) {
+        if self.busy {
+            return;
+        }
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: op.multiple(),
+            prompt: Some(
+                if op.multiple() {
+                    "Выберите изображения"
+                } else {
+                    "Выберите файл"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = picker.await
+                && !paths.is_empty()
+            {
+                let _ = weak.update(cx, move |s, cx| {
+                    let cfg = s.config.clone();
+                    s.run(
+                        "Обрабатываю…",
+                        cx,
+                        move || utilities::apply(op, &paths, &cfg),
+                        |s, out, cx| match out {
+                            utilities::Output::Text(text) => {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                s.message(format!("В буфере · {text}"), cx)
+                            }
+                            utilities::Output::File(path) => s.local_files(vec![path], cx),
+                        },
+                    );
+                });
+            }
+        })
+        .detach()
+    }
+    fn local_files(&mut self, paths: Vec<PathBuf>, cx: &mut Cx) {
+        let n = paths.len();
+        for path in paths {
+            self.config.history.insert(
+                0,
+                Entry {
+                    when: chrono::Local::now().format("%d.%m  %H:%M").to_string(),
+                    path,
+                    url: None,
+                },
+            );
+        }
+        self.config.history.truncate(100);
+        self.page = Page::Capture;
+        self.message(format!("Сохранено локально · {n}"), cx);
+        self.save(cx)
+    }
     fn qr(&mut self, cx: &mut Cx) {
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else {
             self.fail("Скопируйте текст или ссылку", cx);
@@ -447,23 +506,7 @@ impl Shell {
                         native::show(id);
                         res
                     },
-                    |s, paths, cx| {
-                        let n = paths.len();
-                        for path in paths {
-                            s.config.history.insert(
-                                0,
-                                Entry {
-                                    when: chrono::Local::now().format("%d.%m  %H:%M").to_string(),
-                                    path,
-                                    url: None,
-                                },
-                            )
-                        }
-                        s.config.history.truncate(100);
-                        s.page = Page::Capture;
-                        s.message(format!("Сохранено локально · {n}"), cx);
-                        s.save(cx)
-                    },
+                    Self::local_files,
                 )
             }
             Ocr | ScanQr => self.run(
@@ -848,7 +891,10 @@ fn main() {
                     if s.locked {
                         s.fail("Не удалось открыть настройки. Запись отключена", cx)
                     }
-                    if s.config.updates && updates::directory().is_ok() {
+                    if !cfg!(feature = "visual-tests")
+                        && s.config.updates
+                        && updates::directory().is_ok()
+                    {
                         s.check(false, cx)
                     }
                     let weak = cx.weak_entity();

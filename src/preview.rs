@@ -5,7 +5,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         let (width,height)=if std::env::args().any(|a|a=="--compact"){(590.,450.)}else{(824.,568.)};
         window.update(cx,|_,w,_|w.resize(size(px(width),px(height)))).unwrap();
         cx.background_executor().timer(Duration::from_millis(250)).await;
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings")]{
+        if std::env::args().any(|a|a=="--measure"){
+            cx.background_executor().timer(Duration::from_secs(3)).await;
+        }
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Tools,"tools")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
                 if name=="home"{
