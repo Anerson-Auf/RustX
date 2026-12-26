@@ -205,6 +205,11 @@ impl Shell {
             toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
             if sequence || video || key.job == "RectangleRegion" {
                 toggle_flow!(quick, tr!("Finish on release", "Завершать при отпускании"));
+                toggle_flow!(detect_windows, tr!("Detect windows", "Распознавать окна"));
+                toggle_flow!(
+                    detect_controls,
+                    tr!("Detect controls", "Распознавать элементы")
+                );
             }
         }
         if key.job == "CustomRegion" || recorder.is_some_and(|r| r.area == crate::jobs::Area::Fixed)

@@ -1,4 +1,5 @@
 use super::*;
+mod pin_settings;
 mod profile_picker;
 mod prompt;
 mod response_test;
@@ -133,7 +134,8 @@ fn label(job: &str) -> &'static str {
         "StartAutoCapture" => tr!("Start timed captures", "Начать серию снимков"),
         "StopAutoCapture" => tr!("Stop timed captures", "Остановить серию"),
         "OCR" => tr!("Text recognition", "Распознавание текста"),
-        "PinToScreen" => tr!("Pin to screen", "Закрепление"),
+        "PinToScreenMenu" => tr!("Choose image to pin", "Выбрать, что закрепить"),
+        "PinToScreen" => tr!("Pin screen region", "Закрепить область экрана"),
         "ScreenRecorder" => tr!("Record MP4", "Запись MP4"),
         "ScreenRecorderActiveWindow" => tr!("MP4 · active window", "MP4 · активное окно"),
         "ScreenRecorderGIFActiveWindow" => tr!("GIF · active window", "GIF · активное окно"),
@@ -209,6 +211,9 @@ impl Shell {
     fn home(&self, cx: &Cx, compact: bool) -> Div {
         if let Some(review) = &self.review {
             return review.view(cx);
+        }
+        if self.pin_menu.is_some() {
+            return self.pin_menu_view(cx);
         }
         if let Some(sources) = &self.sources {
             let mut list = col().flex_1().id("targets").overflow_y_scroll();
@@ -337,6 +342,13 @@ impl Shell {
                 ))
             })
             .child(div().flex_1())
+            .child(tool(
+                cx,
+                "pin-source",
+                tr!("Pin to screen", "Закрепить на экране"),
+                I::Pin,
+                |s, cx| s.capture("PinToScreenMenu", None, cx),
+            ))
             .child(tool(
                 cx,
                 "paste",
@@ -480,6 +492,19 @@ impl Shell {
                 )
             }
             if !video {
+                r = r.child(tool(
+                    cx,
+                    ("pin-history", i),
+                    tr!("Pin original", "Закрепить оригинал"),
+                    I::Pin,
+                    move |s, cx| {
+                        s.pin_input(
+                            region::Input::File(s.config.history[i].path.clone()),
+                            s.config.pin_options,
+                            cx,
+                        )
+                    },
+                ));
                 r = r.child(tool(
                     cx,
                     ("edit", i),
@@ -1201,6 +1226,9 @@ impl Shell {
             ))
     }
     fn settings(&self, cx: &Cx) -> Div {
+        if self.pin_settings {
+            return self.pin_settings_view(cx);
+        }
         if let Some(group) = self.job_group {
             return self.shortcut_choices(group, cx);
         }
@@ -1376,6 +1404,40 @@ impl Shell {
                 c.quick,
                 |c| c.quick = !c.quick,
             ))
+            .child(toggle(
+                cx,
+                tr!(
+                    "Detect windows in region capture",
+                    "Распознавать окна при выделении"
+                ),
+                c.detect_windows,
+                |c| c.detect_windows = !c.detect_windows,
+            ))
+            .when(c.detect_windows, |b| {
+                b.child(toggle(
+                    cx,
+                    tr!(
+                        "Detect controls inside windows",
+                        "Распознавать элементы внутри окон"
+                    ),
+                    c.detect_controls,
+                    |c| c.detect_controls = !c.detect_controls,
+                ))
+            })
+            .child(
+                line()
+                    .child(tr!("Pinned images", "Закреплённые снимки"))
+                    .child(btn(
+                        cx,
+                        "pin-defaults",
+                        tr!("Options", "Параметры"),
+                        I::Settings2,
+                        |s, cx| {
+                            s.pin_settings = true;
+                            cx.notify()
+                        },
+                    )),
+            )
             .child(
                 line()
                     .child(tr_format!("Delay · {} s", "Задержка · {} с", c.delay))
@@ -1718,6 +1780,8 @@ impl Render for Shell {
             nav = nav.child(
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
+                        s.pin_settings = false;
+                        s.pin_menu = None;
                         s.new_binding = None;
                         s.new_server = false;
                         s.clear_review(cx);
@@ -1968,6 +2032,8 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        s.pin_menu = None;
+                        s.pin_settings = false;
                         s.response_test = None;
                         s.clear_review(cx);
                         s.new_server = false;
