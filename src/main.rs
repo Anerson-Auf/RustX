@@ -718,7 +718,7 @@ impl Shell {
             action,
         } = choice;
         if action != Pick {
-            self.last = Some(rect);
+            self.last = (!scene.shaped() && scene.marks.is_empty()).then_some(rect);
         }
         let mut cfg = self.config.clone();
         match action {
@@ -839,7 +839,7 @@ impl Shell {
                 cx,
                 move || {
                     let rgba = scene.flatten();
-                    if scene.crop.tool != editor::Tool::Crop
+                    if scene.shaped()
                         || scene
                             .marks
                             .iter()
