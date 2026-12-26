@@ -126,6 +126,30 @@ fn label(job: &str) -> &'static str {
         "OCR" => tr!("Text recognition", "Распознавание текста"),
         "PinToScreen" => tr!("Pin to screen", "Закрепление"),
         "ScreenRecorder" => tr!("Record MP4", "Запись MP4"),
+        "ScreenRecorderActiveWindow" => tr!("MP4 · active window", "MP4 · активное окно"),
+        "ScreenRecorderGIFActiveWindow" => tr!("GIF · active window", "GIF · активное окно"),
+        "ScreenRecorderCustomRegion" => tr!("MP4 · saved region", "MP4 · сохранённая область"),
+        "ScreenRecorderGIFCustomRegion" => tr!("GIF · saved region", "GIF · сохранённая область"),
+        "StartScreenRecorder" => tr!("Start MP4", "Начать MP4"),
+        "StartScreenRecorderGIF" => tr!("Start GIF", "Начать GIF"),
+        "StopScreenRecording" => tr!("Stop recording", "Остановить запись"),
+        "PinToScreenFromClipboard" => tr!("Pin clipboard image", "Закрепить из буфера"),
+        "PinToScreenFromFile" => tr!("Pin image file", "Закрепить из файла"),
+        "PinToScreenCloseAll" => tr!("Close all pins", "Закрыть закреплённые"),
+        "ImageComparer" => tr!("Compare images", "Сравнить изображения"),
+        "ImageCombiner" => tr!("Stack images", "Склеить вертикально"),
+        "ImageConverter" => tr!("Convert image", "Конвертировать фото"),
+        "ImageThumbnailer" => tr!("Create thumbnail", "Создать миниатюру"),
+        "VideoThumbnailer" => tr!("First video frame", "Первый кадр видео"),
+        "VideoConverter" => tr!("Convert to MP4", "Конвертировать в MP4"),
+        "GifConverter" => tr!("Convert to GIF", "Конвертировать в GIF"),
+        "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
+        "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
+        "FileUpload" => tr!("Upload file", "Отправить файл"),
+        "OpenMainWindow" => tr!("Show RustX", "Показать RustX"),
+        "OpenHistory" => tr!("History", "История"),
+        "OpenImageHistory" => tr!("Image history", "История снимков"),
+        "OpenScreenshotsFolder" => tr!("Capture folder", "Папка снимков"),
         "Monitor" => tr!("Display", "Монитор"),
         "CustomRegion" => tr!("Saved region", "Сохранённая область"),
         "WindowMenu" => tr!("Windows and displays", "Окна и мониторы"),
@@ -1133,6 +1157,9 @@ impl Shell {
             ))
     }
     fn settings(&self, cx: &Cx) -> Div {
+        if let Some(group) = self.job_group {
+            return self.shortcut_choices(group, cx);
+        }
         let c = &self.config;
         if let Some(i) = self.workflow_key
             && i < c.keys.len()
@@ -1308,6 +1335,20 @@ impl Shell {
                     .mt_4()
                     .justify_between()
                     .child(title(tr!("Shortcuts", "Горячие клавиши")))
+                    .child(div().flex_1())
+                    .child(btn(
+                        cx,
+                        "new-shortcut",
+                        tr!("Add shortcut", "Добавить"),
+                        I::Plus,
+                        |s, cx| {
+                            s.job_group = Some(0);
+                            if s.editing.take().is_some() {
+                                s.listen(cx)
+                            }
+                            s.message("", cx)
+                        },
+                    ))
                     .child(btn(
                         cx,
                         "reset",
@@ -1346,7 +1387,7 @@ impl Shell {
                     }),
             );
             if !c.profiles.is_empty()
-                && workflow_panel::configurable(&key.job)
+                && (workflow_panel::configurable(&key.job) || key.job == "FileUpload")
                 && !matches!(key.job.as_str(), "AutoCapture" | "ScrollingCapture")
             {
                 let profile = key
@@ -1426,30 +1467,7 @@ impl Shell {
                 ),
             );
         }
-        let mut jobs = row().flex_wrap().gap_1();
-        for &job in config::JOBS {
-            jobs = jobs.child(
-                btn(cx, job, label(job), I::Plus, move |s, cx| {
-                    s.keys.take();
-                    s.editing = Some(s.config.keys.len());
-                    s.new_binding = Some(job);
-                    s.message(
-                        tr_format!(
-                            "{} · press a shortcut or Esc to cancel",
-                            "{} · нажмите сочетание или Esc для отмены",
-                            label(job)
-                        ),
-                        cx,
-                    )
-                })
-                .when(self.new_binding == Some(job), |b| {
-                    b.bg(rgb(HOVER)).text_color(rgb(ORANGE))
-                }),
-            );
-        }
         content = content
-            .child(muted(tr!("Add shortcut", "Добавить сочетание")))
-            .child(jobs)
             .child(
                 row()
                     .mt_4()
@@ -1472,6 +1490,85 @@ impl Shell {
         col()
             .flex_1()
             .child(div().id("prefs").overflow_y_scroll().child(content))
+    }
+    fn shortcut_choices(&self, group: usize, cx: &Cx) -> Div {
+        let mut groups = row().flex_wrap().gap_1();
+        for (index, name) in [
+            tr!("Capture", "Захват"),
+            tr!("Record", "Запись"),
+            tr!("Editor", "Редактор"),
+            tr!("Tools", "Инструменты"),
+            tr!("App", "Приложение"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            groups = groups.child(chip(
+                cx,
+                ("job-group", index),
+                name,
+                index == group,
+                move |s, cx| {
+                    s.job_group = Some(index);
+                    if s.editing.take().is_some() {
+                        s.new_binding = None;
+                        s.listen(cx)
+                    }
+                    s.message("", cx)
+                },
+            ));
+        }
+        let mut jobs = row().flex_wrap().gap_1();
+        for &job in crate::jobs::GROUPS[group] {
+            jobs = jobs.child(
+                btn(cx, job, label(job), I::Plus, move |s, cx| {
+                    s.keys.take();
+                    s.editing = Some(s.config.keys.len());
+                    s.new_binding = Some(job);
+                    s.message(
+                        tr_format!(
+                            "{} · press a shortcut or Esc to cancel",
+                            "{} · нажмите сочетание или Esc для отмены",
+                            label(job)
+                        ),
+                        cx,
+                    )
+                })
+                .when(self.new_binding == Some(job), |b| {
+                    b.bg(rgb(HOVER)).text_color(rgb(ORANGE))
+                }),
+            );
+        }
+
+        let content = col()
+            .gap_3()
+            .child(
+                row()
+                    .child(btn(
+                        cx,
+                        "back-shortcuts",
+                        tr!("Back", "Назад"),
+                        I::ChevronUp,
+                        |s, cx| {
+                            s.job_group = None;
+                            s.new_binding = None;
+                            if s.editing.take().is_some() {
+                                s.listen(cx)
+                            }
+                            s.message("", cx)
+                        },
+                    ))
+                    .child(title(tr!("Add shortcut", "Добавить сочетание"))),
+            )
+            .child(muted(tr!(
+                "Choose an action and press the keys you want to use.",
+                "Выберите действие и нажмите нужное сочетание клавиш."
+            )))
+            .child(groups)
+            .child(jobs);
+        col()
+            .flex_1()
+            .child(div().id("choose-job").overflow_y_scroll().child(content))
     }
 }
 impl Render for Shell {
@@ -1508,6 +1605,7 @@ impl Render for Shell {
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
                         s.new_binding = None;
+                        s.job_group = None;
                         s.workflow_key = None;
                         s.source_plan = None;
                         if s.editing.take().is_some() {
@@ -1666,6 +1764,7 @@ impl Render for Shell {
                         }
                     }
                     "escape" => {
+                        s.job_group = None;
                         s.confirm = None;
                         s.workflow_key = None;
                         s.source_plan = None;

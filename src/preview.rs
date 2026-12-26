@@ -14,9 +14,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Servers,"servers"),(Page::Servers,"draft"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 s.page=page;
+                s.job_group=(name=="shortcuts").then_some(1);
                 s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{

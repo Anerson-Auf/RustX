@@ -1,0 +1,151 @@
+use crate::clips::{Clip, Format};
+use crate::utilities::Operation;
+
+pub const GROUPS: [&[&str]; 5] = [
+    &[
+        "RectangleRegion",
+        "PrintScreen",
+        "ActiveWindow",
+        "Monitor",
+        "WindowMenu",
+        "LastRegion",
+        "CustomRegion",
+        "ScrollingCapture",
+        "AutoCapture",
+    ],
+    &[
+        "ScreenRecorder",
+        "ScreenRecorderGIF",
+        "ScreenRecorderActiveWindow",
+        "ScreenRecorderGIFActiveWindow",
+        "ScreenRecorderCustomRegion",
+        "ScreenRecorderGIFCustomRegion",
+        "StartScreenRecorder",
+        "StartScreenRecorderGIF",
+        "StopScreenRecording",
+    ],
+    &[
+        "ImageEditor",
+        "ImageEditorFromClipboard",
+        "PinToScreen",
+        "PinToScreenFromFile",
+        "PinToScreenFromClipboard",
+        "PinToScreenCloseAll",
+        "ColorPicker",
+        "Ruler",
+        "OCR",
+        "ScanQR",
+        "QRCode",
+    ],
+    &[
+        "ImageCombiner",
+        "ImageComparer",
+        "ImageConverter",
+        "ImageThumbnailer",
+        "StripMetadata",
+        "HashCheck",
+        "VideoThumbnailer",
+        "VideoConverter",
+        "GifConverter",
+    ],
+    &[
+        "FileUpload",
+        "OpenMainWindow",
+        "OpenScreenshotsFolder",
+        "OpenHistory",
+        "OpenImageHistory",
+    ],
+];
+
+pub fn imported(name: &str) -> Option<&'static str> {
+    let name = match name {
+        "ActiveMonitor" => "Monitor",
+        "ScreenColorPicker" => "ColorPicker",
+        "ClassicRuler" => "Ruler",
+        "QRCodeDecodeFromScreen" | "QRCodeScanRegion" => "ScanQR",
+        "PinToScreenFromScreen" => "PinToScreen",
+        "CustomWindow" => "WindowMenu",
+        name => name,
+    };
+    GROUPS
+        .into_iter()
+        .flatten()
+        .copied()
+        .find(|job| *job == name)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Area {
+    Choose,
+    Window,
+    Fixed,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Recorder {
+    pub gif: bool,
+    pub area: Area,
+    pub start_only: bool,
+}
+impl Recorder {
+    pub fn from_job(name: &str) -> Option<Self> {
+        let (gif, area, start_only) = match name {
+            "ScreenRecorder" => (false, Area::Choose, false),
+            "ScreenRecorderGIF" => (true, Area::Choose, false),
+            "StartScreenRecorder" => (false, Area::Choose, true),
+            "StartScreenRecorderGIF" => (true, Area::Choose, true),
+            "ScreenRecorderActiveWindow" => (false, Area::Window, false),
+            "ScreenRecorderGIFActiveWindow" => (true, Area::Window, false),
+            "ScreenRecorderCustomRegion" => (false, Area::Fixed, false),
+            "ScreenRecorderGIFCustomRegion" => (true, Area::Fixed, false),
+            _ => return None,
+        };
+        Some(Self {
+            gif,
+            area,
+            start_only,
+        })
+    }
+}
+pub fn utility(name: &str) -> Option<Operation> {
+    Some(match name {
+        "ImageCombiner" => Operation::JoinV,
+        "ImageComparer" => Operation::Diff,
+        "ImageConverter" => Operation::Convert,
+        "ImageThumbnailer" => Operation::Small,
+        "StripMetadata" => Operation::Strip,
+        "HashCheck" => Operation::Digest,
+        "VideoThumbnailer" => Operation::Clip(Clip::new(Format::Frame, "0", "").ok()?),
+        "VideoConverter" => Operation::Clip(Clip::new(Format::Mp4, "0", "").ok()?),
+        "GifConverter" => Operation::Clip(Clip::new(Format::Gif, "0", "").ok()?),
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn shortcut_names_match_sharex() {
+        for (alias, job) in [
+            ("ActiveMonitor", "Monitor"),
+            ("ScreenColorPicker", "ColorPicker"),
+            ("PinToScreenFromScreen", "PinToScreen"),
+            ("QRCodeScanRegion", "ScanQR"),
+            ("ClassicRuler", "Ruler"),
+        ] {
+            assert_eq!(imported(alias), Some(job));
+        }
+        assert_eq!(imported("UnknownAction"), None);
+        for &name in GROUPS[1] {
+            if name != "StopScreenRecording" {
+                let rec = Recorder::from_job(name).unwrap();
+                assert_eq!(rec.gif, name.contains("GIF"));
+                assert_eq!(rec.start_only, name.starts_with("Start"));
+                assert_eq!(rec.area == Area::Fixed, name.ends_with("CustomRegion"));
+            }
+        }
+        for &name in GROUPS[3] {
+            assert!(utility(name).is_some())
+        }
+    }
+}

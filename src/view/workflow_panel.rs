@@ -2,22 +2,21 @@ use super::*;
 use crate::workflow::{Output, Workflow};
 
 pub(super) fn configurable(job: &str) -> bool {
-    matches!(
-        job,
-        "RectangleRegion"
-            | "PrintScreen"
-            | "ActiveWindow"
-            | "Monitor"
-            | "CustomRegion"
-            | "WindowMenu"
-            | "LastRegion"
-            | "ScreenRecorder"
-            | "ScreenRecorderGIF"
-            | "ImageEditor"
-            | "ImageEditorFromClipboard"
-            | "ScrollingCapture"
-            | "AutoCapture"
-    )
+    crate::jobs::Recorder::from_job(job).is_some()
+        || matches!(
+            job,
+            "RectangleRegion"
+                | "PrintScreen"
+                | "ActiveWindow"
+                | "Monitor"
+                | "CustomRegion"
+                | "WindowMenu"
+                | "LastRegion"
+                | "ImageEditor"
+                | "ImageEditorFromClipboard"
+                | "ScrollingCapture"
+                | "AutoCapture"
+        )
 }
 impl Shell {
     fn change_flow(&mut self, i: usize, cx: &mut Cx, edit: impl FnOnce(&mut Workflow)) {
@@ -31,7 +30,8 @@ impl Shell {
         let flow = &key.workflow;
         let applied = self.config.snapshot(Some(key));
         let common = tr!("Default", "Общее");
-        let video = matches!(key.job.as_str(), "ScreenRecorder" | "ScreenRecorderGIF");
+        let recorder = crate::jobs::Recorder::from_job(&key.job);
+        let video = recorder.is_some();
         let sequence = matches!(key.job.as_str(), "ScrollingCapture" | "AutoCapture");
         let editor = matches!(key.job.as_str(), "ImageEditor" | "ImageEditorFromClipboard");
         let header = row()
@@ -114,7 +114,7 @@ impl Shell {
             }};
         }
         if video {
-            if key.job == "ScreenRecorder" {
+            if recorder.is_some_and(|r| !r.gif) {
                 numbers!(video_fps, "MP4 · FPS", [15, 24, 30, 60], 1, "");
             } else {
                 numbers!(gif_fps, "GIF · FPS", [5, 10, 15, 20], 1, "");
@@ -126,7 +126,7 @@ impl Shell {
                 1000,
                 tr!(" s", " с")
             );
-            let fps = if key.job == "ScreenRecorder" {
+            let fps = if recorder.is_some_and(|r| !r.gif) {
                 applied.video_fps
             } else {
                 applied.gif_fps
@@ -201,7 +201,8 @@ impl Shell {
                 toggle_flow!(quick, tr!("Finish on release", "Завершать при отпускании"));
             }
         }
-        if key.job == "CustomRegion" {
+        if key.job == "CustomRegion" || recorder.is_some_and(|r| r.area == crate::jobs::Area::Fixed)
+        {
             if let Some(saved) = applied.region {
                 let r = saved.rect;
                 body = body.child(muted(format!("{} × {} px  ·  {}, {}", r.w, r.h, r.x, r.y)));

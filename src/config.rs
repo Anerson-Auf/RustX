@@ -19,27 +19,6 @@ const CONFIGS: [&str; 3] = [
     "UploadersConfig.json",
 ];
 
-pub const JOBS: &[&str] = &[
-    "RectangleRegion",
-    "PrintScreen",
-    "ActiveWindow",
-    "Monitor",
-    "CustomRegion",
-    "WindowMenu",
-    "LastRegion",
-    "ScreenRecorder",
-    "ScreenRecorderGIF",
-    "ScrollingCapture",
-    "AutoCapture",
-    "OCR",
-    "PinToScreen",
-    "ScanQR",
-    "ColorPicker",
-    "Ruler",
-    "ImageEditor",
-    "ImageEditorFromClipboard",
-    "QRCode",
-];
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Binding {
     #[serde(default)]
@@ -631,13 +610,16 @@ impl Config {
                 let mut keys = vec![];
                 for item in h {
                     let t = &item["TaskSettings"];
-                    let job = t["Job"].as_str().unwrap_or("");
+                    let Some(job) = crate::jobs::imported(t["Job"].as_str().unwrap_or("")) else {
+                        skipped += 1;
+                        continue;
+                    };
                     let info = &item["HotkeyInfo"];
                     let mut combo = info["Hotkey"].as_str().unwrap_or("").to_string();
                     if info["Win"] == true {
                         combo.push_str(", Win")
                     }
-                    if !JOBS.contains(&job) || crate::native::combo(&combo).is_none() {
+                    if crate::native::combo(&combo).is_none() {
                         skipped += 1;
                         continue;
                     }
@@ -647,7 +629,9 @@ impl Config {
                     };
                     let mut workflow = Workflow::import(t, false, &mut skipped);
                     if t["UseDefaultDestinations"] == false && profile.is_none() {
-                        let target = if matches!(job, "ScreenRecorder" | "ScreenRecorderGIF") {
+                        let target = if job == "FileUpload"
+                            || crate::jobs::Recorder::from_job(job).is_some()
+                        {
                             "File"
                         } else {
                             "Image"
@@ -657,6 +641,9 @@ impl Config {
                         if profile.is_none() {
                             workflow.upload = Some(false);
                             skipped += 1;
+                            if job == "FileUpload" {
+                                continue;
+                            }
                         }
                     }
                     upload |= workflow.upload == Some(true);
@@ -741,6 +728,43 @@ mod tests {
         let (reloaded, _) = Config::default().import(&path).unwrap();
         assert_eq!(reloaded.profiles[0].0, account.0);
         assert_eq!(reloaded.file, None);
+    }
+    #[test]
+    fn sharex_aliases_presets_and_broken_file_routes() {
+        let names = [
+            "QRCodeScanRegion",
+            "ActiveMonitor",
+            "PinToScreenFromScreen",
+            "ScreenRecorderGIFCustomRegion",
+            "FileUpload",
+        ];
+        let keys: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                json!({
+                    "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
+                    "TaskSettings":{"Job":name,"UseDefaultDestinations":*name!="FileUpload",
+                        "FileDestination":"Missing","UseDefaultCaptureSettings":false,
+                        "CaptureSettings":{"CaptureCustomRegion":"30, 20, 200, 150","GIFFPS":17}}
+                })
+            })
+            .collect();
+        let (cfg, _) = Config::default()
+            .merge(vec![json!({"Hotkeys":keys})])
+            .unwrap();
+        assert_eq!(
+            cfg.keys.iter().map(|k| k.job.as_str()).collect::<Vec<_>>(),
+            [
+                "ScanQR",
+                "Monitor",
+                "PinToScreen",
+                "ScreenRecorderGIFCustomRegion"
+            ]
+        );
+        let cfg = cfg.snapshot(Some(&cfg.keys[3]));
+        assert_eq!(cfg.region.unwrap().rect.w, 200);
+        assert_eq!(cfg.gif_fps, 17);
     }
     #[test]
     fn workflows_resolve_in_any_file_order_without_enabling_uploads() {

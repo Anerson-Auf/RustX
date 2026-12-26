@@ -6,6 +6,7 @@ mod cloud;
 mod config;
 mod editor;
 mod history;
+mod jobs;
 mod media;
 mod native;
 mod post;
@@ -79,6 +80,7 @@ struct Shell {
     confirm: Option<usize>,
     editing: Option<usize>,
     new_binding: Option<&'static str>,
+    job_group: Option<usize>,
     recording_plan: Option<Arc<Config>>,
     source_plan: Option<Arc<Config>>,
     workflow_key: Option<usize>,
@@ -317,6 +319,7 @@ impl Shell {
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
                     "history" => tr!("ShareX History.json", "История ShareX · History.json"),
                     "edit" => tr!("Open image", "Открыть изображение"),
+                    "pin" => tr!("Pin image", "Закрепить изображение"),
                     _ => tr!("Upload file", "Загрузить файл"),
                 }
                 .into(),
@@ -373,11 +376,18 @@ impl Shell {
                         },
                     ),
                     "edit" => s.edit_input(region::Input::File(path), plan, cx),
+                    "pin" => s.pin_input(region::Input::File(path), cx),
                     "folder" => {
                         s.config.folder = path;
                         s.save(cx)
                     }
-                    _ => s.upload(Some(path), s.config.file, cx),
+                    _ => s.upload_with(
+                        Some(path),
+                        plan.checked_destination(&s.config, true),
+                        plan.copy_url,
+                        plan.tasks.link_qr,
+                        cx,
+                    ),
                 });
             }
         })
@@ -420,6 +430,7 @@ impl Shell {
                     return;
                 }
                 if let Some(job) = new_job {
+                    self.job_group = None;
                     self.config.keys.push(config::Binding {
                         workflow: Default::default(),
                         keys,
@@ -563,6 +574,23 @@ impl Shell {
             )
         }
     }
+    fn pin_input(&mut self, input: region::Input, cx: &mut Cx) {
+        self.run(
+            tr!("Opening image…", "Открываю изображение…"),
+            cx,
+            move || input.decode().map(editor::render),
+            |s, img, cx| {
+                region::center_pin(img, cx);
+                s.message(
+                    tr!(
+                        "Pinned · right-click to close",
+                        "Фрагмент закреплён · ПКМ закрывает"
+                    ),
+                    cx,
+                )
+            },
+        )
+    }
     fn edit(&mut self, path: PathBuf, cx: &mut Cx) {
         self.edit_input(region::Input::File(path), self.config.snapshot(None), cx)
     }
@@ -667,12 +695,53 @@ impl Shell {
         if self.busy {
             return;
         }
-        if job == "Restore" {
+        if matches!(job, "Restore" | "OpenMainWindow") {
             native::show(self.window);
             return;
         }
         let plan = self.config.snapshot(binding);
+        if let Some(op) = jobs::utility(job) {
+            native::show(self.window);
+            return self.utility(op, cx);
+        }
         match job {
+            "PinToScreenFromClipboard" => {
+                if let Some(input) = region::Input::clipboard(cx) {
+                    self.pin_input(input, cx)
+                } else {
+                    self.fail(
+                        tr!("Copy an image first", "Сначала скопируйте изображение"),
+                        cx,
+                    )
+                }
+                return;
+            }
+            "PinToScreenFromFile" => return self.pick("pin", cx),
+            "PinToScreenCloseAll" => {
+                region::close_pins(cx);
+                return;
+            }
+            "FileUpload" => return self.pick_with("file", plan, cx),
+            "OpenScreenshotsFolder" => {
+                if let Err(e) = std::fs::create_dir_all(&plan.folder) {
+                    self.fail(e, cx)
+                } else {
+                    cx.reveal_path(&plan.folder)
+                }
+                return;
+            }
+            "OpenHistory" | "OpenImageHistory" => {
+                self.history_filter = if job == "OpenHistory" {
+                    history::Filter::All
+                } else {
+                    history::Filter::Photos
+                };
+                self.page = Page::Capture;
+                self.sources = None;
+                native::show(self.window);
+                cx.notify();
+                return;
+            }
             "WindowMenu" => {
                 self.source_plan = Some(plan);
                 native::show(self.window);
@@ -683,8 +752,15 @@ impl Shell {
             "ImageEditorFromClipboard" => return self.paste_with(plan, cx),
             _ => {}
         }
-        let video = matches!(job, "ScreenRecorder" | "ScreenRecorderGIF");
-        if video && let Some(rec) = self.recording.take() {
+        let recording = jobs::Recorder::from_job(job);
+        let video = recording.is_some();
+        if self.recording.is_some() && recording.is_some_and(|r| r.start_only) {
+            self.message(tr!("Already recording", "Уже идёт запись"), cx);
+            return;
+        }
+        if (video || job == "StopScreenRecording")
+            && let Some(rec) = self.recording.take()
+        {
             let dest = self.recording_plan.take().unwrap_or(plan);
             self.run(
                 tr!("Finishing recording…", "Завершаю запись…"),
@@ -692,6 +768,10 @@ impl Shell {
                 move || rec.stop(),
                 move |s, path, cx| s.add(path, dest, true, false, cx),
             );
+            return;
+        }
+        if job == "StopScreenRecording" {
+            self.message(tr!("No recording in progress", "Сейчас нет записи"), cx);
             return;
         }
         let region = video
@@ -707,6 +787,31 @@ impl Shell {
                     | "Ruler"
             );
         let mut review = None;
+        if let Some(rec) = recording {
+            match rec.area {
+                jobs::Area::Choose => {}
+                jobs::Area::Window => match native::active() {
+                    Ok(r) => review = Some(region::Input::Preset(r)),
+                    Err(e) => {
+                        self.fail(e, cx);
+                        return;
+                    }
+                },
+                jobs::Area::Fixed => match plan.region {
+                    Some(area) => review = Some(region::Input::Preset(area.rect)),
+                    None => {
+                        self.fail(
+                            tr!(
+                                "Save a region in Settings first",
+                                "Сначала сохраните область в настройках"
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
+                },
+            }
+        }
         let target = match job {
             "LastRegion" | "CustomRegion" => match if job == "LastRegion" {
                 self.last
@@ -742,8 +847,8 @@ impl Shell {
                 "ColorPicker" => region::Finish::Pick,
                 "Ruler" => region::Finish::Measure,
                 "PinToScreen" => region::Finish::Pin,
-                "ScreenRecorder" => region::Finish::Video,
-                "ScreenRecorderGIF" => region::Finish::Gif,
+                _ if recording.is_some_and(|r| r.gif) => region::Finish::Gif,
+                _ if video => region::Finish::Video,
                 _ => plan.output.finish(),
             };
             let select = region::select(
@@ -1351,6 +1456,7 @@ fn main() {
                         confirm: None,
                         editing: None,
                         new_binding: None,
+                        job_group: None,
                         recording_plan: None,
                         source_plan: None,
                         workflow_key: None,

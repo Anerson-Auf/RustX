@@ -236,6 +236,7 @@ fn popup() -> WindowOptions {
     }
 }
 pub enum Input {
+    Preset(Rect),
     Frame(image::RgbImage),
     File(std::path::PathBuf),
     Clipboard(Vec<u8>),
@@ -257,12 +258,16 @@ impl Input {
             })
         })
     }
-    fn decode(self) -> anyhow::Result<image::RgbaImage> {
+    pub(crate) fn decode(self) -> anyhow::Result<image::RgbaImage> {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
         limits.max_image_height = Some(16384);
         limits.max_alloc = Some(160_000_000);
         let img = match self {
+            Self::Preset(_) => anyhow::bail!(tr!(
+                "Choose a file or image",
+                "Выберите файл или изображение"
+            )),
             Self::Frame(frame) => image::DynamicImage::ImageRgb8(frame),
             Self::Review {
                 rect,
@@ -312,12 +317,19 @@ pub fn select(
 ) -> Task<anyhow::Result<Option<Choice>>> {
     let d = native::desktop();
     let m = native::monitor();
+    let (input, preset) = match input {
+        Some(Input::Preset(rect)) => (None, Some(rect)),
+        input => (input, None),
+    };
     let file = input.is_some();
     let review = match &input {
         Some(Input::Review { rect, .. }) => Some(*rect),
         _ => None,
     };
     let capture = cx.background_spawn(async move {
+        if let Some(rect) = preset {
+            rect.validate()?
+        }
         if let Some(input) = input {
             return Ok(editor::render(input.decode()?));
         }
@@ -350,7 +362,7 @@ pub fn select(
                             }
                         })
                         .detach();
-                        let crop = Mark {
+                        let mut crop = Mark {
                             picture: None,
                             tool: Tool::Crop,
                             points: vec![(0, 0), (pixels.w, pixels.h)],
@@ -358,6 +370,10 @@ pub fn select(
                             color: 0xff8222,
                             text: String::new(),
                         };
+                        if let Some(area)=preset{
+                            let (x,y)=(area.x-d.x,area.y-d.y);
+                            crop.points=vec![(x,y),(x+area.w,y+area.h)];
+                        }
                         Selection {
                             viewport: None,
                             loading:false,
@@ -374,13 +390,13 @@ pub fn select(
                             preview: None,
                             tool: if default==Finish::Measure{Tool::Ruler}else if default == Finish::Pick {
                                 Tool::Pick
-                            } else if review.is_some() {
+                            } else if review.is_some() || preset.is_some(){
                                 Tool::Move
                             } else {
                                 Tool::Crop
                             },
                             drag: None,
-                            active: file,
+                            active: file||preset.is_some(),
                             extend: false,
                             focus,
                             done,
@@ -389,7 +405,9 @@ pub fn select(
                             color: 0xff512d,
                             width: 4,
                             history: History::default(),
-                            hint: if review.is_some() {
+                            hint: if preset.is_some(){
+                                tr!("Check the recording area · Enter to start · Esc to cancel","Проверьте область записи · Enter для старта · Esc для отмены").into()
+                            }else if review.is_some() {
                                 tr!(
                                     "New capture. Check sensitive details and redact again before saving.",
                                     "Новый снимок. Проверьте данные и заново закройте их перед сохранением."
@@ -1991,6 +2009,13 @@ pub fn pin(image: Arc<RenderImage>, rect: Rect, cx: &mut App) {
         },
     )
     .detach_and_log_err(cx)
+}
+pub fn close_pins(cx: &mut App) {
+    for window in cx.windows() {
+        if window.downcast::<Pin>().is_some() {
+            let _ = window.update(cx, |_, window, _| window.remove_window());
+        }
+    }
 }
 struct Pin {
     image: Arc<RenderImage>,
