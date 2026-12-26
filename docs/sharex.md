@@ -1,27 +1,31 @@
-# Настройки ShareX
+# ShareX compatibility
 
-Укажите в «Серверах» отдельный файл или выберите «Из ShareX». Второй вариант читает папку ShareX в системном каталоге «Документы». Исходные файлы остаются на месте.
+Choose **Servers → From ShareX** to read the ShareX folder in Windows Documents. Choose **Import file** for a single profile, settings file or backup. RustX leaves the original files unchanged.
 
-| Источник | Что переносится |
+| Input | Imported data |
 | --- | --- |
-| `.sxcu` | [Custom Uploader](https://getsharex.com/docs/custom-uploader), включая адрес, заголовки и шаблон ответа |
-| `UploadersConfig.json` | Список Custom Uploaders, выбранные индексы для изображений, файлов и текста |
-| `ApplicationConfig.json` | Формат PNG, JPEG, BMP или WebP, качество JPEG, курсор, задержка, локальная папка, копирование снимка и ссылки |
-| `HotkeysConfig.json` | Поддерживаемые сочетания захвата, последней области, монитора, активного окна, записи и привязка к Custom Uploader при совместном импорте |
-| `.sxb`, `.zip` | Те же три JSON внутри архива. Извлекать его вручную не нужно |
+| `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
+| `UploadersConfig.json` | Custom uploader list and separate destination indices for images, files and text |
+| `ApplicationConfig.json` | PNG, JPEG, BMP or WebP format, JPEG quality, cursor, capture delay, local output folder and clipboard preferences |
+| `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
+| `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
 
-При импорте HTTP-профиля без имени в списке показывается адрес сервера без пути и параметров. Совпадающие профили объединяются. Пустые адреса пропускаются с сохранением соответствия индексов. Автоотправка сбрасывается при импорте и смене назначения.
+Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
 
-## Загрузка
+## Editing and exporting
 
-Нажмите «Создать» или кнопку с карандашом, чтобы изменить JSON профиля. Редактор показывает ключи открытым текстом. Кнопка «Экспорт .sxcu» сохраняет текущий JSON для ShareX, включая ключи доступа и неизвестные RustX поля. Для записи требуется новое имя файла. После сохранения выберите назначения для трёх типов данных. В «Настройках» кнопка с сервером рядом с сочетанием перебирает профили и общее назначение.
+Choose **New** or click the pencil to edit JSON. **Export .sxcu** saves the current profile, including unknown fields, to a new file. Credentials appear in plain text in both the editor and exported files. Choose a new name to avoid overwriting an existing file.
 
-Для файлов поддерживаются multipart и binary. Для текста доступны multipart, FormUrlEncoded, JSON и параметры запроса без тела. Методы GET, POST, PUT, PATCH. Поддерживаются подстановки `{filename}`, `{input}`, ответ целиком и простые пути вида `{json:data[0].url}`, `$json:data.url$`. Пример шаблона для сервера, возвращающего идентификатор файла — `https://example.org/i/{json:id}`.
+Assign a profile to images, files or text. In Settings, the server button beside a shortcut cycles through individual profiles and the default destination.
 
-Профили содержат учётные данные. Импортируйте только доверенные файлы и проверьте адрес перед отправкой. Используйте HTTPS. RustX не следует редиректам при загрузке. Проверка не выполняет запрос к серверу до команды загрузки.
+## Requests and responses
 
-Из ответа можно взять Location через `{header:location}`, конечный URL через `{responseurl}`, строку или число по JSON-пути. Поддерживаются группы `{regex:src=(\S+)|1}`, имена групп и старые ссылки на RegexList вида `$1,1$`. Используется синтаксис Rust regex без lookaround и обратных ссылок.
+RustX supports HTTP GET, POST, PUT and PATCH. Files use multipart or binary bodies. Text supports multipart, URL-encoded forms, JSON and query parameters. Input substitutions include `{filename}` and `{input}`.
 
-## Границы совместимости
+For an API returning `{"files":[{"id":123}]}`, set the URL template to `https://example.org/i/{json:files[0].id}`. RustX also accepts `$json:data.url$`, the whole response, `{header:location}` and `{responseurl}`. Regex templates can use a numbered or named group, for example `{regex:src=(\S+)|1}`. Older RegexList references such as `$1,1$` are supported. Rust regex syntax excludes lookaround and backreferences.
 
-Встроенные провайдеры ShareX, FTP/SFTP, S3, OAuth, XML, произвольные функции ShareX, внешние программы и история ShareX не переносятся. RustX не запускает команды из импортированных конфигураций. Неподдерживаемые параметры не влияют на захват. Счётчик пропусков относится к отдельным записям, а не к каждому полю JSON.
+Import profiles from trusted sources only. Check the server address and prefer HTTPS. RustX does not follow upload redirects. Import and validation do not send a request.
+
+## Limits
+
+Built-in ShareX providers, FTP/SFTP, S3, OAuth, XML, arbitrary ShareX functions, external programs and ShareX history are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.

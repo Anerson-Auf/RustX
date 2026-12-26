@@ -1,10 +1,10 @@
-# Выпуск RustX
+# Releasing RustX for Windows
 
-Запускайте из учётной записи Windows с ключом подписи RustX, PowerShell 7.4+, Git и GitHub CLI. Ключ хранится локально в `%LOCALAPPDATA%\RustXSigning\signing-key.dpapi`. В репозитории находится открытый ключ. Не удаляйте закрытый ключ при очистке сборок.
+Use PowerShell 7.4+, Git and an authenticated GitHub CLI under the Windows account that holds the RustX signing key. The private key is protected by DPAPI at `%LOCALAPPDATA%\RustXSigning\signing-key.dpapi`. Keep it when cleaning build files. Only the public key belongs in Git.
 
-1. Переключитесь на main и зафиксируйте изменения.
-2. Запустите `.\packaging\windows\release.ps1 -Check`. На машине сборки доступен пункт 4 в `Downloads\releasesss\Release.ps1`.
-3. Повторите без `-Check`. Скрипт проверит origin и отправит ветку и следующий patch-тег. При повторном запуске на той же ревизии используется уже созданный тег.
-4. GitHub Actions собирает установщик и файл обновления для Windows x64. Скрипт сверяет commit и версию, подписывает файл обновления локально, публикует черновик и проверяет SHA-256 каждого вложения перед открытием релиза.
+1. Commit the changes on main.
+2. Run `.\packaging\windows\release.ps1 -Check`. On the release machine this is option 4 in `Downloads\releasesss\Release.ps1`.
+3. Run again without `-Check`. The script verifies origin and atomically pushes main and the next patch tag. If HEAD is already tagged, it resumes that version.
+4. GitHub Actions tests and builds the x64 executable and setup package. The local script checks the candidate commit and version, signs the update payload, uploads a draft and verifies all three SHA-256 digests before publishing.
 
-Для проверки локальной сборки без публикации установите Inno Setup 6 и передайте компилятору путь к exe через `/DBinary`, версию через `/DVersion` и сценарий `packaging/windows/setup.iss`. Релизная подпись защищает обновления внутри RustX. Установщик не имеет подписи Authenticode.
+For local packaging without publishing, run the Inno Setup 6 compiler with `/DBinary` pointing to the release executable, `/DVersion` set to the version number and `packaging/windows/setup.iss` as the script. RustX verifies its own update signature. The installer does not carry an Authenticode signature.

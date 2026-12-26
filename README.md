@@ -1,89 +1,89 @@
 <img src="docs/readme/cover.webp" width="100%" alt="RustX">
 
 <p align="center">
-  <strong>Снимки и запись экрана для Windows</strong><br>
-  Выделите фрагмент, закройте личные данные и отправьте результат на свой сервер.
+  <strong>Screen capture and recording for Windows</strong><br>
+  Select a region, mark up a screenshot and send it to your own server.
 </p>
 
 <p align="center">
-  <a href="https://github.com/Anerson-Auf/RustX/releases/latest"><img src="docs/readme/download.svg" width="195" alt="Скачать RustX"></a><br>
-  <sub>Windows x64 · файл <code>setup.exe</code> · установка для текущего пользователя</sub>
+  <a href="https://github.com/Anerson-Auf/RustX/releases/latest"><img src="docs/readme/download.svg" width="195" alt="Download RustX"></a><br>
+  <sub>Windows x64 · Run the setup.exe asset to install for your account.</sub>
 </p>
 
-<img src="docs/readme/windows.png" width="100%" alt="Окно захвата RustX с примером истории">
+<img src="docs/readme/windows.png" width="100%" alt="RustX capture controls and sample history">
 
-**Область экрана.** Нажмите <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F8</kbd>. Кадр остановится. Обведите нужное место прямоугольником, эллипсом или лассо. Потяните за угол, чтобы изменить размер, или перетащите выделение целиком. Нажмите Enter для сохранения. Для снимка одним движением включите «Сразу сохранять выделение».
+**Capture a region.** Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F8</kbd> to freeze the screen. Draw a rectangle, ellipse or freehand selection. Drag the selection to move it or pull a corner to resize it. Press Enter to save. Enable **Save selection on release** for a single-drag capture.
 
-**Окна и мониторы.** Нажмите «…» рядом с «Монитор», чтобы снять конкретное окно или дисплей. Свёрнутые окна в списке не показываются. Для постоянной рамки сделайте снимок, откройте «Настройки → Сохранённая область» и нажмите «Из последнего выделения». Для неё можно назначить отдельное сочетание клавиш.
+**Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX to edit a copy.
 
-**Разметка.** Добавьте стрелку, текст или номера шагов. Для паролей и токенов используйте «Закрыть данные». Фигурные вырезы сохраняются в PNG с прозрачным фоном. Перетащите изображение в окно, чтобы отредактировать его и сохранить копию.
+<details><summary>View the region editor</summary>
 
-<details><summary>Посмотреть редактор</summary>
-
-<img src="docs/readme/editor.png" alt="Разметка области стрелкой" width="100%">
+<img src="docs/readme/editor.png" alt="A region selected in the editor with an arrow annotation" width="100%">
 
 </details>
 
-**Перемещение фрагмента.** Нажмите <kbd>X</kbd>, обведите прямоугольник и перетащите его внутри снимка. На месте выреза останется прозрачный фон. Shift + X переносит копию и оставляет оригинал на месте. Ctrl + Z возвращает фрагмент на место. Чтобы оставить только вырез, выберите «Очистить фрагмент».
+**Keep a reference visible.** Press <kbd>P</kbd> to pin the selection above other windows. Drag the pin to move it, scroll to zoom, and right-click or press Esc to close it.
 
-**Поверх окон.** Нажмите <kbd>P</kbd> в редакторе и оставьте фрагмент перед глазами. Перетаскивайте мышью, меняйте масштаб колесом, закройте правой кнопкой или Esc.
+**Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture it once and choose **Settings → Saved region → Use last selection**. Repeating a capture uses the coordinates only. It does not reapply annotations or redactions.
 
-**Запись.** Выделите область и нажмите <kbd>G</kbd> для GIF или <kbd>V</kbd> для MP4. Остановите запись в окне RustX или повторным нажатием сочетания для записи. Нужен [FFmpeg](https://ffmpeg.org/download.html) с gdigrab и libx264 в PATH. Звуковая дорожка не записывается. Для записи, склейки и серии нужен прямоугольник без разметки. Повторный захват запоминает только координаты и снимает экран заново.
+**Record GIF or MP4.** Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Stop from RustX or press a recording shortcut again. Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Recordings are silent.
 
-**Длинный снимок.** Выделите только прокручиваемую часть страницы, нажмите <kbd>S</kbd> и листайте вниз небольшими шагами. Каждый новый кадр должен перекрываться с предыдущим. Остановитесь на три секунды для сохранения. Для серии отдельных снимков нажмите <kbd>I</kbd>. Интервал и число кадров меняются в настройках. Esc прерывает съёмку.
+**Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. For separate timed screenshots, press <kbd>I</kbd>. Set the interval and frame count in Settings. Esc stops the sequence.
 
-**Инструменты.** Сравните два изображения одинакового размера. Изменённые пиксели будут выделены оранжевым, остальные останутся прозрачными. Можно склеить до 32 изображений, убрать метаданные, сделать миниатюру или скопировать палитру HEX и SHA-256 файла. Инструменты и серии сохраняют результат локально даже при включённой автоотправке.
+**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. Review image, file and text destinations before enabling automatic uploads. You can edit and export profiles as JSON. [See the compatibility guide](docs/sharex.md).
 
-**Серверы.** Откройте «Серверы → Из ShareX», чтобы перенести профили из папки документов. Для отдельного профиля выберите «Импорт файла» и укажите `.sxcu`. Проверьте назначения для снимков, файлов и текста. Здесь же можно создать, изменить и экспортировать профиль в .sxcu. Автоотправка включается отдельно. [Форматы и ограничения импорта](docs/sharex.md).
+**Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.
+
+**Choose a language.** RustX follows Windows by default. Russian language variants use Russian. Other languages fall back to English. Override the setting at **Settings → Language** or **Настройки → Язык**. Changes apply immediately.
 
 <details>
-<summary><strong>Горячие клавиши</strong></summary>
+<summary><strong>Keyboard shortcuts</strong></summary>
 
-| Глобальные сочетания по умолчанию | Действие |
+| Global shortcut | Action |
 | --- | --- |
-| Ctrl + Alt + F8 | Выделить область |
-| Ctrl + Alt + F9 | Снять весь рабочий стол |
-| Ctrl + Alt + F10 | Снять активное окно |
-| Ctrl + Alt + F11 | Начать или остановить запись |
+| Ctrl + Alt + F8 | Select a region |
+| Ctrl + Alt + F9 | Capture the desktop |
+| Ctrl + Alt + F10 | Capture the active window |
+| Ctrl + Alt + F11 | Start or stop recording |
 
-Если Windows сообщает, что сочетание занято, нажмите на него в настройках RustX и введите новое. В «Настройках» можно добавить несколько сочетаний для одного действия и назначить им разные серверы. Для работы в фоне сверните RustX в область уведомлений. Левый клик по значку открывает окно, правый начинает выделение.
+Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX or right-click to capture a region.
 
-| В редакторе | Действие |
+| In the editor | Action |
 | --- | --- |
-| Tab, E, L | Прямоугольник, эллипс, лассо |
-| M, стрелки | Перемещение мышью или с шагом в один пиксель. Shift увеличивает шаг до десяти |
-| A, R, F, T, B | Стрелка, рамка, перо, текст, размытие |
-| X | Вырезать и переместить фрагмент |
-| S, I | Длинный снимок, серия |
-| G, V, P | GIF, MP4, закрепление поверх окон |
-| H | Перенести панель инструментов на другую сторону экрана |
-| Ctrl + Z, Ctrl + Y | Отменить или вернуть аннотацию |
-| O, Q | Скопировать распознанный текст или содержимое QR-кода |
-| Ctrl + C | Скопировать фрагмент без сохранения |
-| Ctrl + S | Сохранить с текущими действиями после захвата |
-| Esc | Отменить |
+| Tab, E, L | Rectangle, ellipse, lasso |
+| M, arrow keys | Move by dragging or nudge a pixel at a time. Hold Shift for ten pixels |
+| A, R, F, T, B | Arrow, rectangle, pen, text, blur |
+| X, Shift + X | Move or clone pixels |
+| S, I | Scrolling or timed capture |
+| G, V, P | GIF, MP4, pin to screen |
+| H | Move the toolbar to the opposite edge |
+| Ctrl + Z, Ctrl + Y | Undo or redo an annotation |
+| O, Q | Copy recognized text or the contents of a QR code |
+| Ctrl + C | Copy without saving |
+| Ctrl + S | Save with the configured capture actions |
+| Esc | Cancel |
 
 </details>
 
 <details>
-<summary><strong>Данные и обновления</strong></summary>
+<summary><strong>Storage and updates</strong></summary>
 
-По умолчанию снимки находятся в папке «Изображения/RustX». История хранит последние 100 путей и ссылки. Удаление строки оставляет файл на диске. Настройки и история защищены Windows DPAPI в `%LOCALAPPDATA%\RustX\config.dpapi`.
+Screenshots go to `Pictures\RustX` by default. History stores the last 100 paths and links. Removing a history entry leaves the file on disk. Windows DPAPI protects settings and history in `%LOCALAPPDATA%\RustX\config.dpapi`.
 
-Для проверки приватных релизов нужен [GitHub CLI](https://cli.github.com/) со входом через `gh auth login` и доступом к репозиторию. RustX проверяет версии при запуске. Нажмите кнопку обновления, чтобы скачать подписанный файл и перезапустить приложение. При ошибке запуска программа восстанавливает предыдущий файл.
+Private updates require [GitHub CLI](https://cli.github.com/) signed in with `gh auth login` and access to this repository. Installed copies check for updates at startup. Click the update button to download the new executable, verify its signature and restart. RustX restores the previous version if startup fails.
 
 </details>
 
 <details>
-<summary><strong>Сборка и выпуск</strong></summary>
+<summary><strong>Build and release</strong></summary>
 
-Установите Rust MSVC, Visual Studio C++ Build Tools и Windows SDK.
+Install the Rust MSVC toolchain, Visual Studio C++ Build Tools and the Windows SDK.
 
 ```powershell
 cargo run --locked --release -p rustx --bin rustx -j 2
 cargo test --locked --release -p rustx --bin rustx -j 2
 ```
 
-[Как выпустить версию](docs/release.md)
+[Windows release guide](docs/release.md)
 
 </details>
