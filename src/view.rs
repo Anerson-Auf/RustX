@@ -159,7 +159,7 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
     )
 }
 impl Shell {
-    fn home(&self, cx: &Cx) -> Div {
+    fn home(&self, cx: &Cx, compact: bool) -> Div {
         if let Some(sources) = &self.sources {
             let mut list = col().flex_1().id("targets").overflow_y_scroll();
             for (i, target) in sources.iter().enumerate() {
@@ -301,13 +301,23 @@ impl Shell {
             .child(btn(cx, "send-file", "Файл", I::FileUp, |s, cx| {
                 s.pick("file", cx)
             }))
-            .child(btn(
-                cx,
-                "send-text",
-                "Текст из буфера",
-                I::Clipboard,
-                |s, cx| s.upload(None, s.config.text, cx),
-            ));
+            .child(if compact {
+                tool(
+                    cx,
+                    "send-text",
+                    "Отправить текст из буфера",
+                    I::Clipboard,
+                    |s, cx| s.upload(None, s.config.text, cx),
+                )
+            } else {
+                btn(
+                    cx,
+                    "send-text",
+                    "Текст из буфера",
+                    I::Clipboard,
+                    |s, cx| s.upload(None, s.config.text, cx),
+                )
+            });
         let mut list = col().flex_1().id("history").overflow_y_scroll();
         for (i, item) in self.config.history.iter().enumerate() {
             let video = matches!(
@@ -446,6 +456,13 @@ impl Shell {
                             "Изменить сервер"
                         }))
                         .child(div().flex_1())
+                        .child(btn(
+                            cx,
+                            "export",
+                            "Экспорт .sxcu",
+                            I::Download,
+                            |s, cx| s.export_profile(cx),
+                        ))
                         .child(btn(cx, "cancel-edit", "Отмена", I::X, |s, cx| {
                             s.draft = None;
                             s.message("", cx)
@@ -459,7 +476,7 @@ impl Shell {
                         ))),
                 )
                 .child(muted(
-                    "JSON профиля .sxcu · заголовки и ключи видны в редакторе",
+                    "Ключи видны в редакторе и войдут в .sxcu открытым текстом",
                 ))
                 .child(
                     div().flex_1().min_h_0().child(
@@ -1014,7 +1031,7 @@ impl Render for Shell {
             ));
         }
         let body = match self.page {
-            Page::Capture => self.home(cx),
+            Page::Capture => self.home(cx, compact),
             Page::Servers => self.servers(cx),
             Page::Settings => self.settings(cx),
             Page::Tools => self.utilities(cx),

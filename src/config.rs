@@ -74,6 +74,17 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     Ok(p)
 }
 impl Profile {
+    pub fn export(&self, path: &Path) -> Result<()> {
+        self.endpoint()?;
+        let path = path.with_extension("sxcu");
+        let dir = path.parent().context("Укажите папку")?;
+        let mut f = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer_pretty(&mut f, &self.0)?;
+        f.as_file().sync_all()?;
+        f.persist_noclobber(path)
+            .context("Не удалось записать профиль. Укажите свободное имя файла")?;
+        Ok(())
+    }
     pub fn field(&self, key: &str) -> &str {
         self.0[key].as_str().unwrap_or_default()
     }
@@ -431,6 +442,18 @@ mod tests {
             (Some(1), Some(0), 82, false)
         );
         assert_eq!(cfg.merge(docs).unwrap().0.profiles.len(), 2);
+    }
+    #[test]
+    fn sxcu_roundtrip_does_not_replace_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.sxcu");
+        let p = Profile(
+            json!({"RequestURL":"https://example.org","Name":"test","Headers":{"Token":"demo"},"UnknownField":42}),
+        );
+        p.export(&path).unwrap();
+        assert!(p.export(&path).is_err());
+        let (cfg, _) = Config::default().import(&path).unwrap();
+        assert_eq!(cfg.profiles[0].0, p.0);
     }
     #[test]
     fn validates_profile() {

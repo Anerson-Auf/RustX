@@ -121,6 +121,31 @@ impl Shell {
         })
         .detach();
     }
+    fn export_profile(&mut self, cx: &mut Cx) {
+        let Some((_, draft)) = &self.draft else {
+            return;
+        };
+        let profile = match config::parse_profile(&draft.read(cx).value()) {
+            Ok(p) => p,
+            Err(e) => return self.fail(e, cx),
+        };
+        let dir = dirs::document_dir().unwrap_or_else(config::root);
+        let save = cx.prompt_for_new_path(&dir, Some("Uploader.sxcu"));
+        cx.spawn(async move |weak, cx| {
+            let selection = save.await;
+            let _ = weak.update(cx, move |s, cx| match selection {
+                Ok(Ok(Some(path))) => s.run(
+                    "Экспортирую профиль…",
+                    cx,
+                    move || profile.export(&path),
+                    |s, _, cx| s.message("Файл .sxcu сохранён с ключами доступа", cx),
+                ),
+                Ok(Ok(None)) => s.message("Экспорт отменён", cx),
+                _ => s.fail("Не удалось выбрать место для файла", cx),
+            });
+        })
+        .detach()
+    }
     fn commit_profile(&mut self, cx: &mut Cx) {
         let Some((i, state)) = &self.draft else {
             return;
