@@ -10,11 +10,14 @@ pub(crate) use viewer::Viewer;
 pub(crate) use viewer::exercise_viewer;
 mod launcher;
 mod monitor;
+mod network;
 pub(crate) use launcher::dismiss_all;
 #[cfg(feature = "visual-tests")]
 pub(crate) use launcher::exercise_popups;
 #[cfg(feature = "visual-tests")]
 pub(crate) use monitor::exercise_monitor;
+#[cfg(feature = "visual-tests")]
+pub(crate) use network::exercise_network;
 mod download_form;
 pub(crate) use desktop::WindowPanel;
 mod file_form;
@@ -222,6 +225,7 @@ fn label(job: &str) -> &'static str {
         "LastUpload" => tr!("Last upload", "Последняя загрузка"),
         "FormatClipboardURL" => tr!("Format clipboard URL", "Оформить ссылку из буфера"),
         "MonitorTest" => tr!("Monitor test", "Проверка монитора"),
+        "NetworkMonitor" => tr!("Network monitor", "Монитор сети"),
         "InspectWindow" => tr!("Inspect window", "Сведения об окне"),
         "BorderlessWindow" => tr!("Borderless window", "Окно без рамки"),
         "ActiveWindowBorderless" => tr!("Active window · borderless", "Активное окно без рамки"),
@@ -1176,6 +1180,16 @@ impl Shell {
                         label("MonitorTest"),
                         I::Monitor,
                         |s, cx| s.capture("MonitorTest", None, cx),
+                    )
+                    .bg(rgb(PANEL)),
+                )
+                .child(
+                    btn(
+                        cx,
+                        "network-monitor",
+                        label("NetworkMonitor"),
+                        I::Activity,
+                        |s, cx| s.capture("NetworkMonitor", None, cx),
                     )
                     .bg(rgb(PANEL)),
                 ),

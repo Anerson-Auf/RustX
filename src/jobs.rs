@@ -67,6 +67,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "VideoConverter",
         "GifConverter",
         "MonitorTest",
+        "NetworkMonitor",
         "InspectWindow",
         "BorderlessWindow",
         "ActiveWindowBorderless",
@@ -109,6 +110,7 @@ pub fn local_tool(job: &str) -> bool {
             "BackgroundRemover"
                 | "AnalyzeImage"
                 | "MonitorTest"
+                | "NetworkMonitor"
                 | "ImageViewer"
                 | "Metadata"
                 | "StripMetadata"
@@ -224,7 +226,7 @@ mod tests {
         for &name in GROUPS[3] {
             assert!(
                 window_tool(name)
-                    || matches!(name, "MonitorTest" | "Metadata")
+                    || matches!(name, "MonitorTest" | "NetworkMonitor" | "Metadata")
                     || utility(name).is_some()
                     || crate::photos::Kind::from_job(name).is_some()
                     || crate::clips::timeline::Action::parse(name).is_some()

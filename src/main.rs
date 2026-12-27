@@ -5,6 +5,7 @@ mod batch;
 mod clips;
 mod cloud;
 mod config;
+mod connectivity;
 mod cutout;
 mod download;
 mod editor;
@@ -811,6 +812,9 @@ impl Shell {
             "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
         ) {
             return self.popup(job, cx);
+        }
+        if job == "NetworkMonitor" {
+            return self.network_monitor(cx);
         }
         if job == "MonitorTest" {
             if self.busy || self.recording.is_some() {
@@ -1685,6 +1689,7 @@ gpui_kit::assets::icon_assets!(
     AppIcons,
     [
         Minimize,
+        Activity,
         Timer,
         ArrowDown,
         SendToBack,

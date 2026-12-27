@@ -773,7 +773,9 @@ impl Config {
                     }
                 }
             } else if !v.is_object()
-                || (v.get("DefaultTaskSettings").is_none() && v.get("Hotkeys").is_none())
+                || (v.get("DefaultTaskSettings").is_none()
+                    && v.get("Hotkeys").is_none()
+                    && !v["ActionsToolbarList"].is_array())
             {
                 bail!(tr!(
                     "Choose an .sxcu file or a ShareX configuration",
@@ -848,8 +850,10 @@ impl Config {
             if v.get("RequestURL").is_some() || v.get("RustXService").is_some() {
                 continue;
             }
-            if let Some(t) = v.get("DefaultTaskSettings") {
+            if v.get("DefaultTaskSettings").is_some() || v["ActionsToolbarList"].is_array() {
                 self.toolbar.import(v, &mut skipped);
+            }
+            if let Some(t) = v.get("DefaultTaskSettings") {
                 if let Some(binary) = v["BinaryUnits"].as_bool() {
                     self.binary_units = binary;
                 }
@@ -1111,6 +1115,17 @@ mod tests {
         assert_eq!(clip.after.template(), "[img]$url[/img]");
         assert_eq!(clip.after.panel, Some(true));
         assert_eq!(clip.after.close, Some(true));
+    }
+    #[test]
+    fn network_monitor_imports_as_a_standalone_tool() {
+        let pref = json!({"ActionsToolbarList":["NetworkMonitor","MonitorTest"]});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{"Job":"NetworkMonitor","OverrideCustomUploader":true,"CustomUploaderIndex":111,"AfterCaptureJob":"UploadImageToHost"}}]});
+        let (cfg, _) = Config::default().merge(vec![pref, hot]).unwrap();
+        assert_eq!(cfg.keys.len(), 1);
+        assert_eq!(cfg.keys[0].job, "NetworkMonitor");
+        assert!(cfg.keys[0].profile.is_none());
+        assert_eq!(cfg.keys[0].workflow.upload, Some(false));
+        assert_eq!(cfg.toolbar.items, ["NetworkMonitor", "MonitorTest"]);
     }
     #[test]
     fn window_commands_and_hotkey_options_follow_sharex() {

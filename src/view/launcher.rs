@@ -23,12 +23,14 @@ fn dismiss(bar: bool, cx: &mut App) -> bool {
 }
 pub(crate) fn dismiss_all(cx: &mut App) {
     super::monitor::dismiss(cx);
+    super::network::dismiss(cx);
     dismiss(true, cx);
     dismiss(false, cx);
 }
 fn glyph(job: &str) -> I {
     match job {
         "PrintScreen" | "Monitor" | "MonitorTest" => I::Monitor,
+        "NetworkMonitor" => I::Activity,
         "ActiveWindow" | "WindowMenu" | "InspectWindow" => I::AppWindow,
         "RectangleRegion" | "RectangleTransparent" | "LastRegion" | "CustomRegion" => I::Scan,
         "ScreenRecorder" | "ScreenRecorderActiveWindow" | "StartScreenRecorder" => I::Video,
