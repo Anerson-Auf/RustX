@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
-    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit
+    [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{40}$')][string]$Commit,
+    [scriptblock]$AfterTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,7 +57,7 @@ try {
     if (!(Test-Path -LiteralPath $dist)) { New-Item -ItemType Directory -Path $dist | Out-Null }
     $folder = Get-Item -LiteralPath $dist
     if (!$folder.PSIsContainer -or $folder.LinkType -or $folder.FullName -ne $dist) { throw 'Invalid dist directory' }
-    if (Test-Path -LiteralPath $destination) { throw "Will not overwrite $destination" }
+    if (!$AfterTests -and (Test-Path -LiteralPath $destination)) { throw "Will not overwrite $destination" }
 
     $workspace = New-Item -ItemType Directory -Path (Join-Path $dist ('.build-' + [guid]::NewGuid().ToString('N')))
     $work = $workspace.FullName
@@ -69,9 +70,18 @@ try {
             TMP = $work
         }
         Write-Host "Building RustX $tag locally with one Cargo job"
-        Invoke-InstallerStep 'cargo.exe' @('build','--locked','--release','-p','rustx','--bin','rustx','--target','x86_64-pc-windows-msvc','-j','1') 1800
+        $options = @('--locked','--release','-p','rustx','--bin','rustx','--target','x86_64-pc-windows-msvc','-j','1')
+        Invoke-InstallerStep 'cargo.exe' (@('build') + $options) 1800
         $exe = Join-Path $work 'target/x86_64-pc-windows-msvc/release/rustx.exe'
         if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).ProductVersion -cne $Version) { throw 'Executable version mismatch' }
+        if ($AfterTests) {
+            Write-Host "Testing RustX $tag with one test thread"
+            Invoke-InstallerStep 'cargo.exe' (@('test') + $options + @('--','--test-threads=1')) 720
+            $summary = Get-Content -LiteralPath "$work/step.out" -Tail 6 |
+                Where-Object { $_ -cmatch '^test result: ok\. [1-9]\d* passed; 0 failed; \d+ ignored; \d+ measured; 0 filtered out;' }
+            if (!$summary) { throw 'Missing complete RustX test result' }
+            Write-Host $summary
+        }
 
         Write-Host 'Packaging Windows x64 installer'
         Invoke-InstallerStep $compiler @('/Qp',"/DVersion=$Version",('"/DBinary={0}"' -f $exe),('"/O{0}"' -f $work),'packaging/windows/setup.iss') 120
@@ -79,6 +89,18 @@ try {
         Invoke-InstallerStep "$PSHOME\pwsh.exe" @('-NoProfile','-NonInteractive','-File','packaging/windows/verify.ps1','-Version',$Version,'-Setup',('"{0}"' -f $setup),'-Binary',('"{0}"' -f $exe)) 30
         Get-Content -LiteralPath "$work/step.out" | Out-Host
         Assert-InstallerRevision
+        if ($AfterTests) {
+            if (Test-Path -LiteralPath $destination) {
+                Write-Host "Existing local installer preserved: $destination"
+            } else {
+                [IO.File]::Copy($setup, $destination, $false)
+                Write-Host "Verified local installer: $destination"
+                Write-Host "SHA-256 $((Get-FileHash -LiteralPath $destination).Hash)"
+            }
+            Copy-Item -LiteralPath $exe -Destination "$work/RustX-$Version-windows-x64-update.bin"
+            & $AfterTests $work
+            return
+        }
         [IO.File]::Move($setup, $destination, $false)
         Write-Host "Verified local installer: $destination"
         Write-Host "SHA-256 $((Get-FileHash -LiteralPath $destination).Hash)"

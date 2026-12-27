@@ -1,10 +1,11 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param([switch]$Check, [switch]$Next, [switch]$PushOnly, [switch]$InstallerOnly)
+param([switch]$Check, [switch]$Next, [switch]$PushOnly, [switch]$InstallerOnly, [switch]$PublishLocal)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
+    if ($PublishLocal -and ($Next -or $PushOnly -or $InstallerOnly)) { throw 'Incompatible release options' }
     if ($InstallerOnly -and ($Next -or $PushOnly -or $Check)) { throw 'Use -InstallerOnly by itself' }
     if (!$Next) {
         $remote = git remote get-url origin
@@ -42,7 +43,7 @@ try {
         git fetch origin --tags
     }
     if ($PushOnly) { return }
-    & "$PSScriptRoot/finish.ps1" -Version $version -Commit $head
+    & "$PSScriptRoot/finish.ps1" -Version $version -Commit $head -PublishLocal:$PublishLocal
 } finally {
     Pop-Location
 }

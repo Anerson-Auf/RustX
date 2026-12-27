@@ -21,4 +21,18 @@ The script builds one x64 binary with the locked dependencies and one Cargo job.
 
 Option 4 also builds the local installer when the tagged `package` job has zero steps and GitHub reports an account billing failure. A failed test, compilation error, cancellation or missing artifact stops the release. Run `.\packaging\windows\billing.tests.ps1` to check this decision offline.
 
-After a billing failure the release command exits with an error even if the local build succeeds. The installer is for manual installation. This path does not run the CI test suite, sign updates or publish a GitHub Release. To resume, rerun the original tagged workflow after resolving billing. Run option 4 again on the same commit once the workflow succeeds. The installer does not carry an Authenticode signature.
+By default the command exits with an error after this local build. The installer is for manual installation. This path skips the CI test suite, signing and publication. To resume, rerun the original tagged workflow after resolving billing. Run option 4 again on the same commit once the workflow succeeds. The installer does not carry an Authenticode signature.
+
+### Publish a tested local build
+
+For the private repository only, the release operator can explicitly enable a fallback for a billing block on the first attempt of the latest tag.
+
+```powershell
+& "$HOME\Downloads\releasesss\Release.ps1" 4 -PublishLocal
+# Equivalent from the project directory
+.\packaging\windows\release.ps1 -PublishLocal
+```
+
+Use either command once. A successful Actions run still takes precedence. If the runner cannot start because of billing, the script builds from the tagged checkout and runs the same locked RustX binary tests as CI with one test thread. The build and tests have separate 30- and 12-minute limits. It checks the installer against the executable and public key, then signs the update and checks the draft assets as usual. The release notes identify the local build.
+
+If a setup file for this version already exists in `dist`, the script preserves it. Only files from the fresh build are uploaded. An interrupted upload can leave a draft. Inspect its assets before retrying. Never move a tag to replace an existing release.
