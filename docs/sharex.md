@@ -59,6 +59,22 @@ RustX uses the point size with Arial or Segoe UI on Windows. Font styles, render
 
 `ImageEffects` and `ImageBeautifier` shortcuts open a file picker. The latter starts with a RustX frame. For `AddImageEffects`, RustX reads the selected preset from the applicable image settings. `BeautifyImage` uses the built-in frame. A shortcut can override the preview setting. RustX always shows the effects before export. It does not randomize presets. Choose **Save and upload** explicitly to send the result.
 
+## Batch images
+
+The following ShareX shortcuts open a file picker followed by a preview. Each shortcut works without an uploader account. RustX reads the shortcut's output folder and JPEG quality when present. Tool options apply to the current batch.
+
+| Shortcut | Output |
+| --- | --- |
+| `ImageResizer` | Fit, Fill, Stretch or Inside. Width and height from 1 to 16,384 px, up to 16 megapixels |
+| `ImageSplitter` | 1–32 columns and rows, up to 256 files per batch. Tile names end in row and column numbers such as `_r01_c02` |
+| `ImageWatermark` | Text up to 96 characters or a logo up to 100% of the image width. RustX fits the rotated mark within the margins |
+| `IconConverter` | One ICO per image with any combination of 16, 32, 48, 64, 128 and 256 px PNG entries |
+| `ImageConverter` | PNG, JPEG, lossless WebP or BMP. The initial format follows the capture settings |
+
+Choose up to 32 still images of 16 megapixels each. Animated files yield a still frame. The preview uses a reduced copy up to 760 × 540 and shows the layout before compression. Export reads the original files one at a time. JPEG and BMP use a white background. Existing files are preserved. A name collision adds a unique suffix.
+
+A single output goes into History. For multiple outputs RustX reveals the first file in Explorer. These commands do not call the uploader. A separately enabled watch rule can still process new files in its folder.
+
 ## Capture history
 
 On **Capture**, click the download icon beside **History** and choose ShareX's `History.json` separately. RustX streams the record list and fills free slots with the most recent local images, GIFs and MP4s. The limit is 100 entries including existing RustX captures. Paths, timestamps and web links are retained. The importer skips network shares and ignores deletion links. It does not open, move or upload media. Files must still exist at their original paths to be edited.

@@ -58,6 +58,28 @@ Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the ef
 
 </details>
 
+**Process a batch of images.** In **Tools → Batch images**, choose **Resize**, **Split grid**, **Watermark**, **Create ICO** or **Convert**. Select up to 32 files. Drop more into the preview or use the arrows to check another image. In smaller windows, open the **File** tab to set the format and filename. Click the folder below the preview to change the destination, then press Ctrl + S to save copies.
+
+<details><summary>View image tools and export options</summary>
+
+<img src="docs/readme/resize.png" width="100%" alt="Preview of a resized image with four resize modes and a target size in pixels">
+
+**Resize.** Fit adds padding. Fill crops around the center. Stretch changes the aspect ratio. Inside keeps the proportions and uses the requested size as a bounding box. Choose PNG or WebP to preserve transparency.
+
+**Split grid.** Enter the number of columns and rows. The dashed lines show the cuts. RustX includes the last row and column of pixels even when the dimensions do not divide evenly.
+
+<img src="docs/readme/split.png" width="100%" alt="Preview of a three-column, two-row split">
+
+**Watermark.** Enter text or select a logo. Choose one of nine positions or drag the mark anywhere in the preview. Adjust the size, margin, opacity and angle. The same relative position applies to every image in the batch.
+
+<img src="docs/readme/watermark.png" width="100%" alt="A text watermark in the lower right corner with position, size, angle and opacity controls">
+
+**Create ICO.** Pick the sizes you need. RustX packs the selected sizes into one Windows icon per source image.
+
+Use `$filename` for the source name without its extension and `$index` for the file number. For example, `$index-$filename` produces `01-cover.png` for the first image named `cover.jpg` when exporting to PNG. Esc cancels an export. Completed files stay in the output folder.
+
+</details>
+
 **Give each shortcut its own settings.** In **Settings**, click the sliders beside a shortcut. For example, use one region shortcut to copy a screenshot without writing a file. Use another to open the editor, save a PNG and copy its path. Set **Default** on any option to follow future changes to the global settings.
 
 <details><summary>View shortcut settings</summary>
