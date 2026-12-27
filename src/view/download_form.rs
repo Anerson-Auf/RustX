@@ -115,7 +115,10 @@ impl DownloadForm {
                 ),
             );
         }
-        panel.child(muted(tr!("16 URLs · 128 MiB per file · 256 MiB total · temporary files are removed on close","16 ссылок · 128 МиБ на файл · 256 МиБ всего · файлы удалятся при закрытии")))
+        panel.child(muted(tr!(
+            "16 URLs · 128 MiB per file · 256 MiB total · temporary files are removed on close",
+            "16 ссылок · 128 МиБ на файл · 256 МиБ всего · файлы удалятся при закрытии"
+        )))
     }
 }
 impl Shell {
