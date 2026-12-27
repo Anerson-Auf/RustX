@@ -85,9 +85,34 @@ A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and 
 
 RustX queues up to 100 files and scans at most 2,048 entries. Choose a smaller folder if either limit is reached. The queue skips network paths, offline files and links through reparse points. When walking a folder it also skips hidden, system and dot-prefixed entries, `UploadersConfig.json`, shortcuts and common key or profile formats. Review the list for other private files. RustX checks file size and timestamps again before sending.
 
-Queue entries use the shortcut's server overrides or the configured destinations. PNG, JPEG, GIF, WebP, BMP, AVIF and TIFF use the image destination when set. TXT, MD, LOG and CSV can go to a separate text destination as UTF-8 text up to 8 MB. These rows show **Text** beside the size. Choose a file server to send original bytes. Other files use the file destination. Custom extension lists and automatic renaming are unsupported.
+Queue entries use the shortcut's server overrides or the configured destinations. PNG, JPEG, GIF, WebP, BMP, AVIF and TIFF use the image destination when set. TXT, MD, LOG and CSV can go to a separate text destination as UTF-8 text up to 8 MB. These rows show **Text** beside the size. Choose a file server to send original bytes. Other files use the file destination. Use [File rules](#file-rules) to change either list.
 
 Files are sent individually. The queue does not recreate local subfolders on the server. Resolve duplicate filenames on the same profile before sending. Copy links before closing the queue. Existing capture history entries retain their returned links. For custom HTTP profiles, a successful HTTP response without a usable link is excluded from bulk retries to avoid duplicate uploads.
+
+## File rules
+
+Open **Settings → File rules** for the defaults. A shortcut or watched folder can have its own rules. **Use defaults** removes local overrides when you save. Ctrl + S saves the panel and Esc discards edits. Changing the global rules switches automatic folders back to review. Changing a folder's rules does the same for that folder.
+
+**Destinations.** RustX imports `AdvancedSettings.ImageExtensions` and `TextExtensions`, including empty arrays. A shortcut with `UseDefaultAdvancedSettings` follows the global lists. Use up to 128 extensions per list, separated by spaces or commas. `svg`, `.SVG` and `*.svg` match the same suffix. The image list wins on overlap. Files with other extensions use the file server. A missing image or text server falls back to the file server. Check each server in the queue.
+
+An FTP account override applies to FTP destinations. A custom uploader override applies to custom destinations. For example, a single shortcut can send images to a second custom HTTP server, files to a second FTP account and text to Hastebin. Import the application, shortcut and uploader settings together so RustX can resolve each account.
+
+**Names.** RustX reads `NameFormatPattern`, `FileUploadUseNamePattern` and `FileUploadReplaceProblematicCharacters` from `UploadSettings`. Shortcuts can inherit these with `UseDefaultUploadSettings`. The pattern is a filename without a folder or extension. The preview uses a 1920 × 1080 PNG. Screenshots and recordings use their own dimensions. Existing local files keep their names. If a generated capture name already exists, RustX adds a unique suffix.
+
+| Pattern | Expansion |
+| --- | --- |
+| `%y-%mo-%d_%h-%mi-%s.%ms` | Local date and time with milliseconds. Use `%yy` for a two-digit year and `%pm` for a 12-hour clock |
+| `%widthx%height` | Width and height when available. File uploads do not decode images to read dimensions |
+| `%ra{10}`, `%rn{4}`, `%rx{8}`, `%rX{8}` | Random letters and digits, digits only, lowercase or uppercase hex. Each token accepts 1–64 characters |
+| `%guid`, `%GUID`, `%unix`, `%%` | UUID, uppercase UUID, Unix seconds or a percent sign |
+
+Enable **Rename files on upload** to replace the original filename in the request. The extension stays intact. The queue shows the new name after an arrow and reuses it on retries. The custom uploader's `{filename}` and the result's `$filename` use the new name. Some providers assign their own names or accept only the body. **Replace spaces and URL symbols** substitutes underscores in the outgoing name.
+
+Use **Random names** in the queue to mask all pending names with 16 random characters and the original extension. Click again to restore the previous names. Sent files keep their links. This setting lasts for one batch. It does not remove the contents or metadata of a file.
+
+Use a random component such as `%ra{12}` for repeated uploads. The queue rejects duplicate names on the same server. A later upload or a watched folder can overwrite an existing remote object if the server permits it.
+
+Patterns are limited to 512 bytes and the resulting stem to 160 UTF-16 units. Window-specific patterns, window titles, process names, account information, counters, external files and custom time zones are unsupported. An invalid imported pattern counts as skipped and falls back to a random name. RustX won't insert the original filename to fill a missing token.
 
 ## Watch folders
 

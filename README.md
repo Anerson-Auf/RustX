@@ -146,6 +146,16 @@ RustX sends one file at a time. **Stop** finishes the current transfer and keeps
 
 **Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
 
+**Choose servers by extension.** Under **Settings → File rules**, list image and text extensions. Other files go to the file server. A shortcut or a watched folder can use different lists. To keep local names private, enable **Rename files on upload** and use a pattern such as `%ra{12}`. The queue shows the outgoing name before you send. For a single batch, click **Random names** (the crossed-out eye in a compact window). Click again to restore the previous names.
+
+<details><summary>View filename patterns and extension rules</summary>
+
+<img src="docs/readme/file-rules.png" width="100%" alt="File rules for a shortcut with a filename preview and separate image and text extensions">
+
+[Supported ShareX fields and name tokens](docs/sharex.md#file-rules)
+
+</details>
+
 **Watch a folder.** Go to **Settings → Watch folders → Manage folders**. Add a local folder, set a filter such as `*.png;*.webp` and click **Start review**. The folder button in the top bar opens the inbox. Click **Review** to choose destinations in the queue.
 
 <details><summary>View folder rules</summary>
