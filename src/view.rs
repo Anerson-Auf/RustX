@@ -1,5 +1,14 @@
 use super::*;
+mod desktop;
+mod launcher;
+mod monitor;
+pub(crate) use launcher::dismiss_all;
+#[cfg(feature = "visual-tests")]
+pub(crate) use launcher::exercise_popups;
+#[cfg(feature = "visual-tests")]
+pub(crate) use monitor::exercise_monitor;
 mod download_form;
+pub(crate) use desktop::WindowPanel;
 mod file_form;
 pub(crate) use file_form::FileForm;
 mod guide_settings;
@@ -199,6 +208,15 @@ fn label(job: &str) -> &'static str {
         "ShortenURL" => tr!("Shorten clipboard URL", "Сократить ссылку из буфера"),
         "LastUpload" => tr!("Last upload", "Последняя загрузка"),
         "FormatClipboardURL" => tr!("Format clipboard URL", "Оформить ссылку из буфера"),
+        "MonitorTest" => tr!("Monitor test", "Проверка монитора"),
+        "InspectWindow" => tr!("Inspect window", "Сведения об окне"),
+        "BorderlessWindow" => tr!("Borderless window", "Окно без рамки"),
+        "ActiveWindowBorderless" => tr!("Active window · borderless", "Активное окно без рамки"),
+        "ActiveWindowTopMost" => tr!("Active window · on top", "Активное окно поверх других"),
+        "DisableHotkeys" => tr!("Pause or resume shortcuts", "Пауза горячих клавиш"),
+        "ToggleActionsToolbar" => tr!("Actions toolbar", "Панель действий"),
+        "ToggleTrayMenu" => tr!("Tray menu", "Меню в трее"),
+        "ExitShareX" => tr!("Quit RustX", "Выйти из RustX"),
         "OpenMainWindow" => tr!("Show RustX", "Показать RustX"),
         "OpenHistory" => tr!("History", "История"),
         "OpenImageHistory" => tr!("Image history", "История снимков"),
@@ -1022,9 +1040,64 @@ impl Shell {
                     )),
             )
             .child(muted(tr!(
-                "Effects open a preview. The tools below save local copies.",
-                "Эффекты открываются в редакторе. Инструменты ниже сохраняют локальные копии."
+                "Preview effects before saving a copy.",
+                "Проверьте эффект перед сохранением копии."
             )));
+        content = content.child(
+            row()
+                .gap_1()
+                .flex_wrap()
+                .child(
+                    btn(
+                        cx,
+                        "inspect",
+                        label("InspectWindow"),
+                        I::AppWindow,
+                        |s, cx| s.capture("InspectWindow", None, cx),
+                    )
+                    .bg(rgb(PANEL)),
+                )
+                .child(
+                    btn(
+                        cx,
+                        "actions-menu",
+                        label("ToggleActionsToolbar"),
+                        I::Grid2x2,
+                        |s, cx| s.capture("ToggleActionsToolbar", None, cx),
+                    )
+                    .bg(rgb(PANEL)),
+                )
+                .child(tool(
+                    cx,
+                    "edit-toolbar",
+                    tr!("Customize toolbar", "Настроить панель"),
+                    I::Settings2,
+                    |s, cx| {
+                        s.bar_editor = true;
+                        s.message("", cx)
+                    },
+                ))
+                .child(
+                    btn(
+                        cx,
+                        "tray-menu",
+                        label("ToggleTrayMenu"),
+                        I::List,
+                        |s, cx| s.popup("ToggleTrayMenu", cx),
+                    )
+                    .bg(rgb(PANEL)),
+                )
+                .child(
+                    btn(
+                        cx,
+                        "monitor-test",
+                        label("MonitorTest"),
+                        I::Monitor,
+                        |s, cx| s.capture("MonitorTest", None, cx),
+                    )
+                    .bg(rgb(PANEL)),
+                ),
+        );
         let mut photos = row().flex_wrap().gap_1();
         for (job, i) in [
             ("ImageResizer", I::Maximize2),
@@ -1825,6 +1898,32 @@ impl Shell {
                         },
                     )),
             );
+        content = content.child(
+            row()
+                .gap_1()
+                .flex_wrap()
+                .child(chip(
+                    cx,
+                    "pause-keys",
+                    if c.keys_paused {
+                        tr!("Resume shortcuts", "Включить клавиши")
+                    } else {
+                        tr!("Pause shortcuts", "Пауза клавиш")
+                    },
+                    c.keys_paused,
+                    |s, cx| s.capture("DisableHotkeys", None, cx),
+                ))
+                .child(chip(
+                    cx,
+                    "pause-full",
+                    tr!("Pause in fullscreen", "Пауза в полноэкранном режиме"),
+                    c.pause_fullscreen,
+                    |s, cx| {
+                        s.config.pause_fullscreen = !s.config.pause_fullscreen;
+                        s.save(cx)
+                    },
+                )),
+        );
         for (i, key) in c.keys.iter().enumerate() {
             let name = if self.editing == Some(i) {
                 tr!("Press keys…", "Нажмите клавиши…").to_string()
@@ -2357,7 +2456,13 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = if let Some(p) = &self.photos {
+        let body = if self.bar_editor {
+            nav = self.bar_header(cx);
+            self.bar_body(cx)
+        } else if let Some(p) = &self.window_panel {
+            nav = p.header(cx);
+            p.body(cx, compact)
+        } else if let Some(p) = &self.photos {
             nav = p.header(cx);
             p.body(w, cx, self.busy)
         } else if let Some(t) = &self.trim {
@@ -2388,7 +2493,23 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if self.photos.is_some() {
+            if self.window_panel.is_some() {
+                tr!(
+                    "Changes last until RustX closes",
+                    "Изменения действуют до выхода из RustX"
+                )
+                .into()
+            } else if self.config.keys_paused
+                && self.text_draft.is_none()
+                && self.trim.is_none()
+                && self.photos.is_none()
+            {
+                tr!(
+                    "Shortcuts paused · resume in Settings",
+                    "Горячие клавиши отключены · включить в настройках"
+                )
+                .into()
+            } else if self.photos.is_some() {
                 tr!(
                     "Drop images to add · Ctrl + S saves local copies",
                     "Добавить перетаскиванием · Ctrl + S для сохранения копий"
@@ -2437,6 +2558,8 @@ impl Render for Shell {
                     return s.add_photos(files.paths(), cx);
                 }
                 if s.text_draft.is_some()
+                    || s.bar_editor
+                    || s.window_panel.is_some()
                     || s.trim.is_some()
                     || s.prompt.is_some()
                     || s.sheet.is_some()
@@ -2551,6 +2674,17 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    "escape" if s.bar_editor => {
+                        s.bar_editor = false;
+                        s.message("", cx);
+                        w.focus(&s.focus, cx);
+                    }
+                    _ if s.bar_editor && e.keystroke.key != "tab" => {}
+                    "escape" if s.window_panel.is_some() => {
+                        s.leave_windows(cx);
+                        w.focus(&s.focus, cx);
+                    }
+                    _ if s.window_panel.is_some() && e.keystroke.key != "tab" => {}
                     _ if s.photos.is_some() && e.keystroke.key != "tab" => {}
                     _ if s.text_draft.is_some()
                         && s.prompt.is_none()
@@ -2674,6 +2808,8 @@ impl Render for Shell {
                     )
                     .when(
                         self.text_draft.is_none()
+                            && !self.bar_editor
+                            && self.window_panel.is_none()
                             && self.photos.is_none()
                             && self.trim.is_none()
                             && !self.inbox.page

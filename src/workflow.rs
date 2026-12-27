@@ -52,6 +52,8 @@ impl Output {
 #[serde(default)]
 pub struct Workflow {
     pub name: String,
+    pub work_area: Option<bool>,
+    pub close_after_frame: Option<bool>,
     pub folder: Option<PathBuf>,
     pub image_format: Option<String>,
     pub quality: Option<u8>,
@@ -180,6 +182,9 @@ impl Workflow {
                 .map(|q| q.clamp(1, 100) as u8);
         }
         if overrides("UseDefaultToolsSettings") {
+            let frame = &task["ToolsSettings"]["BorderlessWindowSettings"];
+            flow.work_area = frame["ExcludeTaskbarArea"].as_bool();
+            flow.close_after_frame = frame["AutoCloseWindow"].as_bool();
             flow.highlighter = crate::highlight::Options::from_sharex(
                 &task["ToolsSettings"]["MouseHighlighterOptions"],
             );
@@ -343,6 +348,8 @@ impl Workflow {
             cfg.record_cursor = self.record_cursor;
         }
         assign!(
+            work_area,
+            close_after_frame,
             record_highlight,
             highlighter,
             quality,
@@ -442,6 +449,17 @@ impl Config {
             effects: self.effects,
             preset: self.preset.clone(),
             language: self.language,
+            keys_paused: self.keys_paused,
+            toolbar: crate::launcher::Bar {
+                items: Vec::new(),
+                position: None,
+                locked: false,
+                top: false,
+                startup: false,
+            },
+            pause_fullscreen: self.pause_fullscreen,
+            work_area: self.work_area,
+            close_after_frame: self.close_after_frame,
             updates: false,
             history: Vec::new(),
             keys: Vec::new(),

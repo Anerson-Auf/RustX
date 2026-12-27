@@ -256,6 +256,11 @@ pub struct Entry {
 #[serde(default)]
 pub struct Config {
     pub language: crate::i18n::Language,
+    pub keys_paused: bool,
+    pub toolbar: crate::launcher::Bar,
+    pub pause_fullscreen: bool,
+    pub work_area: bool,
+    pub close_after_frame: bool,
     pub sheet: crate::clips::timeline::Sheet,
     pub pin_options: crate::region::PinOptions,
     pub detect_windows: bool,
@@ -305,6 +310,11 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::System,
+            keys_paused: false,
+            toolbar: Default::default(),
+            pause_fullscreen: false,
+            work_area: false,
+            close_after_frame: false,
             sheet: Default::default(),
             pin_options: Default::default(),
             detect_windows: true,
@@ -802,6 +812,13 @@ impl Config {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
+                self.toolbar.import(v, &mut skipped);
+                if let Some(pause) = v["DisableHotkeys"].as_bool() {
+                    self.keys_paused = pause;
+                }
+                if let Some(pause) = v["DisableHotkeysOnFullscreen"].as_bool() {
+                    self.pause_fullscreen = pause;
+                }
                 crate::watch::import(
                     t,
                     None,
@@ -862,7 +879,7 @@ impl Config {
                         continue;
                     }
                     // A local export must survive a missing ShareX uploader override.
-                    if crate::photos::Kind::from_job(job).is_some() {
+                    if crate::jobs::local_tool(job) {
                         workflow.upload = Some(false);
                         keys.push(Binding {
                             workflow,
@@ -1018,6 +1035,43 @@ mod tests {
         assert_eq!(clip.after.template(), "[img]$url[/img]");
         assert_eq!(clip.after.panel, Some(true));
         assert_eq!(clip.after.close, Some(true));
+    }
+    #[test]
+    fn window_commands_and_hotkey_options_follow_sharex() {
+        let settings = json!({"DisableHotkeys":true,"DisableHotkeysOnFullscreen":true,"DefaultTaskSettings":{"ToolsSettings":{"BorderlessWindowSettings":{"ExcludeTaskbarArea":true,"AutoCloseWindow":false,"WindowTitle":"Ignore this title"}}}});
+        let names = [
+            "BorderlessWindow",
+            "InspectWindow",
+            "ActiveWindowBorderless",
+            "ActiveWindowTopMost",
+            "DisableHotkeys",
+            "ToggleActionsToolbar",
+            "ToggleTrayMenu",
+            "ExitShareX",
+            "MonitorTest",
+        ];
+        let hotkeys=names.iter().enumerate().map(|(i,name)|json!({
+            "HotkeyInfo":{"Hotkey":format!("Control, NumPad{}",i+1)},
+            "TaskSettings":{"Job":name,"OverrideCustomUploader":true,"CustomUploaderIndex":99,"UseDefaultToolsSettings":i!=2,
+                "ToolsSettings":{"BorderlessWindowSettings":{"ExcludeTaskbarArea":false,"AutoCloseWindow":true}}}
+        })).collect::<Vec<_>>();
+        let (cfg, _) = Config::default()
+            .merge(vec![settings, json!({"Hotkeys":hotkeys})])
+            .unwrap();
+        assert_eq!(cfg.keys.len(), names.len());
+        assert!(cfg.keys_paused && cfg.pause_fullscreen && cfg.work_area && !cfg.close_after_frame);
+        for (i, (binding, name)) in cfg.keys.iter().zip(names).enumerate() {
+            assert_eq!(binding.job, name);
+            let plan = cfg.snapshot(Some(binding));
+            assert_eq!(plan.work_area, i != 2);
+            assert_eq!(plan.close_after_frame, i == 2);
+            assert!(!plan.auto && binding.profile.is_none());
+        }
+        assert!(
+            !serde_json::to_string(&cfg)
+                .unwrap()
+                .contains("Ignore this title")
+        );
     }
     #[test]
     fn image_tools_import_independently_of_upload_accounts() {

@@ -10,10 +10,12 @@ mod editor;
 mod effects;
 mod file_clipboard;
 mod file_rules;
+mod frames;
 mod highlight;
 mod history;
 mod hosted;
 mod jobs;
+mod launcher;
 mod links;
 mod media;
 mod native;
@@ -120,6 +122,9 @@ struct Shell {
     text_draft: Option<view::Draft>,
     trim: Option<view::Trim>,
     photos: Option<view::Photos>,
+    frames: Arc<std::sync::Mutex<frames::Session>>,
+    window_panel: Option<view::WindowPanel>,
+    bar_editor: bool,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
 impl Shell {
@@ -153,11 +158,11 @@ impl Shell {
     }
     fn listen(&mut self, cx: &mut Cx) {
         self.keys.take();
-        if std::env::var_os("RUSTX_DATA_DIR").is_some() {
+        if cfg!(feature = "visual-tests") || std::env::var_os("RUSTX_DATA_DIR").is_some() {
             return;
         }
         let (tx, rx) = async_channel::bounded(2);
-        let (keys, failed) = native::register(&self.config.keys, tx);
+        let (keys, failed) = native::register(&self.config.keys, self.config.keys_paused, tx);
         self.keys = Some(keys);
         self.failed = failed;
         if !self.failed.is_empty() {
@@ -175,7 +180,11 @@ impl Shell {
                     .update(cx, |s, cx| {
                         if binding.keys.is_empty() {
                             s.capture(&binding.job, None, cx)
-                        } else if let Some(current) = s
+                        } else if native::allowed(
+                            &binding.job,
+                            s.config.keys_paused,
+                            s.config.pause_fullscreen,
+                        ) && let Some(current) = s
                             .config
                             .keys
                             .iter()
@@ -479,7 +488,11 @@ impl Shell {
                     keys.push_str(", ")
                 }
             }
-            keys.push_str(&e.key.to_ascii_uppercase());
+            if e.key == "," {
+                keys.push_str("OemComma");
+            } else {
+                keys.push_str(&e.key.to_ascii_uppercase());
+            }
             if let Some(combo) = native::combo(&keys) {
                 if self
                     .config
@@ -785,6 +798,41 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
+        if matches!(
+            job,
+            "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
+        ) {
+            return self.popup(job, cx);
+        }
+        if job == "MonitorTest" {
+            if self.busy || self.recording.is_some() {
+                return self.message(
+                    tr!(
+                        "Finish the current task first",
+                        "Сначала завершите текущую задачу"
+                    ),
+                    cx,
+                );
+            }
+            return self.monitor_test(cx);
+        }
+        if job == "DisableHotkeys" {
+            if self.editing.is_some() {
+                return;
+            }
+            self.config.keys_paused = !self.config.keys_paused;
+            self.message(
+                if self.config.keys_paused {
+                    tr!("Shortcuts paused", "Горячие клавиши отключены")
+                } else {
+                    tr!("Shortcuts enabled", "Горячие клавиши включены")
+                },
+                cx,
+            );
+            self.listen(cx);
+            self.save(cx);
+            return;
+        }
         if job == "MouseHighlighter" {
             return self.toggle_highlights(self.config.snapshot(binding).highlighter, cx);
         }
@@ -912,6 +960,11 @@ impl Shell {
         self.inbox.leave();
         let plan = self.config.snapshot(binding);
         self.pin_menu = None;
+        self.bar_editor = false;
+        if jobs::window_tool(job) {
+            return self.desktop_action(job, &plan, cx);
+        }
+        self.window_panel = None;
         if job == "UploadText" {
             return self.open_text(plan, cx);
         }
@@ -1749,6 +1802,9 @@ fn main() {
                         text_draft: None,
                         trim: None,
                         photos: None,
+                        frames: Default::default(),
+                        window_panel: None,
+                        bar_editor: false,
                         clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {
@@ -1805,6 +1861,17 @@ fn main() {
                                 );
                                 return false;
                             }
+                            if s.busy && (s.window_panel.is_some() || s.photos.is_some()) {
+                                s.message(
+                                    tr!(
+                                        "Finish the current operation first",
+                                        "Сначала завершите текущую операцию"
+                                    ),
+                                    cx,
+                                );
+                                return false;
+                            }
+                            view::dismiss_all(cx);
                             s.clear_review(cx);
                             true
                         })
@@ -1812,6 +1879,13 @@ fn main() {
                     });
                     let weak = cx.weak_entity();
                     w.on_next_frame(move |_, cx| {
+                        if !cfg!(feature = "visual-tests") {
+                            let _ = weak.update(cx, |s, cx| {
+                                if s.config.toolbar.startup {
+                                    s.popup("ToggleActionsToolbar", cx)
+                                }
+                            });
+                        }
                         if let Some(msg) = updates::windows::window_ready(None) {
                             let _ = weak.update(cx, |s, cx| s.message(msg, cx));
                         }

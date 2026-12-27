@@ -62,6 +62,11 @@ pub const GROUPS: [&[&str]; 5] = [
         "VideoThumbnailer",
         "VideoConverter",
         "GifConverter",
+        "MonitorTest",
+        "InspectWindow",
+        "BorderlessWindow",
+        "ActiveWindowBorderless",
+        "ActiveWindowTopMost",
     ],
     &[
         "FileUpload",
@@ -79,9 +84,28 @@ pub const GROUPS: [&[&str]; 5] = [
         "OpenScreenshotsFolder",
         "OpenHistory",
         "OpenImageHistory",
+        "DisableHotkeys",
+        "ToggleActionsToolbar",
+        "ToggleTrayMenu",
+        "ExitShareX",
     ],
 ];
 
+pub fn window_tool(job: &str) -> bool {
+    matches!(
+        job,
+        "InspectWindow" | "BorderlessWindow" | "ActiveWindowBorderless" | "ActiveWindowTopMost"
+    )
+}
+pub fn local_tool(job: &str) -> bool {
+    crate::photos::Kind::from_job(job).is_some()
+        || job == "MonitorTest"
+        || window_tool(job)
+        || matches!(
+            job,
+            "DisableHotkeys" | "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
+        )
+}
 pub fn file_upload(job: &str) -> bool {
     matches!(
         job,
@@ -186,7 +210,9 @@ mod tests {
         }
         for &name in GROUPS[3] {
             assert!(
-                utility(name).is_some()
+                window_tool(name)
+                    || name == "MonitorTest"
+                    || utility(name).is_some()
                     || crate::photos::Kind::from_job(name).is_some()
                     || crate::clips::timeline::Action::parse(name).is_some()
             );

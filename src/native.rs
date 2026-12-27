@@ -274,14 +274,25 @@ impl CaptureSource {
         }
     }
 }
-pub fn sources(own: isize) -> Vec<CaptureSource> {
+pub fn displays() -> Vec<Rect> {
     unsafe extern "system" fn display(_: HMONITOR, _: HDC, r: *mut RECT, data: LPARAM) -> i32 {
         unsafe {
-            let out = &mut *(data as *mut Vec<CaptureSource>);
-            out.push(CaptureSource::Display(Rect::clip(*r)));
+            (&mut *(data as *mut Vec<Rect>)).push(Rect::clip(*r));
         }
         1
     }
+    let mut list = Vec::<Rect>::new();
+    unsafe {
+        EnumDisplayMonitors(
+            null_mut(),
+            null(),
+            Some(display),
+            (&mut list as *mut Vec<Rect>) as isize,
+        );
+    }
+    list
+}
+pub fn sources(own: isize) -> Vec<CaptureSource> {
     unsafe extern "system" fn window(hwnd: HWND, data: LPARAM) -> i32 {
         unsafe {
             let (own, out) = &mut *(data as *mut (isize, Vec<CaptureSource>));
@@ -317,14 +328,14 @@ pub fn sources(own: isize) -> Vec<CaptureSource> {
         }
         1
     }
-    let mut list = (own, Vec::<CaptureSource>::new());
+    let mut list = (
+        own,
+        displays()
+            .into_iter()
+            .map(CaptureSource::Display)
+            .collect::<Vec<_>>(),
+    );
     unsafe {
-        EnumDisplayMonitors(
-            null_mut(),
-            null(),
-            Some(display),
-            (&mut list.1 as *mut Vec<CaptureSource>) as isize,
-        );
         EnumWindows(
             Some(window),
             (&mut list as *mut (isize, Vec<CaptureSource>)) as isize,
@@ -450,6 +461,45 @@ pub fn grab(r: Rect, cursor: bool) -> Result<image::RgbImage> {
     Ok(image::RgbImage::from_raw(r.w as u32, r.h as u32, pixels).unwrap())
 }
 
+pub fn allowed(job: &str, paused: bool, pause_fullscreen: bool) -> bool {
+    if job == "DisableHotkeys" {
+        return true;
+    }
+    if paused {
+        return false;
+    }
+    !pause_fullscreen
+        || matches!(
+            job,
+            "StopScreenRecording"
+                | "AbortScreenRecording"
+                | "PauseScreenRecording"
+                | "StopAutoCapture"
+                | "StopUploads"
+                | "ActiveWindowBorderless"
+        )
+        || !fullscreen()
+}
+fn fullscreen() -> bool {
+    let mut r = RECT::default();
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let h = GetForegroundWindow();
+        if h.is_null()
+            || h == GetShellWindow()
+            || h == GetDesktopWindow()
+            || GetWindowRect(h, &mut r) == 0
+            || GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut info) == 0
+        {
+            return false;
+        }
+    }
+    let m = info.rcMonitor;
+    r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
+}
 pub fn combo(s: &str) -> Option<(u32, u32)> {
     let mut mods = MOD_NOREPEAT;
     let mut key = None;
@@ -464,6 +514,42 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
                     "PRINTSCREEN" | "SNAPSHOT" => VK_SNAPSHOT as u32,
                     "INSERT" => VK_INSERT as u32,
                     "PAUSE" => VK_PAUSE as u32,
+                    "HOME" => VK_HOME as u32,
+                    "END" => VK_END as u32,
+                    "PRIOR" | "PAGEUP" => VK_PRIOR as u32,
+                    "NEXT" | "PAGEDOWN" => VK_NEXT as u32,
+                    "DELETE" | "DEL" => VK_DELETE as u32,
+                    "BACKSPACE" | "BACK" => VK_BACK as u32,
+                    "ENTER" | "RETURN" => VK_RETURN as u32,
+                    "LEFT" => VK_LEFT as u32,
+                    "RIGHT" => VK_RIGHT as u32,
+                    "UP" => VK_UP as u32,
+                    "DOWN" => VK_DOWN as u32,
+                    "SPACE" => VK_SPACE as u32,
+                    "TAB" => VK_TAB as u32,
+                    "SCROLL" | "SCROLLLOCK" => VK_SCROLL as u32,
+                    "ADD" => VK_ADD as u32,
+                    "SUBTRACT" => VK_SUBTRACT as u32,
+                    "DIVIDE" => VK_DIVIDE as u32,
+                    "MULTIPLY" => VK_MULTIPLY as u32,
+                    "DECIMAL" => VK_DECIMAL as u32,
+                    "-" | "OEMMINUS" => VK_OEM_MINUS as u32,
+                    "=" | "OEMPLUS" => VK_OEM_PLUS as u32,
+                    "." | "OEMPERIOD" => VK_OEM_PERIOD as u32,
+                    "OEMCOMMA" => VK_OEM_COMMA as u32,
+                    ";" | "OEM1" | "OEMSEMICOLON" => VK_OEM_1 as u32,
+                    "/" | "OEM2" | "OEMQUESTION" => VK_OEM_2 as u32,
+                    "`" | "OEM3" | "OEMTILDE" => VK_OEM_3 as u32,
+                    "[" | "OEM4" | "OEMOPENBRACKETS" => VK_OEM_4 as u32,
+                    "\\" | "OEM5" | "OEMPIPE" => VK_OEM_5 as u32,
+                    "]" | "OEM6" | "OEMCLOSEBRACKETS" => VK_OEM_6 as u32,
+                    "'" | "OEM7" | "OEMQUOTES" => VK_OEM_7 as u32,
+                    s if s.starts_with("NUMPAD")
+                        && s.len() == 7
+                        && s.as_bytes()[6].is_ascii_digit() =>
+                    {
+                        VK_NUMPAD0 as u32 + u32::from(s.as_bytes()[6] - b'0')
+                    }
                     s if s.len() == 1 && s.as_bytes()[0].is_ascii_alphanumeric() => {
                         s.as_bytes()[0] as u32
                     }
@@ -485,7 +571,12 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
         }
     }
     let key = key?;
-    if key <= 90 && mods == MOD_NOREPEAT && key != VK_SNAPSHOT as u32 {
+    if mods == MOD_NOREPEAT
+        && !(u32::from(VK_F1)..=u32::from(VK_F24)).contains(&key)
+        && ![VK_SNAPSHOT, VK_PAUSE, VK_SCROLL]
+            .into_iter()
+            .any(|k| u32::from(k) == key)
+    {
         return None;
     }
     Some((mods, key))
@@ -526,8 +617,8 @@ impl Tray {
             };
             for (dst, c) in data.szTip.iter_mut().zip(
                 tr!(
-                    "RustX · click to open · right-click to capture a region",
-                    "RustX · открыть окно · ПКМ — выделить область"
+                    "RustX · click to open · right-click for actions · Shift + right-click for region",
+                    "RustX · открыть окно · ПКМ — действия · Shift + ПКМ — область"
                 )
                 .encode_utf16(),
             ) {
@@ -580,6 +671,7 @@ impl From<&Binding> for Shortcut {
 }
 pub fn register(
     bindings: &[Binding],
+    paused: bool,
     sender: async_channel::Sender<Shortcut>,
 ) -> (Hotkeys, Vec<usize>) {
     let keys: Vec<_> = bindings.iter().map(Shortcut::from).collect();
@@ -589,6 +681,9 @@ pub fn register(
         PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
         let mut failed = vec![];
         for (i, key) in keys.iter().enumerate() {
+            if paused && key.job != "DisableHotkeys" {
+                continue;
+            }
             if !combo(&key.keys)
                 .is_some_and(|(m, k)| RegisterHotKey(null_mut(), i as i32, m, k) != 0)
             {
@@ -606,7 +701,8 @@ pub fn register(
             if msg.message == TRAY_EVENT {
                 let job = match msg.lParam as u32 {
                     WM_LBUTTONUP => "Restore",
-                    WM_RBUTTONUP => "RectangleRegion",
+                    WM_RBUTTONUP if GetAsyncKeyState(VK_SHIFT as i32) < 0 => "RectangleRegion",
+                    WM_RBUTTONUP => "ToggleTrayMenu",
                     _ => continue,
                 };
                 let _ = sender.try_send(Shortcut {
@@ -658,6 +754,23 @@ mod tests {
         );
         assert_eq!(combo("Ctrl+Shift+4"), combo("D4, Shift, Control"));
         assert_eq!(combo("A"), None);
+        assert!(combo("Ctrl, NumPad9").is_some());
+        assert_eq!(combo("Ctrl, NumPad10"), None);
+        assert_eq!(combo("Alt+PageDown"), combo("Next, Alt"));
+        assert_eq!(combo("Ctrl+OemSemicolon"), combo("Ctrl+;"));
+        assert_eq!(
+            combo("Ctrl+Left"),
+            Some((MOD_CONTROL | MOD_NOREPEAT, VK_LEFT as u32))
+        );
+        assert_eq!(combo("Space"), None);
+    }
+    #[test]
+    fn paused_hotkeys_can_be_resumed() {
+        assert!(!allowed("ActiveWindow", true, false));
+        assert!(allowed("DisableHotkeys", true, true));
+        assert!(allowed("ActiveWindowBorderless", false, true));
+        assert!(allowed("StopScreenRecording", false, true));
+        assert!(allowed("RectangleRegion", false, false));
     }
     #[test]
     fn reverse_drag() {
@@ -670,5 +783,69 @@ mod tests {
                 h: 150
             }
         );
+    }
+}
+
+pub fn popup_area(at: (i32, i32)) -> (Rect, f32) {
+    use windows_sys::Win32::UI::HiDpi::*;
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let display = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(display, &mut info) == 0 {
+            return (desktop(), 1.);
+        }
+        GetDpiForMonitor(display, MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    (Rect::clip(info.rcWork), (x as f32 / 96.).clamp(1., 5.))
+}
+pub fn drag_popup(id: isize) {
+    unsafe {
+        ReleaseCapture();
+        PostMessageW(id as HWND, WM_SYSCOMMAND, (SC_MOVE | HTCAPTION) as usize, 0);
+    }
+}
+pub fn place_popup(id: isize, area: Rect, top: bool, bar: bool) {
+    unsafe {
+        let hwnd = id as HWND;
+        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongW(
+            hwnd,
+            GWL_STYLE,
+            ((style & !(WS_CAPTION | WS_THICKFRAME)) | WS_POPUP) as i32,
+        );
+        SetWindowPos(
+            hwnd,
+            if top { HWND_TOPMOST } else { HWND_NOTOPMOST },
+            area.x,
+            area.y,
+            area.w,
+            area.h,
+            SWP_NOACTIVATE
+                | SWP_FRAMECHANGED
+                | if cfg!(feature = "visual-tests") {
+                    SWP_NOZORDER
+                } else {
+                    0
+                },
+        );
+        if cfg!(feature = "visual-tests") {
+            return;
+        }
+        if bar {
+            SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        }
+        ShowWindow(hwnd, if bar { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        if !bar {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+pub fn request_close(id: isize) {
+    unsafe {
+        PostMessageW(id as HWND, WM_CLOSE, 0, 0);
     }
 }
