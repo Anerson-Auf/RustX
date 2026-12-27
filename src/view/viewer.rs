@@ -483,7 +483,7 @@ impl Viewer {
                             .gap_2()
                             .child(
                                 div()
-                                    .w(px(67.))
+                                    .w(px(102.))
                                     .flex_shrink_0()
                                     .truncate()
                                     .text_color(rgb(ORANGE))
