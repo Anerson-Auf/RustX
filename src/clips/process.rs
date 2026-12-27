@@ -449,7 +449,6 @@ pub fn clean_copy(source: &Path, cfg: &Config, stop: &Control) -> Result<PathBuf
                             | "vendor_id"
                             | "duration"
                             | "encoder"
-                            | "creation_time"
                             | "time_base"
                     ),
                     tr!(

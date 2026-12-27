@@ -1213,7 +1213,7 @@ impl Shell {
                     (Small, tr!("512 px thumbnail", "Миниатюра 512 px"), I::Crop),
                     (
                         Strip,
-                        tr!("PNG without metadata", "PNG без метаданных"),
+                        tr!("Copy without tags", "Копия без тегов"),
                         I::EyeOff,
                     ),
                 ],

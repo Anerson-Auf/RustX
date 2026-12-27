@@ -102,7 +102,10 @@ pub fn window_tool(job: &str) -> bool {
 }
 pub fn local_tool(job: &str) -> bool {
     crate::photos::Kind::from_job(job).is_some()
-        || matches!(job, "MonitorTest" | "ImageViewer" | "Metadata")
+        || matches!(
+            job,
+            "MonitorTest" | "ImageViewer" | "Metadata" | "StripMetadata"
+        )
         || window_tool(job)
         || matches!(
             job,

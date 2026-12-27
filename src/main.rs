@@ -552,6 +552,9 @@ impl Shell {
         }
     }
     fn utility(&mut self, op: utilities::Operation, cx: &mut Cx) {
+        self.utility_with(op, self.config.snapshot(None), cx)
+    }
+    fn utility_with(&mut self, op: utilities::Operation, cfg: Arc<Config>, cx: &mut Cx) {
         if self.busy {
             return;
         }
@@ -573,7 +576,6 @@ impl Shell {
                 && !paths.is_empty()
             {
                 let _ = weak.update(cx, move |s, cx| {
-                    let cfg = s.config.snapshot(None);
                     s.run(
                         tr!("Processing…", "Обрабатываю…"),
                         cx,
@@ -1051,7 +1053,7 @@ impl Shell {
         }
         if let Some(op) = jobs::utility(job) {
             native::show(self.window);
-            return self.utility(op, cx);
+            return self.utility_with(op, plan, cx);
         }
         match job {
             "PinToScreenFromClipboard" => {

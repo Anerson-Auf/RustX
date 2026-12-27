@@ -246,7 +246,11 @@ impl Viewer {
                     |s, cx| s.step_viewer(1, cx),
                 ));
         }
-        if self.frame().is_some() {
+        if self
+            .doc
+            .as_ref()
+            .is_some_and(|d| !d.video && d.note.is_none())
+        {
             h = h.child(chip(
                 cx,
                 "metadata",
@@ -440,7 +444,7 @@ impl Viewer {
         }
         let export_label = if doc.video {
             process::clean_extension(self.path()).map(|_| tr!("Clean AV copy", "Копия без тегов"))
-        } else if doc.frame.is_some() {
+        } else if doc.note.is_none() {
             Some(if doc.first_frame {
                 tr!("First frame PNG", "Первый кадр PNG")
             } else {
@@ -629,11 +633,18 @@ impl Shell {
             return;
         };
         let path = v.path().to_owned();
+        let metadata = v.meta;
         v.clear(cx);
         self.run(
             tr!("Opening file…", "Открываю файл…"),
             cx,
-            move || Document::open(&path),
+            move || {
+                if metadata {
+                    Document::inspect(&path, false)
+                } else {
+                    Document::open(&path)
+                }
+            },
             |s, doc, cx| {
                 if let Some(v) = &mut s.viewer {
                     v.doc = Some(doc);
@@ -666,10 +677,14 @@ impl Shell {
     }
     fn toggle_tags(&mut self, cx: &mut Cx) {
         if let Some(v) = &mut self.viewer
-            && v.frame().is_some()
+            && !self.busy
+            && v.doc.as_ref().is_some_and(|d| !d.video && d.note.is_none())
         {
             v.meta = !v.meta;
             v.camera.grab = None;
+            if !v.meta && v.frame().is_none() {
+                return self.load_viewer(cx);
+            }
             self.message("", cx);
         }
     }
@@ -722,6 +737,15 @@ impl Shell {
         };
         let plan = v.plan.clone();
         if edit {
+            if frame.size(0).width.0 < 2 || frame.size(0).height.0 < 2 {
+                return self.fail(
+                    tr!(
+                        "Editor needs at least 2 × 2 pixels",
+                        "Нужно хотя бы 2 × 2 пикселя"
+                    ),
+                    cx,
+                );
+            }
             self.close_viewer(cx);
             self.edit_input(region::Input::Viewed(frame), plan, cx);
         } else {
@@ -764,17 +788,22 @@ impl Shell {
         let Some(v) = &mut self.viewer else {
             return;
         };
-        if self.busy || v.doc.is_none() {
+        let Some(doc) = &v.doc else {
+            return;
+        };
+        if self.busy || doc.note.is_some() {
             return;
         }
+        let video = doc.video;
+        let stamp = doc.stamp;
         let image = v.frame().cloned();
-        if image.is_none() && !v.doc.as_ref().unwrap().video {
+        if video && process::clean_extension(v.path()).is_none() {
             return;
         }
         let path = v.path().to_owned();
         let cfg = v.plan.clone();
         let stop = Arc::new(process::Control::default());
-        if image.is_none() {
+        if video {
             v.export = Some(stop.clone());
         }
         self.run(
@@ -782,9 +811,19 @@ impl Shell {
             cx,
             move || {
                 if let Some(frame) = image {
-                    media::save_alpha(inspector::rgba(&frame)?, &cfg)
-                } else {
+                    return media::save_alpha(inspector::rgba(&frame)?, &cfg);
+                }
+                anyhow::ensure!(
+                    stamp == Some(batch::Stamp::from(&path.metadata()?)),
+                    tr!(
+                        "File changed. Reopen it first",
+                        "Файл изменился. Откройте его заново"
+                    )
+                );
+                if video {
                     process::clean_copy(&path, &cfg, &stop)
+                } else {
+                    media::save_alpha(utilities::read_oriented(&path)?, &cfg)
                 }
             },
             |s, path, cx| {
@@ -984,6 +1023,25 @@ pub(crate) async fn exercise_viewer(
         let v = s.viewer.as_ref().unwrap();
         assert_eq!(v.pos, 1);
         assert!(v.camera.zoom.is_none());
+        let plan = v.plan.clone();
+        s.open_viewer(vec![source.clone()], true, plan, cx);
+    });
+    wait(shell, cx).await;
+    shell.update(cx, |s, cx| {
+        let v = s.viewer.as_ref().unwrap();
+        assert!(v.tags() && v.frame().is_none());
+        s.save_viewer(cx);
+    });
+    wait(shell, cx).await;
+    shell.update(cx, |s, cx| {
+        let v = s.viewer.as_ref().unwrap();
+        assert!(v.saved.as_ref().unwrap().is_file() && v.frame().is_none());
+        s.toggle_tags(cx);
+    });
+    wait(shell, cx).await;
+    shell.update(cx, |s, cx| {
+        let v = s.viewer.as_ref().unwrap();
+        assert!(!v.tags() && v.frame().is_some());
         s.close_viewer(cx);
         assert!(s.viewer.is_none());
     });

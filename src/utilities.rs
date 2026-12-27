@@ -1,6 +1,6 @@
 use crate::{config::Config, media};
 use anyhow::{Context, Result, ensure};
-use image::{RgbaImage, imageops};
+use image::{ImageDecoder, RgbaImage, imageops};
 use std::{
     fs::File,
     io::Read,
@@ -49,6 +49,12 @@ pub(crate) fn dimensions(path: &Path) -> Result<(u32, u32)> {
     Ok((w, h))
 }
 pub fn read(path: &Path) -> Result<RgbaImage> {
+    decode(path, false)
+}
+pub fn read_oriented(path: &Path) -> Result<RgbaImage> {
+    decode(path, true)
+}
+fn decode(path: &Path, orient: bool) -> Result<RgbaImage> {
     let size = dimensions(path)?;
     let mut reader = image::ImageReader::open(path)?;
     let mut limits = image::Limits::default();
@@ -56,14 +62,24 @@ pub fn read(path: &Path) -> Result<RgbaImage> {
     limits.max_image_height = Some(size.1);
     limits.max_alloc = Some(128 << 20);
     reader.limits(limits);
-    let mut frame = reader.decode()?.into_rgba8();
+    let mut decoder = reader.into_decoder()?;
     ensure!(
-        frame.dimensions() == size,
+        decoder.dimensions() == size,
         tr!(
             "File changed while reading",
             "Файл изменился во время чтения"
         )
     );
+    let orientation = if orient {
+        decoder.orientation().ok()
+    } else {
+        None
+    };
+    let mut img = image::DynamicImage::from_decoder(decoder)?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    let mut frame = img.into_rgba8();
     // Drop invisible RGB before resampling or converting to an opaque format.
     crate::editor::clear_transparent(&mut frame);
     Ok(frame)
@@ -153,6 +169,13 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
     if op == Digest {
         return digest(path).map(Output::Text);
     }
+    if op == Strip {
+        use crate::clips::process;
+        if process::clean_extension(path).is_some() {
+            return process::clean_copy(path, cfg, &process::Control::default()).map(Output::File);
+        }
+        return media::save_alpha(read_oriented(path)?, cfg).map(Output::File);
+    }
     let result = if matches!(op, JoinV | JoinH) {
         join(paths, op == JoinV)?
     } else {
@@ -228,7 +251,6 @@ pub fn apply(op: Operation, paths: &[PathBuf], cfg: &Config) -> Result<Output> {
                 }
             }
             Invert => imageops::invert(&mut frame),
-            Strip => {}
             _ => unreachable!(),
         }
         frame

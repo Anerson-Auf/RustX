@@ -28,6 +28,7 @@ impl Tag {
 }
 #[derive(Default)]
 pub struct Document {
+    pub stamp: Option<crate::batch::Stamp>,
     pub tags: Vec<Tag>,
     pub frame: Option<Arc<RenderImage>>,
     pub video: bool,
@@ -155,11 +156,17 @@ impl Document {
         out
     }
     pub fn open(path: &Path) -> Result<Self> {
+        Self::inspect(path, true)
+    }
+    pub fn inspect(path: &Path, preview: bool) -> Result<Self> {
         let meta = path
             .metadata()
             .context(tr!("Cannot open this file", "Не удалось открыть файл"))?;
         ensure!(meta.is_file(), tr!("Choose a file", "Выберите файл"));
-        let mut doc = Self::default();
+        let mut doc = Self {
+            stamp: Some(crate::batch::Stamp::from(&meta)),
+            ..Self::default()
+        };
         let file = tr!("File", "Файл");
         doc.push(
             file,
@@ -193,7 +200,7 @@ impl Document {
                     "Выберите изображение до 128 МиБ"
                 )
             );
-            doc.load_image(path)?;
+            doc.load_image(path, preview)?;
         }
         Ok(doc)
     }
@@ -223,7 +230,7 @@ impl Document {
             }
         }
     }
-    fn load_image(&mut self, path: &Path) -> Result<()> {
+    fn load_image(&mut self, path: &Path, preview: bool) -> Result<()> {
         let mut reader = ImageReader::open(path)?.with_guessed_format()?;
         let format = reader
             .format()
@@ -272,9 +279,11 @@ impl Document {
             ));
             return Ok(());
         }
-        let mut img = DynamicImage::from_decoder(decoder)?;
-        img.apply_orientation(orientation);
-        self.frame = Some(editor::render(img.into_rgba8()));
+        if preview {
+            let mut img = DynamicImage::from_decoder(decoder)?;
+            img.apply_orientation(orientation);
+            self.frame = Some(editor::render(img.into_rgba8()));
+        }
         Ok(())
     }
     fn exif(&mut self, bytes: Vec<u8>) {
@@ -475,6 +484,9 @@ mod tests {
                 .unwrap();
         }
         let source = fs::read(&file).unwrap();
+        let info = Document::inspect(&file, false).unwrap();
+        assert!(info.frame.is_none() && !info.video);
+        assert!(info.report("author").contains("Example"));
         let doc = Document::open(&file).unwrap();
         assert_eq!(doc.report("png author"), "PNG\tAuthor\tExample\n");
         assert!(doc.report("точка").contains("Location"));
@@ -516,6 +528,10 @@ mod tests {
         assert!(doc.report("exif").contains("Orientation"));
         let frame = doc.frame.unwrap();
         assert_eq!(rgba(&frame).unwrap().dimensions(), (3, 2));
+        assert_eq!(
+            crate::utilities::read_oriented(&file).unwrap().dimensions(),
+            (3, 2)
+        );
         let copy = dir.path().join("clean.png");
         fs::write(&copy, encode(&frame).unwrap().bytes).unwrap();
         let doc = Document::open(&copy).unwrap();
