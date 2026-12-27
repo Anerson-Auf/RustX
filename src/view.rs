@@ -1,5 +1,7 @@
 use super::*;
+pub(crate) mod countdown;
 mod desktop;
+mod encoder;
 mod index_panel;
 pub(crate) use index_panel::IndexPanel;
 #[cfg(feature = "visual-tests")]
@@ -1463,6 +1465,31 @@ impl Shell {
                     .child(options),
             );
         }
+        let mut delays = row().gap_1().flex_wrap();
+        for seconds in [0, 1, 2, 3, 5, 10] {
+            let name = if seconds == 0 {
+                tr!("Off", "Выкл.").to_owned()
+            } else {
+                tr_format!("{seconds} s", "{seconds} с")
+            };
+            delays = delays.child(chip(
+                cx,
+                ("record-delay", seconds as usize),
+                name,
+                cfg.record_delay_ms == seconds * 1000,
+                move |s, cx| {
+                    s.config.record_delay_ms = seconds * 1000;
+                    s.save(cx)
+                },
+            ));
+        }
+        let start = cfg.record_delay_ms as f64 / 1000.;
+        let label = if start == 0. {
+            tr!("Countdown", "Обратный отсчёт").to_owned()
+        } else {
+            tr_format!("Start in {start} s", "Старт через {start} с")
+        };
+        block = block.child(line().flex_wrap().child(label).child(delays));
         let mut options = row().gap_1().flex_wrap();
         for seconds in [0, 3, 5, 10, 30, 60] {
             let name = if seconds == 0 {
@@ -1490,7 +1517,9 @@ impl Shell {
                 cfg.record_ms as f64 / 1000.
             )
         };
-        block.child(line().flex_wrap().child(label).child(options))
+        block
+            .child(line().flex_wrap().child(label).child(options))
+            .child(self.encoder_settings(cx, None, cfg.encoding))
     }
     fn audio_settings(&self, cx: &Cx) -> Div {
         let c = &self.config;

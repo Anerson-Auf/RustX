@@ -166,6 +166,13 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut parts = parts_for(dir.path(), gif);
+        if audio {
+            parts.encoding = Encoding {
+                preset: Some(0),
+                rate: Some(Rate::Kbps(1800)),
+                aac: Some(96),
+            };
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let (events, stream) = async_channel::bounded(4);
         let handle = thread::spawn(move || {

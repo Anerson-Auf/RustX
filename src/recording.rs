@@ -1,3 +1,4 @@
+mod encoding;
 use crate::{
     Cx, Shell,
     config::Config,
@@ -6,6 +7,7 @@ use crate::{
     region::Remembered,
 };
 use anyhow::{Context, Result, ensure};
+pub use encoding::{Encoding, Rate};
 use std::{
     fs,
     io::Write,
@@ -128,6 +130,7 @@ impl Controls {
 
 struct Parts {
     first: Rect,
+    encoding: Encoding,
     dir: PathBuf,
     output: PathBuf,
     extension: &'static str,
@@ -147,6 +150,7 @@ impl Parts {
             .keep();
         Ok(Self {
             first,
+            encoding: cfg.encoding,
             dir,
             output,
             extension,
@@ -190,6 +194,7 @@ impl Parts {
                 input(area)?,
                 path,
                 Recording::canvas(self.first, area, self.extension == "gif"),
+                self.encoding,
                 self.extension == "gif",
                 audio,
                 remaining.as_millis() as u32,
@@ -391,6 +396,46 @@ impl Shell {
     }
 
     pub fn begin_recording(
+        &mut self,
+        area: Remembered,
+        plan: Arc<Config>,
+        gif: bool,
+        restore: bool,
+        cx: &mut Cx,
+    ) {
+        if plan.record_delay_ms == 0 {
+            return self.start_recording(area, plan, gif, restore, cx);
+        }
+        let (tx, rx) = async_channel::bounded(1);
+        self.countdown = Some(tx.clone());
+        self.busy = true;
+        self.message(tr!("Waiting to record…", "До начала записи…"), cx);
+        let countdown =
+            crate::view::countdown::wait(cx, area.rect, gif, plan.record_delay_ms, tx, rx);
+        cx.spawn(async move |weak, cx| {
+            let result = countdown.await;
+            let _ = weak.update(cx, move |s, cx| {
+                s.busy = false;
+                s.countdown = None;
+                if matches!(result, Ok(true)) {
+                    if native::hide(s.window) {
+                        native::minimize(s.window);
+                    }
+                    return s.start_recording(area, plan, gif, restore, cx);
+                }
+                if restore || result.is_err() {
+                    native::show(s.window);
+                }
+                match result {
+                    Err(error) => s.fail(error, cx),
+                    _ => s.message(tr!("Recording cancelled", "Запись отменена"), cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn start_recording(
         &mut self,
         area: Remembered,
         plan: Arc<Config>,

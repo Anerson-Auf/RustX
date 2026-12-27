@@ -265,6 +265,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
             view::exercise_photos(&window,&shell,cx).await;
         }
         view::exercise_popups(&shell,cx).await;
+        view::countdown::exercise(&shell,cx).await;
         view::exercise_monitor(cx).await;
         view::exercise_network(cx).await;
         view::pixels::exercise(cx).await;

@@ -92,6 +92,7 @@ struct Shell {
     last: Option<region::Remembered>,
     sources: Option<Vec<native::CaptureSource>>,
     recording: Option<recording::Controls>,
+    countdown: Option<async_channel::Sender<bool>>,
     series: Option<Arc<std::sync::atomic::AtomicBool>>,
     inputs: Vec<String>,
     keys: Option<native::Hotkeys>,
@@ -926,6 +927,14 @@ impl Shell {
         }
         let recording = jobs::Recorder::from_job(job);
         let video = recording.is_some();
+        if let Some(tx) = &self.countdown {
+            if matches!(job, "StopScreenRecording" | "AbortScreenRecording")
+                || recording.is_some_and(|r| !r.start_only)
+            {
+                let _ = tx.try_send(false);
+            }
+            return;
+        }
         if self.recording.is_some() && recording.is_some_and(|r| r.start_only) {
             return self.message(tr!("Already recording", "Уже идёт запись"), cx);
         }
@@ -1299,7 +1308,7 @@ impl Shell {
                 action,
                 plan.quick && !plan.review && review.is_none(),
                 plan.cursor,
-                plan.delay,
+                if video { 0 } else { plan.delay },
                 review,
                 region::EditorOptions {
                     last: self.last,
@@ -1689,7 +1698,7 @@ impl Shell {
         let Some(version) = self.update.clone() else {
             return;
         };
-        if self.recording.is_some() {
+        if self.recording.is_some() || self.countdown.is_some() {
             self.fail(
                 tr!("Finish recording first", "Сначала завершите запись"),
                 cx,
@@ -1910,6 +1919,7 @@ fn main() {
                         last: None,
                         sources: None,
                         recording: None,
+                        countdown: None,
                         series: None,
                         inputs: vec![],
                         keys: None,
@@ -1998,6 +2008,10 @@ fn main() {
                             }
                             if s.batch.as_ref().is_some_and(|q| q.active) {
                                 s.stop_batch(cx);
+                                return false;
+                            }
+                            if let Some(tx) = &s.countdown {
+                                let _ = tx.try_send(false);
                                 return false;
                             }
                             if s.recording.is_some() {

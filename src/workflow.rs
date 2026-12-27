@@ -76,6 +76,8 @@ pub struct Workflow {
     pub video_fps: Option<u8>,
     pub gif_fps: Option<u8>,
     pub record_ms: Option<u32>,
+    pub record_delay_ms: Option<u32>,
+    pub encoding: crate::recording::Encoding,
     pub output: Option<Output>,
     pub copy: Option<bool>,
     pub clipboard: Option<Clipboard>,
@@ -230,6 +232,19 @@ impl Workflow {
                 .as_f64()
                 .map(|n| n.clamp(0., 60.) as u32);
             flow.video_fps = c["ScreenRecordFPS"].as_u64().map(|v| v.clamp(1, 60) as u8);
+            flow.encoding = crate::recording::Encoding::from_sharex(&c["FFmpegOptions"]);
+            flow.record_delay_ms = c["ScreenRecordStartDelayEnabled"].as_bool().map(|enabled| {
+                if enabled {
+                    (1000.
+                        * c["ScreenRecordStartDelay"]
+                            .as_f64()
+                            .unwrap_or(3.)
+                            .clamp(0., 60.))
+                    .round() as u32
+                } else {
+                    0
+                }
+            });
             flow.gif_fps = c["GIFFPS"].as_u64().map(|v| v.clamp(1, 30) as u8);
             flow.record_ms = c["ScreenRecordFixedDuration"].as_bool().map(|fixed| {
                 if fixed {
@@ -373,6 +388,7 @@ impl Workflow {
             cfg.vision.clone_from(opt);
         }
         self.guides.apply(&mut cfg.guides);
+        self.encoding.apply(&mut cfg.encoding);
         if self.tool_layout.is_some() {
             cfg.tool_layout.clone_from(&self.tool_layout);
         }
@@ -401,6 +417,7 @@ impl Workflow {
             video_fps,
             gif_fps,
             record_ms,
+            record_delay_ms,
             copy,
             copy_url,
             clipboard_url,
@@ -473,6 +490,8 @@ impl Config {
             video_fps: self.video_fps,
             gif_fps: self.gif_fps,
             record_ms: self.record_ms,
+            record_delay_ms: self.record_delay_ms,
+            encoding: self.encoding,
             audio: self.audio.clone(),
             count: self.count,
             interval: self.interval,

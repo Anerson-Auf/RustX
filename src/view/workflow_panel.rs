@@ -134,9 +134,17 @@ impl Shell {
         if video {
             if recorder.is_some_and(|r| !r.gif) {
                 numbers!(video_fps, "MP4 · FPS", [15, 24, 30, 60], 1, "");
+                body = body.child(self.encoder_settings(cx, Some(i), applied.encoding));
             } else {
                 numbers!(gif_fps, "GIF · FPS", [5, 10, 15, 20], 1, "");
             }
+            numbers!(
+                record_delay_ms,
+                tr!("Start delay", "До начала записи"),
+                [0, 1000, 2000, 3000, 5000, 10000],
+                1000,
+                tr!(" s", " с")
+            );
             numbers!(
                 record_ms,
                 tr!("Stop after", "Остановить через"),
@@ -154,7 +162,11 @@ impl Shell {
             } else {
                 tr_format!("{} s", "{} с", applied.record_ms as f64 / 1000.)
             };
-            body = body.child(muted(format!("{fps} FPS · {stop}")));
+            let start = applied.record_delay_ms as f64 / 1000.;
+            body = body.child(muted(tr_format!(
+                "{fps} FPS · Start in {start} s · {stop}",
+                "{fps} FPS · Старт через {start} с · {stop}"
+            )));
         } else if !upload_only(&key.job) {
             if !sequence {
                 let mut buttons = row().flex_wrap().gap_1();
@@ -223,13 +235,6 @@ impl Shell {
             }
         }
         if !editor && !upload_only(&key.job) {
-            numbers!(
-                delay,
-                tr!("Delay", "Задержка"),
-                [0, 2, 5, 10],
-                1,
-                tr!(" s", " с")
-            );
             if video {
                 toggle_flow!(
                     record_cursor,
@@ -240,6 +245,13 @@ impl Shell {
                     tr!("Click highlights", "Подсветка кликов")
                 );
             } else {
+                numbers!(
+                    delay,
+                    tr!("Delay", "Задержка"),
+                    [0, 2, 5, 10],
+                    1,
+                    tr!(" s", " с")
+                );
                 toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
             }
             if key.job == "RectangleTransparent" {

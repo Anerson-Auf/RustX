@@ -306,6 +306,8 @@ pub struct Config {
     pub video_fps: u8,
     pub gif_fps: u8,
     pub record_ms: u32,
+    pub record_delay_ms: u32,
+    pub encoding: crate::recording::Encoding,
     pub quick: bool,
     pub count: u8,
     pub interval: f64,
@@ -367,6 +369,8 @@ impl Default for Config {
             video_fps: 30,
             gif_fps: 10,
             record_ms: 0,
+            record_delay_ms: 0,
+            encoding: Default::default(),
             quick: false,
             count: 5,
             interval: 3.0,
@@ -1947,6 +1951,55 @@ mod tests {
         let (restored, _) = Config::default().import(&path).unwrap();
         assert_eq!(restored.profiles[0].0, cfg.profiles[3].0);
     }
+    #[test]
+    fn recorder_countdown_and_encoding_follow_shortcut_inheritance() {
+        use crate::recording::Rate;
+        let defaults = json!({"DefaultTaskSettings":{"CaptureSettings":{
+            "ScreenshotDelay":8,"ScreenRecordStartDelayEnabled":true,"ScreenRecordStartDelay":2.375,
+            "FFmpegOptions":{"VideoCodec":"libx264","x264_Preset":3,"x264_CRF":24,"AAC_Bitrate":192}
+        }}});
+        let mut hotkeys = Vec::new();
+        for (i, (inherit, enabled, seconds)) in [
+            (true, false, 1.),
+            (false, false, 10.),
+            (false, true, 0.5),
+            (false, true, 200.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            hotkeys.push(json!({"HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},"TaskSettings":{
+                "Job":"ScreenRecorder","UseDefaultCaptureSettings":inherit,
+                "CaptureSettings":{"ScreenRecordStartDelayEnabled":enabled,"ScreenRecordStartDelay":seconds,
+                    "FFmpegOptions":{"x264_Use_Bitrate":true,"x264_Bitrate":8000}}
+            }}));
+        }
+        let (cfg, _) = Config::default()
+            .merge(vec![defaults, json!({"Hotkeys":hotkeys})])
+            .unwrap();
+        let cfg: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!((cfg.delay, cfg.record_delay_ms), (8, 2375));
+        for (i, expected) in [2375, 0, 500, 60_000].into_iter().enumerate() {
+            let plan = cfg.snapshot(Some(&cfg.keys[i]));
+            assert_eq!(plan.record_delay_ms, expected);
+            assert_eq!(plan.encoding.preset_name(), "faster");
+            assert_eq!(plan.encoding.audio_rate(), 192);
+            assert_eq!(
+                plan.encoding.video_rate(),
+                if i == 0 {
+                    Rate::Crf(24)
+                } else {
+                    Rate::Kbps(8000)
+                }
+            );
+        }
+        let old: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.record_delay_ms, 0);
+        assert_eq!(old.encoding.video_rate(), Rate::Crf(20));
+        let enabled = json!({"DefaultTaskSettings":{"CaptureSettings":{"ScreenRecordStartDelayEnabled":true}}});
+        assert_eq!(old.merge(vec![enabled]).unwrap().0.record_delay_ms, 3000);
+    }
+
     #[test]
     fn recorder_limits_ignore_external_commands_and_inputs() {
         let doc = json!({"DefaultTaskSettings":{"CaptureSettings":{

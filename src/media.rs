@@ -306,6 +306,7 @@ impl Recording {
         mut cmd: Command,
         path: PathBuf,
         filter: String,
+        encoding: crate::recording::Encoding,
         gif: bool,
         audio: bool,
         limit: u32,
@@ -314,25 +315,20 @@ impl Recording {
             cmd.args(["-t", &format!("{:.3}", limit.min(3_600_000) as f64 / 1000.)]);
         }
         if audio && !gif {
-            cmd.args([
-                "-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "128k",
-            ]);
+            cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac"]);
         } else {
             cmd.arg("-an");
         }
         cmd.args(["-threads", "2", "-filter_threads", "1"]);
         cmd.arg("-vf").arg(filter);
         if !gif {
+            encoding.configure(&mut cmd, audio);
             cmd.args([
                 "-c:v",
                 "libx264",
                 // Keep decode and presentation timestamps aligned at pause boundaries.
                 "-bf",
                 "0",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
                 "-pix_fmt",
                 "yuv420p",
                 "-movflags",
@@ -606,6 +602,7 @@ mod tests {
                 cmd,
                 path,
                 Recording::canvas(first, first, gif),
+                Default::default(),
                 gif,
                 audio,
                 if gif { 1000 } else { 0 },
