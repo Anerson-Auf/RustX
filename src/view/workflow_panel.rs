@@ -369,6 +369,7 @@ impl Shell {
         ) {
             body = body.child(self.clipboard_url_options(cx, Some(i)));
         }
+        body = body.child(self.files_button(file_form::Scope::Shortcut(i), cx));
         if !editor && !sequence {
             body = body.child(title(tr!("After upload", "После загрузки")).mt_3());
             toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));

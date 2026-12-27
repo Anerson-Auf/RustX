@@ -273,6 +273,13 @@ impl Shell {
                 .child(icon(I::Server))
                 .child(div().truncate().child(server.clone())),
             )
+            .child(tool(
+                cx,
+                ("watch-files", i),
+                tr!("File rules", "Правила файлов"),
+                I::Settings2,
+                move |s, cx| s.open_files(file_form::Scope::Folder(i), cx),
+            ))
             .when(r.server.is_some(), |row| {
                 row.child(btn(
                     cx,
@@ -300,8 +307,8 @@ impl Shell {
             let msg = if enable {
                 let mask = &r.mask;
                 tr_format!(
-                    "Send new files matching {mask} to {server} without asking?",
-                    "Отправлять новые файлы по маске {mask} на {server} без запроса?"
+                    "Send new files matching {mask} to {server} automatically? Matching names can overwrite remote files.",
+                    "Отправлять файлы по маске {mask} на {server} автоматически? При совпадении имён возможна перезапись."
                 )
             } else {
                 tr!(

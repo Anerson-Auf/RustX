@@ -1,5 +1,7 @@
 use super::*;
 mod download_form;
+mod file_form;
+pub(crate) use file_form::FileForm;
 mod guide_settings;
 pub(crate) use download_form::DownloadForm;
 mod links_panel;
@@ -1364,6 +1366,9 @@ impl Shell {
             ))
     }
     fn settings(&self, cx: &Cx, narrow: bool) -> Div {
+        if let Some(form) = &self.file_form {
+            return form.panel(&self.config, cx);
+        }
         if self.inbox.page {
             return self.folder_panel(cx);
         }
@@ -1614,6 +1619,7 @@ impl Shell {
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
             .child(self.clipboard_url_options(cx, None))
+            .child(self.files_button(file_form::Scope::Global, cx))
             .child(
                 line()
                     .child(tr!("Watch folders", "Отслеживаемые папки"))
@@ -1958,6 +1964,9 @@ impl Render for Shell {
         if let Some(form) = &mut self.download {
             form.prepare(w, cx)
         }
+        if let Some(form) = &mut self.file_form {
+            form.prepare(w, cx)
+        }
         let compact =
             w.viewport_size().width < px(if self.recording.is_some() { 810. } else { 705. });
         let mut nav = row().px_3().py_2().gap_1();
@@ -1970,6 +1979,15 @@ impl Render for Shell {
             nav = nav.child(
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
+                        if s.file_form.as_ref().is_some_and(|f| f.dirty(cx)) {
+                            return s.message(
+                                tr!(
+                                    "Save file rules or press Esc first",
+                                    "Сохраните правила или нажмите Esc"
+                                ),
+                                cx,
+                            );
+                        }
                         if s.download.as_ref().is_some_and(|d| d.active()) {
                             return s.message(
                                 tr!(
@@ -1990,6 +2008,7 @@ impl Render for Shell {
                             );
                         }
                         s.batch = None;
+                        s.file_form = None;
                         s.inbox.leave();
                         s.guide_settings = false;
                         s.link_settings = false;
@@ -2225,7 +2244,12 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.prompt.is_some() || s.sheet.is_some() || s.download.is_some() || s.inbox.page {
+                if s.prompt.is_some()
+                    || s.sheet.is_some()
+                    || s.download.is_some()
+                    || s.inbox.page
+                    || s.file_form.is_some()
+                {
                     return;
                 }
                 if s.editing.is_some() {
@@ -2296,6 +2320,15 @@ impl Render for Shell {
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.file_form.is_some() => {
+                        s.file_form = None;
+                        w.focus(&s.focus, cx);
+                        s.message("", cx)
+                    }
+                    "s" if s.file_form.is_some() && e.keystroke.modifiers.control => {
+                        s.apply_files(cx)
+                    }
+                    _ if s.file_form.is_some() && e.keystroke.key != "tab" => {}
                     "escape" if s.inbox.page && s.page == Page::Settings => {
                         if s.inbox.filter.take().is_none() && s.inbox.confirm.take().is_none() {
                             s.inbox.leave()

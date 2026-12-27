@@ -106,6 +106,7 @@ struct Shell {
     sheet: Option<links::Sheet>,
     last_link: Option<Arc<links::Link>>,
     link_settings: bool,
+    file_form: Option<view::FileForm>,
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
@@ -836,6 +837,19 @@ impl Shell {
             );
             return;
         }
+        if self.file_form.as_ref().is_some_and(|f| f.dirty(cx)) {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.message(
+                tr!(
+                    "Save file rules or press Esc first",
+                    "Сохраните правила или нажмите Esc"
+                ),
+                cx,
+            );
+        }
+        self.file_form = None;
         self.sheet = None;
         self.download = None;
         self.inbox.leave();
@@ -1651,6 +1665,7 @@ fn main() {
                         sheet: None,
                         last_link: None,
                         link_settings: false,
+                        file_form: None,
                         open_profile: None,
                         new_server: false,
                         review: None,
