@@ -53,6 +53,8 @@ pub const GROUPS: [&[&str]; 5] = [
         "ImageThumbnailer",
         "StripMetadata",
         "HashCheck",
+        "VideoTrimmer",
+        "AnimatedGifTrimmer",
         "VideoThumbnailer",
         "VideoConverter",
         "GifConverter",
@@ -141,7 +143,6 @@ pub fn utility(name: &str) -> Option<Operation> {
         "ImageThumbnailer" => Operation::Small,
         "StripMetadata" => Operation::Strip,
         "HashCheck" => Operation::Digest,
-        "VideoThumbnailer" => Operation::Clip(Clip::new(Format::Frame, "0", "").ok()?),
         "VideoConverter" => Operation::Clip(Clip::new(Format::Mp4, "0", "").ok()?),
         "GifConverter" => Operation::Clip(Clip::new(Format::Gif, "0", "").ok()?),
         _ => return None,
@@ -179,7 +180,10 @@ mod tests {
             }
         }
         for &name in GROUPS[3] {
-            assert!(utility(name).is_some())
+            assert!(
+                utility(name).is_some() || crate::clips::timeline::Action::parse(name).is_some()
+            );
+            assert_eq!(imported(name), Some(name))
         }
     }
 }

@@ -115,6 +115,7 @@ struct Shell {
     review: Option<transfer::Review>,
     batch: Option<batch::Queue>,
     new_template: Option<view::Template>,
+    trim: Option<view::Trim>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
 impl Shell {
@@ -129,6 +130,10 @@ impl Shell {
         cx.notify()
     }
     fn save(&mut self, cx: &mut Cx) {
+        if cfg!(feature = "visual-tests") {
+            cx.notify();
+            return;
+        }
         if self.locked {
             self.fail(
                 tr!(
@@ -825,6 +830,18 @@ impl Shell {
         {
             return self.recording_action(job, cx);
         }
+        if self.trim.is_some() && !matches!(job, "Restore" | "OpenMainWindow") {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.message(
+                tr!(
+                    "Finish trimming or press Esc",
+                    "Завершите обрезку или нажмите Esc"
+                ),
+                cx,
+            );
+        }
         if matches!(job, "Restore" | "OpenMainWindow") {
             native::show(self.window);
             return;
@@ -880,6 +897,12 @@ impl Shell {
                 cx,
             );
             return;
+        }
+        if let Some(action) = clips::timeline::Action::parse(job) {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.pick_trim(action, plan, cx);
         }
         if let Some(op) = jobs::utility(job) {
             native::show(self.window);
@@ -1680,6 +1703,7 @@ fn main() {
                         review: None,
                         batch: None,
                         new_template: None,
+                        trim: None,
                         clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {

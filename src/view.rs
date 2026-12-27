@@ -5,6 +5,10 @@ pub(crate) use file_form::FileForm;
 mod guide_settings;
 pub(crate) use download_form::DownloadForm;
 mod click_settings;
+mod trim;
+pub(crate) use trim::Trim;
+#[cfg(feature = "visual-tests")]
+pub(crate) use trim::exercise_export;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
@@ -163,7 +167,9 @@ fn label(job: &str) -> &'static str {
         "ImageCombiner" => tr!("Stack images", "Склеить вертикально"),
         "ImageConverter" => tr!("Convert image", "Конвертировать фото"),
         "ImageThumbnailer" => tr!("Create thumbnail", "Создать миниатюру"),
-        "VideoThumbnailer" => tr!("First video frame", "Первый кадр видео"),
+        "VideoThumbnailer" => tr!("Contact sheet", "Лист кадров"),
+        "VideoTrimmer" => tr!("Trim video", "Обрезать видео"),
+        "AnimatedGifTrimmer" => tr!("Trim GIF", "Обрезать GIF"),
         "VideoConverter" => tr!("Convert to MP4", "Конвертировать в MP4"),
         "GifConverter" => tr!("Convert to GIF", "Конвертировать в GIF"),
         "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
@@ -541,7 +547,30 @@ impl Shell {
                     .text_color(rgb(ORANGE)),
                 )
             }
-            if !video {
+            if video {
+                let path = item.path.clone();
+                r = r.child(tool(
+                    cx,
+                    ("trim-history", i),
+                    tr!("Trim or crop a copy", "Обрезать копию"),
+                    I::Scissors,
+                    move |s, cx| {
+                        let gif = path
+                            .extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("gif"));
+                        s.load_trim(
+                            path.clone(),
+                            if gif {
+                                clips::timeline::Action::Gif
+                            } else {
+                                clips::timeline::Action::Video
+                            },
+                            s.config.snapshot(None),
+                            cx,
+                        );
+                    },
+                ));
+            } else {
                 r = r.child(tool(
                     cx,
                     ("pin-history", i),
@@ -975,6 +1004,26 @@ impl Shell {
                 "Effects open a preview. The tools below save local copies.",
                 "Эффекты открываются в редакторе. Инструменты ниже сохраняют локальные копии."
             )));
+        let mut tools = row().flex_wrap().gap_1();
+        for (job, icon) in [
+            ("VideoTrimmer", I::Scissors),
+            ("AnimatedGifTrimmer", I::Image),
+            ("VideoThumbnailer", I::Grid2x2),
+        ] {
+            tools = tools.child(
+                btn(cx, job, label(job), icon, move |s, cx| {
+                    s.capture(job, None, cx)
+                })
+                .bg(rgb(PANEL))
+                .text_color(rgb(TEXT)),
+            );
+        }
+        content = content.child(
+            col()
+                .gap_1()
+                .child(muted(tr!("Video and GIF", "Видео и GIF")))
+                .child(tools),
+        );
         for (group, ops) in [
             (
                 tr!("Size and format", "Размер и формат"),
@@ -2255,7 +2304,10 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = if let Some(prompt) = &mut self.prompt {
+        let body = if let Some(t) = &self.trim {
+            nav = t.header(cx);
+            t.body(w, cx)
+        } else if let Some(prompt) = &mut self.prompt {
             nav = row()
                 .px_5()
                 .py_2()
@@ -2277,7 +2329,9 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if self.inbox.sending {
+            if let Some(t) = &self.trim {
+                t.hint().into()
+            } else if self.inbox.sending {
                 tr!(
                     "Uploading a new file from a watched folder",
                     "Отправка файла из отслеживаемой папки"
@@ -2312,7 +2366,8 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.prompt.is_some()
+                if s.trim.is_some()
+                    || s.prompt.is_some()
                     || s.sheet.is_some()
                     || s.download.is_some()
                     || s.inbox.page
@@ -2376,12 +2431,31 @@ impl Render for Shell {
                     .as_str()
                 {
                     "sxcu" | "sxb" | "json" => s.import(p, cx),
+                    "mp4" | "gif" | "mkv" | "webm" | "avi" | "mov" if s.page == Page::Tools => {
+                        let gif = p.extension().is_some_and(|v| v.eq_ignore_ascii_case("gif"));
+                        s.load_trim(
+                            p,
+                            if gif {
+                                clips::timeline::Action::Gif
+                            } else {
+                                clips::timeline::Action::Video
+                            },
+                            s.config.snapshot(None),
+                            cx,
+                        );
+                    }
                     _ if batch::picture(&p) => s.edit(p, cx),
                     _ => s.review_files(vec![p], s.config.snapshot(None), cx),
                 }
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    key if s.trim.is_some() && key != "tab" => {
+                        s.trim_key(key, e.keystroke.modifiers.shift, cx);
+                        if s.trim.is_none() {
+                            w.focus(&s.focus, cx);
+                        }
+                    }
                     "escape" if s.prompt.is_some() => {
                         s.cancel_prompt(cx);
                         w.focus(&s.focus, cx);
@@ -2494,7 +2568,8 @@ impl Render for Shell {
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
                     .when(
-                        !self.inbox.page
+                        self.trim.is_none()
+                            && !self.inbox.page
                             && self.sheet.is_none()
                             && self.download.is_none()
                             && self.batch.is_none()
