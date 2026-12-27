@@ -141,9 +141,13 @@ Use `$filename` for the source name without its extension and `$index` for the f
 
 **Give each shortcut its own settings.** In **Settings**, click the sliders beside a shortcut. For example, use one region shortcut to copy a screenshot without writing a file. Use another to open the editor, save a PNG and copy its path. Set **Default** on any option to follow future changes to the global settings.
 
+**Send screenshots and recordings to different servers.** Open **Destinations** beside the shortcut name. Pick an image server, then select **Files & recordings** and choose where GIFs and MP4s should go. **No server** leaves that type unassigned. For an older import with a single server, set the three destinations here or import the original ShareX folder again. [How RustX reads ShareX destinations](docs/sharex.md#shortcut-destinations)
+
 <details><summary>View shortcut settings</summary>
 
 <img src="docs/readme/workflow.png" alt="Capture options for a single keyboard shortcut" width="100%">
+
+<img src="docs/readme/routes.png" alt="Separate image, recording and text servers for the same region shortcut" width="100%">
 
 </details>
 

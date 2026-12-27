@@ -15,7 +15,15 @@ Identical profiles are merged. Empty endpoints are skipped without shifting late
 
 Hover over the status line to read the full import report. The skipped count includes individual settings as well as profiles and shortcuts. For example, two blank uploader endpoints and a Bitly selection without an access token count as three skips even when every shortcut imports successfully. The report lists categories without including credential values or URLs.
 
-A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts that require a skipped uploader are skipped too. Local window and display tools ignore uploader overrides.
+A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. Named and numeric `DestinationType` flags survive export. In a backup, an invalid destination index leaves that destination unassigned. Capture, clipboard and file shortcuts can keep their other destinations. A text-only upload or URL shortening shortcut with an unavailable override is skipped. Local window and display tools ignore uploader overrides.
+
+## Shortcut destinations
+
+Open **Settings → Shortcuts**, choose the settings icon beside the shortcut, then **Destinations**. Select **Images**, **Files & recordings** or **Text**. Choosing a server stores the three displayed destinations for this shortcut. **No server** leaves that type unassigned. **Reset all to defaults** follows the current global settings again. Changing destinations turns off automatic uploads.
+
+An imported region shortcut can use separate accounts for images and recordings. Choosing G or V in the region editor uses the file destination. An omitted destination in a partial task reads the corresponding default provider during import. If an explicit selection is unavailable, choose a compatible profile in **Destinations**. A shortcut imported before v0.1.40 may have a single server override. Import the original settings folder again or set the three destinations manually to restore separate routes.
+
+RustX reads the named destination fields and the numeric values in ShareX 14–22 settings with an `ApplicationVersion` or `Version` string. The numbers vary across releases. Compare the [20.2 definitions](https://github.com/ShareX/ShareX/blob/v20.2.0/ShareX.UploadersLib/Enums.cs) with [22.5](https://github.com/ShareX/ShareX/blob/v22.5.0/ShareX.UploadersLib/Enums.cs). Numeric destinations without a recognized version stay unassigned. Recognizing a provider name does not add support for its API.
 
 ## Desktop tools
 
@@ -248,7 +256,7 @@ Depth 1 lists the root's immediate children. Depth 0 follows all levels up to th
 
 Open **Settings → File rules** for the defaults. A shortcut or watched folder can have its own rules. **Use defaults** removes local overrides when you save. Ctrl + S saves the panel and Esc discards edits. Changing the global rules switches automatic folders back to review. Changing a folder's rules does the same for that folder.
 
-**Destinations.** RustX imports `AdvancedSettings.ImageExtensions` and `TextExtensions`, including empty arrays. A shortcut with `UseDefaultAdvancedSettings` follows the global lists. Use up to 128 extensions per list, separated by spaces or commas. `svg`, `.SVG` and `*.svg` match the same suffix. The image list wins on overlap. Files with other extensions use the file server. A missing image or text server falls back to the file server. Check each server in the queue.
+**Destinations.** RustX imports `AdvancedSettings.ImageExtensions` and `TextExtensions`, including empty arrays. A shortcut with `UseDefaultAdvancedSettings` follows the global lists. Use up to 128 extensions per list, separated by spaces or commas. `svg`, `.SVG` and `*.svg` match the same suffix. The image list wins on overlap. Files with other extensions use the file server. The default queue can use the file server when the image or text server is unset. An explicit missing destination in a shortcut, a watch rule with separate routes or an imported default stays unassigned. Check each server in the queue.
 
 An FTP account override applies to FTP destinations. A custom uploader override applies to custom destinations. For example, a single shortcut can send images to a second custom HTTP server, files to a second FTP account and text to Hastebin. Import the application, shortcut and uploader settings together so RustX can resolve each account.
 
