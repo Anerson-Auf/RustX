@@ -1,4 +1,4 @@
-use super::{Profile, Reply, RequestValues, extract, xml};
+use super::{Dialog, Profile, Reply, RequestValues, extract, json_path::select as field, xml};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
@@ -6,6 +6,7 @@ use serde_json::Value;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Format {
     Plain,
+    RequestUrl,
     Json,
     Xml,
     Link,
@@ -148,15 +149,36 @@ impl Reader<'_> {
         }
         Ok(())
     }
+    fn variable(&self, s: &str) -> Result<String> {
+        if !matches!(self.format, Format::RequestUrl | Format::Link) {
+            return Ok(s.to_owned());
+        }
+        let literal = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
+        let escaped = s.bytes().filter(|&b| !literal(b)).count();
+        let len = s.len() + escaped * 2;
+        ensure!(len <= self.remaining.min(self.values.remaining), large());
+        let mut result = String::with_capacity(len);
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        for b in s.bytes() {
+            if literal(b) {
+                result.push(char::from(b));
+            } else {
+                result.push('%');
+                result.push(char::from(HEX[usize::from(b >> 4)]));
+                result.push(char::from(HEX[usize::from(b & 15)]));
+            }
+        }
+        Ok(result)
+    }
     fn call(&self, kind: &str, mut args: Vec<String>) -> Result<String> {
         let kind = kind.to_ascii_lowercase();
         let kind = kind.as_str();
         match (kind, args.as_slice()) {
             ("input", []) if self.format != Format::Error => {
-                return Ok(self.values.input.to_owned());
+                return self.variable(self.values.input);
             }
             ("filename", []) if self.format != Format::Error => {
-                return Ok(self.values.name.to_owned());
+                return self.variable(self.values.name);
             }
             ("base64", [value]) => {
                 ensure!(value.len().div_ceil(3) * 4 <= self.remaining, large());
@@ -169,15 +191,25 @@ impl Reader<'_> {
             ("select", [_, ..]) | ("inputbox" | "prompt", [] | [_] | [_, _])
                 if self.format != Format::Error =>
             {
+                return self.values.session.ask(
+                    if kind == "select" {
+                        Dialog::Select
+                    } else {
+                        Dialog::Input
+                    },
+                    args,
+                    self.response.is_some(),
+                );
+            }
+            ("outputbox", [text] | [_, text]) if self.format != Format::Error => {
+                if text.is_empty() {
+                    return Ok(String::new());
+                }
                 return self
                     .values
                     .session
-                    .ask(kind == "select", args, self.response.is_some());
+                    .ask(Dialog::Output, args, self.response.is_some());
             }
-            ("outputbox", _) => bail!(tr!(
-                "This profile requires a ShareX dialog",
-                "Профилю требуется диалог ShareX"
-            )),
             _ => {}
         }
         let (p, r) = self.response.context(invalid())?;
@@ -279,7 +311,16 @@ fn legacy(s: &str) -> Option<(&str, Vec<String>, usize)> {
         .map(|&kind| (kind, vec![], end + 1));
     };
     let kind = *[
-        "xml", "json", "header", "regex", "prompt", "inputbox", "base64", "random", "select",
+        "xml",
+        "json",
+        "header",
+        "regex",
+        "prompt",
+        "inputbox",
+        "base64",
+        "random",
+        "select",
+        "outputbox",
     ]
     .iter()
     .find(|k| kind.eq_ignore_ascii_case(k))?;
@@ -330,46 +371,6 @@ fn parse_json(text: &str) -> Result<Value> {
         .context(tr!("Expected JSON", "Ожидался JSON"))
 }
 
-fn field(mut node: &Value, path: &str) -> Result<String> {
-    let missing = tr!(
-        "No value at that JSON path",
-        "Нет значения по этому JSON-пути"
-    );
-    let mut s = path.trim().strip_prefix('$').unwrap_or(path.trim());
-    let mut depth = 0;
-    while !s.is_empty() {
-        depth += 1;
-        ensure!(depth <= 64, missing);
-        s = s.strip_prefix('.').unwrap_or(s);
-        let token;
-        if let Some(tail) = s.strip_prefix('[') {
-            if let Some(quote @ ('\'' | '"')) = tail.chars().next() {
-                let (key, next) = tail[1..].split_once(quote).context(missing)?;
-                token = key;
-                s = next.strip_prefix(']').context(missing)?;
-            } else {
-                (token, s) = tail.split_once(']').context(missing)?;
-            }
-        } else {
-            let end = s.find(['.', '[']).unwrap_or(s.len());
-            ensure!(end > 0, missing);
-            (token, s) = s.split_at(end);
-        }
-        node = if node.is_array() {
-            node.get(token.parse::<usize>().ok().context(missing)?)
-        } else {
-            node.get(token)
-        }
-        .context(missing)?;
-        ensure!(s.is_empty() || s.starts_with(['.', '[']), missing);
-    }
-    match node {
-        Value::String(s) => Ok(s.to_owned()),
-        Value::Number(n) => Ok(n.to_string()),
-        Value::Bool(v) => Ok(v.to_string()),
-        _ => bail!(missing),
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,6 +443,79 @@ mod tests {
                 .is_err()
         );
         assert!(v.substitute("{inputbox:Title}").is_err());
+    }
+    #[test]
+    fn url_substitutions_match_sharex_utf8_escaping() {
+        let mut vars = values("a&admin=true#привет +~");
+        vars.name = "photo + #1.png";
+        let target = expand(
+            &vars,
+            None,
+            "https://demo.invalid/{filename}?text={input}",
+            Format::RequestUrl,
+        )
+        .unwrap();
+        assert_eq!(
+            target,
+            "https://demo.invalid/photo%20%2B%20%231.png?text=a%26admin%3Dtrue%23%D0%BF%D1%80%D0%B8%D0%B2%D0%B5%D1%82%20%2B~"
+        );
+        assert_eq!(
+            reqwest::Url::parse(&target).unwrap().query_pairs().count(),
+            1
+        );
+        assert_eq!(vars.substitute("{input}").unwrap(), vars.input);
+        let headers = Default::default();
+        let reply = Reply {
+            text: "",
+            headers: &headers,
+            url: "https://demo.invalid/",
+        };
+        let profile = Profile(json!({}));
+        assert_eq!(
+            expand(
+                &vars,
+                Some((&profile, &reply)),
+                "https://demo.invalid/$filename$",
+                Format::Link
+            )
+            .unwrap(),
+            "https://demo.invalid/photo%20%2B%20%231.png"
+        );
+    }
+    #[test]
+    fn output_is_displayed_once_and_never_substituted() {
+        let (sender, rx) = async_channel::bounded(1);
+        let session = crate::upload::Session {
+            questions: Some(sender),
+        };
+        let worker = std::thread::spawn(move || {
+            let vars = RequestValues {
+                session: &session,
+                ..values("example")
+            };
+            let headers = Default::default();
+            let reply = Reply {
+                text: r#"{"message":"{inputbox}","files":[{"type":"full","url":"https://demo.invalid/1"}]}"#,
+                headers: &headers,
+                url: "https://demo.invalid/",
+            };
+            let profile = Profile(json!({}));
+            expand(
+                &vars,
+                Some((&profile, &reply)),
+                "{outputbox:Status|{json:message}}{json:files[?(@.type=='full')].url}",
+                Format::Link,
+            )
+        });
+        let q = rx.recv_blocking().unwrap();
+        assert!(q.dialog == Dialog::Output && q.after_send);
+        assert_eq!(q.args, ["Status", "{inputbox}"]);
+        q.reply.send("ignored".into()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap(), "https://demo.invalid/1");
+        assert!(rx.try_recv().is_err());
+        let mut vars = values("hello");
+        assert!(vars.substitute("{outputbox:review}").is_err());
+        assert_eq!(vars.substitute("{outputbox:}safe").unwrap(), "safe");
     }
     #[test]
     fn classic_uploader_templates() {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::upload::{Question, Session};
+use crate::upload::{Dialog, Question, Session};
 use component::input::{Textarea, TextareaState};
 
 pub(crate) struct Prompt {
@@ -43,7 +43,9 @@ impl Shell {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
-        let answer = if let Some(i) = choice {
+        let answer = if prompt.question.dialog == Dialog::Output {
+            Some(String::new())
+        } else if let Some(i) = choice {
             prompt.question.args.get(i).cloned()
         } else {
             prompt
@@ -60,12 +62,17 @@ impl Shell {
 
 impl Prompt {
     pub(super) fn panel(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
+        let output = self.question.dialog == Dialog::Output;
         let mut panel = col()
             .flex_1()
             .gap_2()
             .child(
                 row()
-                    .child(title(tr!("Uploader prompt", "Запрос профиля")))
+                    .child(title(if output {
+                        tr!("Uploader message", "Сообщение профиля")
+                    } else {
+                        tr!("Uploader prompt", "Запрос профиля")
+                    }))
                     .child(div().flex_1().truncate().child(self.host.clone()))
                     .child(btn(
                         cx,
@@ -78,7 +85,19 @@ impl Prompt {
                         },
                     )),
             )
-            .child(muted(if self.question.after_send {
+            .child(muted(if output {
+                if self.question.after_send {
+                    tr!(
+                        "Already sent · Continue to finish reading the response",
+                        "Уже отправлено · Продолжить обработку ответа"
+                    )
+                } else {
+                    tr!(
+                        "Before upload · Continue to send or cancel to stop",
+                        "До отправки · Продолжите для отправки или отмените"
+                    )
+                }
+            } else if self.question.after_send {
                 tr!(
                     "Already sent · This choice formats the returned link",
                     "Уже отправлено · Выбор влияет на полученную ссылку"
@@ -89,7 +108,46 @@ impl Prompt {
                     "Значение уйдёт на сервер. Не вводите пароли."
                 )
             }));
-        if self.question.select {
+        if output {
+            let args = &self.question.args;
+            let message = args.last().cloned().unwrap_or_default();
+            if args.len() == 2 && !args[0].is_empty() {
+                panel = panel.child(title(args[0].clone()).truncate());
+            }
+            panel = panel
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .id("output-box")
+                        .bg(rgb(PANEL))
+                        .rounded_md()
+                        .p_3()
+                        .overflow_y_scroll()
+                        .child(message.clone()),
+                )
+                .child(
+                    row()
+                        .child(btn(
+                            cx,
+                            "output-copy",
+                            tr!("Copy message", "Скопировать сообщение"),
+                            I::Copy,
+                            move |s, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(message.clone()));
+                                s.message(tr!("Message copied", "Сообщение скопировано"), cx);
+                            },
+                        ))
+                        .child(div().flex_1())
+                        .child(primary(btn(
+                            cx,
+                            "output-ok",
+                            tr!("Continue", "Продолжить"),
+                            I::Check,
+                            |s, cx| s.answer(None, cx),
+                        ))),
+                );
+        } else if self.question.dialog == Dialog::Select {
             let mut list = col()
                 .flex_1()
                 .id("upload-options")
@@ -143,16 +201,33 @@ impl Prompt {
         panel
     }
     #[cfg(feature = "visual-tests")]
-    pub(crate) fn demo(select: bool) -> Self {
+    pub(crate) fn demo(name: &str) -> Self {
+        let select = name == "options";
+        let output = name == "output-box";
         let (reply, _) = std::sync::mpsc::sync_channel(1);
         Self {
             host: "https://upload.example.org".into(),
             input: None,
             question: Question {
                 reply,
-                select,
-                after_send: select,
-                args: if select {
+                dialog: if output {
+                    Dialog::Output
+                } else if select {
+                    Dialog::Select
+                } else {
+                    Dialog::Input
+                },
+                after_send: select || output,
+                args: if output {
+                    vec![
+                        tr!("File received", "Файл получен").into(),
+                        tr!(
+                            "The upload will expire in 24 hours.",
+                            "Загрузка будет удалена через 24 часа."
+                        )
+                        .into(),
+                    ]
+                } else if select {
                     vec![
                         "cdn.example.org".into(),
                         "i.example.org".into(),

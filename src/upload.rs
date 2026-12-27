@@ -1,4 +1,5 @@
 mod expressions;
+mod json_path;
 mod xml;
 use crate::config::Profile;
 use anyhow::{Context, Result, bail, ensure};
@@ -252,9 +253,15 @@ pub fn preview(p: &Profile, sample: &str) -> Result<Uploaded> {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dialog {
+    Input,
+    Select,
+    Output,
+}
 pub struct Question {
     pub args: Vec<String>,
-    pub select: bool,
+    pub dialog: Dialog,
     pub after_send: bool,
     pub reply: std::sync::mpsc::SyncSender<String>,
 }
@@ -265,10 +272,15 @@ pub struct Session {
 }
 
 impl Session {
-    fn ask(&self, select: bool, args: Vec<String>, after_send: bool) -> Result<String> {
+    fn ask(&self, dialog: Dialog, args: Vec<String>, after_send: bool) -> Result<String> {
+        let output = dialog == Dialog::Output;
         ensure!(
-            args.iter().all(|arg| arg.len() <= 4096),
-            tr!("Prompt value exceeds 4 KB", "Значение диалога больше 4 КБ")
+            args.iter()
+                .all(|arg| arg.len() <= if output { 65536 } else { 4096 }),
+            tr!(
+                "Uploader dialog text is too long",
+                "Текст диалога загрузчика слишком длинный"
+            )
         );
         let questions = self.questions.as_ref().context(tr!(
             "A value is needed during upload",
@@ -286,7 +298,7 @@ impl Session {
         questions
             .try_send(Question {
                 args,
-                select,
+                dialog,
                 after_send,
                 reply,
             })
@@ -298,7 +310,11 @@ impl Session {
             answer.len() <= 4096,
             tr!("Prompt value exceeds 4 KB", "Значение диалога больше 4 КБ")
         );
-        Ok(answer)
+        if output {
+            Ok(String::new())
+        } else {
+            Ok(answer)
+        }
     }
     pub fn send(&self, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         ensure!(
@@ -406,7 +422,9 @@ fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) ->
         session,
     };
     let origin = p.endpoint()?.origin();
-    let mut url = Url::parse(&values.substitute(p.field("RequestURL"))?)?;
+    let expanded = expressions::expand(&values, None, p.field("RequestURL"), Format::RequestUrl)?;
+    values.remaining -= expanded.len();
+    let mut url = Url::parse(&expanded)?;
     ensure!(
         url.origin() == origin && url.username().is_empty() && url.password().is_none(),
         tr!(
@@ -685,7 +703,7 @@ mod tests {
             std::thread::spawn(move || session.send(&profile, Source::Text("sample", None)));
         let question = rx.recv_blocking().unwrap();
         assert_eq!(question.args, ["Folder", "inbox"]);
-        assert!(!question.after_send && !question.select);
+        assert!(!question.after_send && question.dialog == Dialog::Input);
         drop(question);
         assert!(worker.join().unwrap().is_err());
         assert_eq!(
@@ -716,14 +734,67 @@ mod tests {
             (value, links(&p, &vars, &reply).unwrap().url)
         });
         let first = rx.recv_blocking().unwrap();
-        assert!(!first.select && !first.after_send && first.args.is_empty());
+        assert!(first.dialog == Dialog::Input && !first.after_send && first.args.is_empty());
         first.reply.send("{input}|{filename}".into()).unwrap();
         let second = rx.recv_blocking().unwrap();
-        assert!(second.select && second.after_send);
+        assert!(second.dialog == Dialog::Select && second.after_send);
         second.reply.send(second.args[1].clone()).unwrap();
         let (value, url) = worker.join().unwrap();
         assert_eq!(value, "{input}|{filename}");
         assert_eq!(url, "https://two.invalid/123");
+    }
+
+    #[test]
+    fn sharex_profile_url_and_receipt_round_trip_on_loopback() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = Profile(json!({
+            "RequestURL":format!("http://{}/paste/{{filename}}?text={{input}}",socket.local_addr().unwrap()),
+            "RequestMethod":"GET","Body":"None","DestinationType":"TextUploader",
+            "URL":"{outputbox:Receipt|{json:receipt}}{json:files[?(@.kind=='public')].href}",
+            "ThumbnailURL":"{json:$..thumbnail}"
+        }));
+        let (sender, rx) = async_channel::bounded(1);
+        let session = Session {
+            questions: Some(sender),
+        };
+        let server = std::thread::spawn(move || {
+            let (mut client, _) = socket.accept().unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut data = Vec::new();
+            while !data.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                client.read_exact(&mut byte).unwrap();
+                data.push(byte[0]);
+                assert!(data.len() < 8192);
+            }
+            assert!(
+                data.starts_with(b"GET /paste/notes%20%231.txt?text=a%26b%3Dc%23d%20%2B%25 HTTP/")
+            );
+            let body = r#"{"receipt":"saved {inputbox}","files":[{"kind":"private","href":"https://demo.invalid/other"},{"kind":"public","href":"https://demo.invalid/u","thumbnail":"https://demo.invalid/t"}]}"#;
+            write!(
+                client,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let worker = std::thread::spawn(move || {
+            session.send(&profile, Source::Text("a&b=c#d +%", Some("notes #1.txt")))
+        });
+        let q = rx.recv_blocking().unwrap();
+        assert!(q.dialog == Dialog::Output && q.after_send);
+        assert_eq!(q.args, ["Receipt", "saved {inputbox}"]);
+        q.reply.send(String::new()).unwrap();
+        let result = worker.join().unwrap().unwrap();
+        assert_eq!(result.url, "https://demo.invalid/u");
+        assert_eq!(
+            result.related.thumbnail.as_deref(),
+            Some("https://demo.invalid/t")
+        );
+        server.join().unwrap();
     }
 
     #[test]
