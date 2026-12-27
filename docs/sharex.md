@@ -34,7 +34,25 @@ A single `.sxcu` must contain a valid uploader. RustX preserves extra fields suc
 
 **Shortcut settings.** `DisableHotkeys` releases all shortcuts except the pause toggle. `DisableHotkeysOnFullscreen` leaves keys registered and suppresses most actions. Pause, stop and abort recording, stop timed captures, stop uploads, toggle shortcuts and toggle the active window frame remain available.
 
-**Unsupported shortcuts.** RustX skips `PhotoEditor` and `PixelEditor`.
+**Unsupported shortcut.** RustX skips `PhotoEditor`.
+
+## Pixel editor
+
+`PixelEditor` opens a separate window. A second press brings the same document forward. For a new sprite enter a size such as `48x32` and click **+**. Use **Ctrl + O** to open an image, GIF or [ShareX .sxpixel project](https://github.com/ShareX/ShareX/blob/master/ShareX.PixelEditor/Core/SpriteFile.cs). Save to a new name. RustX never uploads the document.
+
+| Keys | Action |
+| --- | --- |
+| B, E, G, I | Pencil, eraser, contiguous fill, eyedropper |
+| L, R, O | Line, rectangle, ellipse. **Filled** applies to rectangles and ellipses |
+| M, V, H | Select, move selected pixels, pan |
+| Ctrl + A, Esc | Select all, clear selection |
+| Ctrl + X, C or V | Cut, copy or paste using the pixel editor’s own clipboard |
+| Ctrl + Z or Y | Undo or redo a stroke, layer or frame change |
+| ←, →, Ctrl + D, Space | Previous frame, next frame, duplicate, play or pause |
+
+**Project compatibility.** RustX reads and writes version 1 with ungrouped pixel layers and Normal blending. It reads cropped cels at their original offsets and retains layer visibility, locking, reference flags, layer and cel opacity, the palette, active layer, current frame and frame times. Reference layers are visible while editing and excluded from image exports. Tags and slices pass through unchanged. Tags prevent frame insertion and deletion. Slices prevent cropping. RustX rejects linked cels, groups, other blend modes and tilemaps. GIF exports round delays to 10 ms and use binary transparency.
+
+**Limits.** Up to 1024 × 1024 pixels, 64 layers, 512 frames and 8,388,608 pixels across all layers and frames. Input files are limited to 64 MiB. The undo history holds at most 100 edits with a 32 MiB budget for pixel data. Frames share their storage until edited.
 
 ## Network monitor
 

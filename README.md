@@ -58,6 +58,18 @@ Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the ef
 
 </details>
 
+**Draw pixel art.** Choose **Tools → Pixel editor**. Start with a blank grid or open a small image, GIF or [ShareX pixel project](docs/sharex.md#pixel-editor). Press M to select, V to move and Esc to clear the selection. Ctrl + D duplicates the current frame. Press Space to preview the animation.
+
+<details><summary>Pixel editor, layers and animation</summary>
+
+<img src="docs/readme/pixels.png" width="100%" alt="A five-frame sunset animation with two layers in the pixel editor">
+
+Use the wheel to zoom around the pointer and the middle button to pan. Hold Alt to sample a color. Right-click draws with the second color and X swaps the two. The mirror button reflects brush strokes across either axis or both.
+
+Ctrl + S writes a new `.sxpixel` project. **PNG** exports the current frame, **GIF** creates a looping animation and **Sheet** lays out the frames left to right in a single PNG. All three exports stay local.
+
+</details>
+
 **Browse images.** Click a screenshot filename in History or choose **Tools → Image viewer**. Open a single picture to browse its folder, or select several files to keep that selection together. Use ← and → to switch images, scroll to zoom at the pointer and drag to pan. Press 1 for actual pixels, 0 to fit, P to pin or E to edit a copy.
 
 **Remove a background.** Choose **Tools → Remove background**. For flat colors, click **Remove** or use the eyedropper to select a patch. For photos, open a [compatible ONNX model](docs/sharex.md#background-removal). Both run locally. Compare the cutout with the original and press Ctrl + S to save a transparent PNG.
