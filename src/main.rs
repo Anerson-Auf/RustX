@@ -24,6 +24,7 @@ mod links;
 mod media;
 mod native;
 mod photos;
+mod pixels;
 mod post;
 #[cfg(feature = "visual-tests")]
 mod preview;
@@ -812,6 +813,9 @@ impl Shell {
             "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
         ) {
             return self.popup(job, cx);
+        }
+        if job == "PixelEditor" {
+            return self.pixel_editor(cx);
         }
         if job == "NetworkMonitor" {
             return self.network_monitor(cx);
@@ -1678,9 +1682,20 @@ impl Shell {
                     .block_on(updates::prepare(version, tx))
                     .map_err(anyhow::Error::msg)
             },
-            |s, apply, cx| match apply() {
-                Ok(()) => cx.quit(),
-                Err(e) => s.fail(e, cx),
+            |s, apply, cx| {
+                if !view::pixels::close_for_exit(cx) {
+                    return s.message(
+                        tr!(
+                            "Finish pixel editing before updating",
+                            "Завершите работу с пикселями перед обновлением"
+                        ),
+                        cx,
+                    );
+                }
+                match apply() {
+                    Ok(()) => cx.quit(),
+                    Err(e) => s.fail(e, cx),
+                }
             },
         )
     }
@@ -1689,6 +1704,14 @@ gpui_kit::assets::icon_assets!(
     AppIcons,
     [
         Minimize,
+        FlipHorizontal2,
+        FlipVertical2,
+        Pencil,
+        Slash,
+        Lock,
+        PaintBucket,
+        Layers,
+        RotateCw,
         Activity,
         Timer,
         ArrowDown,
@@ -1945,6 +1968,9 @@ fn main() {
                                     ),
                                     cx,
                                 );
+                                return false;
+                            }
+                            if !view::pixels::close_for_exit(cx) {
                                 return false;
                             }
                             view::dismiss_all(cx);

@@ -31,6 +31,7 @@ fn glyph(job: &str) -> I {
     match job {
         "PrintScreen" | "Monitor" | "MonitorTest" => I::Monitor,
         "NetworkMonitor" => I::Activity,
+        "PixelEditor" => I::Grid2x2,
         "ActiveWindow" | "WindowMenu" | "InspectWindow" => I::AppWindow,
         "RectangleRegion" | "RectangleTransparent" | "LastRegion" | "CustomRegion" => I::Scan,
         "ScreenRecorder" | "ScreenRecorderActiveWindow" | "StartScreenRecorder" => I::Video,

@@ -31,6 +31,7 @@ pub const GROUPS: [&[&str]; 5] = [
     ],
     &[
         "ImageEditor",
+        "PixelEditor",
         "ImageViewer",
         "BackgroundRemover",
         "AnalyzeImage",
@@ -111,6 +112,7 @@ pub fn local_tool(job: &str) -> bool {
                 | "AnalyzeImage"
                 | "MonitorTest"
                 | "NetworkMonitor"
+                | "PixelEditor"
                 | "ImageViewer"
                 | "Metadata"
                 | "StripMetadata"

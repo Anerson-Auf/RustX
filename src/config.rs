@@ -1128,6 +1128,17 @@ mod tests {
         assert_eq!(cfg.toolbar.items, ["NetworkMonitor", "MonitorTest"]);
     }
     #[test]
+    fn pixel_editor_imports_as_a_standalone_tool() {
+        let pref = json!({"ActionsToolbarList":["PixelEditor","MonitorTest"]});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{"Job":"PixelEditor","OverrideCustomUploader":true,"CustomUploaderIndex":111,"AfterCaptureJob":"UploadImageToHost"}}]});
+        let (cfg, _) = Config::default().merge(vec![pref, hot]).unwrap();
+        assert_eq!(cfg.keys.len(), 1);
+        assert_eq!(cfg.keys[0].job, "PixelEditor");
+        assert!(cfg.keys[0].profile.is_none());
+        assert_eq!(cfg.keys[0].workflow.upload, Some(false));
+        assert_eq!(cfg.toolbar.items, ["PixelEditor", "MonitorTest"]);
+    }
+    #[test]
     fn window_commands_and_hotkey_options_follow_sharex() {
         let settings = json!({"DisableHotkeys":true,"DisableHotkeysOnFullscreen":true,"DefaultTaskSettings":{"ToolsSettings":{"BorderlessWindowSettings":{"ExcludeTaskbarArea":true,"AutoCloseWindow":false,"WindowTitle":"Ignore this title"}}}});
         let names = [

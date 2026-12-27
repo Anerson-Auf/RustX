@@ -11,6 +11,7 @@ pub(crate) use viewer::exercise_viewer;
 mod launcher;
 mod monitor;
 mod network;
+pub(crate) mod pixels;
 pub(crate) use launcher::dismiss_all;
 #[cfg(feature = "visual-tests")]
 pub(crate) use launcher::exercise_popups;
@@ -208,6 +209,7 @@ fn label(job: &str) -> &'static str {
         "Metadata" => tr!("Metadata", "Метаданные"),
         "BackgroundRemover" => tr!("Remove background", "Удалить фон"),
         "AnalyzeImage" => tr!("Analyze image", "Анализ изображения"),
+        "PixelEditor" => tr!("Pixel editor", "Пиксельный редактор"),
         "ImageViewer" => tr!("Image viewer", "Просмотр изображений"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
         "FileUpload" => tr!("Upload files", "Отправить файлы"),
@@ -1090,6 +1092,16 @@ impl Shell {
                 row()
                     .gap_1()
                     .flex_wrap()
+                    .child(
+                        btn(
+                            cx,
+                            "pixel-editor",
+                            label("PixelEditor"),
+                            I::Grid2x2,
+                            |s, cx| s.capture("PixelEditor", None, cx),
+                        )
+                        .bg(rgb(PANEL)),
+                    )
                     .child(
                         btn(cx, "viewer", label("ImageViewer"), I::Eye, |s, cx| {
                             s.capture("ImageViewer", None, cx)
