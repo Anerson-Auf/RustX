@@ -3,10 +3,16 @@ use std::path::PathBuf;
 
 const PICTURE_BUDGET: usize = 32 << 20;
 
+pub(super) enum PixelsSource {
+    Image(Input),
+    Emoji(&'static str),
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Placement {
     Center,
     At(Pt),
+    EmojiAt(Pt),
     Frame(Rect),
     Replace(usize),
 }
@@ -48,6 +54,12 @@ impl Placement {
                 Some(interaction::fit(size, center(area), area, 1.))
             }
             Self::At(p) => Some(interaction::fit(size, p, region_at(p)?, 1.)),
+            Self::EmojiAt(p) => Some(interaction::fit(
+                size,
+                p,
+                region_at(p)?,
+                72. / size.0.max(size.1) as f32,
+            )),
             Self::Frame(r) => {
                 let region = region_at(center(r))?;
                 let x = r.x.max(region.x);
@@ -122,7 +134,12 @@ fn insert(
 
 impl Selection {
     pub(super) fn picture_ready(&self) -> bool {
-        !self.loading && self.drag.is_none() && !self.asking && self.panel.is_none() && !self.typing
+        !self.loading
+            && self.drag.is_none()
+            && !self.asking
+            && self.panel.is_none()
+            && !self.typing
+            && self.emoji.is_none()
     }
 
     pub(super) fn picture_target(&self, pos: Point<Pixels>) -> Div {
@@ -194,7 +211,7 @@ impl Selection {
         }
     }
 
-    fn valid_picture_target(&mut self, placement: Placement, cx: &mut Cx) -> bool {
+    pub(super) fn valid_picture_target(&mut self, placement: Placement, cx: &mut Cx) -> bool {
         if !self.picture_ready() {
             return false;
         }
@@ -254,6 +271,20 @@ impl Selection {
     }
 
     pub(super) fn load_picture(&mut self, input: Input, placement: Placement, cx: &mut Cx) {
+        self.insert_pixels(placement, PixelsSource::Image(input), cx);
+    }
+
+    pub(super) fn insert_pixels(
+        &mut self,
+        placement: Placement,
+        source: PixelsSource,
+        cx: &mut Cx,
+    ) {
+        let is_emoji = matches!(source, PixelsSource::Emoji(_));
+        let placement = match (is_emoji, placement) {
+            (true, Placement::At(p)) => Placement::EmojiAt(p),
+            _ => placement,
+        };
         if !self.valid_picture_target(placement, cx) {
             return;
         }
@@ -275,7 +306,12 @@ impl Selection {
         self.hint = tr!("Inserting image…", "Вставляю изображение…").into();
         cx.notify();
         let generation = self.generation;
-        let worker = cx.background_spawn(async move { decode(input, budget) });
+        let worker = cx.background_spawn(async move {
+            match source {
+                PixelsSource::Image(input) => decode(input, budget),
+                PixelsSource::Emoji(glyph) => emoji::rasterize(glyph, budget),
+            }
+        });
         cx.spawn(async move |weak, cx| {
             let result = worker.await;
             let _ = weak.update(cx, |s, cx| {
@@ -286,6 +322,14 @@ impl Selection {
                     return;
                 }
                 let Ok(pic) = result else {
+                    if is_emoji {
+                        s.hint = tr!(
+                            "Windows couldn't draw this emoji. Try another.",
+                            "Windows не удалось отобразить эмодзи. Попробуйте другой."
+                        )
+                        .into();
+                        return;
+                    }
                     s.hint = tr!(
                         "Cannot read this image. Try a smaller PNG",
                         "Не удалось прочитать изображение. Попробуйте PNG поменьше"
@@ -333,6 +377,12 @@ mod tests {
             })
         );
         assert_eq!(at(Placement::At((75, 15))), None);
+        assert_eq!(at(Placement::EmojiAt((75, 15))), None);
+        let emoji = Placement::EmojiAt((99, 24))
+            .destination(&scene, (256, 256))
+            .unwrap();
+        assert_eq!((emoji.w, emoji.h), (20, 20));
+        assert_eq!((emoji.x, emoji.y), (80, 5));
         assert_eq!(
             at(Placement::At((99, 24))),
             Some(Rect {

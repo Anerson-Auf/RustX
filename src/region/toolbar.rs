@@ -18,6 +18,7 @@ const IDS: &[(&str, Tool)] = &[
     ("Clone", Tool::Clone(None)),
     ("Cursor", Tool::Pointer),
     ("Image", Tool::Picture),
+    ("Emoji", Tool::Emoji),
     ("Highlight", Tool::Highlight),
     ("SmartEraser", Tool::Erase),
     ("Blur", Tool::Blur),
@@ -336,7 +337,7 @@ impl Selection {
 }
 
 impl ToolLayout {
-    fn catalog() -> [(Tool, &'static str, I); 29] {
+    fn catalog() -> [(Tool, &'static str, I); 30] {
         use Tool::*;
         [
             (Move, tr!("Move · M", "Перемещение · M"), I::Move),
@@ -385,6 +386,11 @@ impl ToolLayout {
                 I::ImagePlus,
             ),
             (Highlight, tr!("Highlight", "Маркер"), I::Highlighter),
+            (
+                Emoji,
+                tr!("Emoji · Shift+E", "Эмодзи · Shift+E"),
+                I::Sticker,
+            ),
             (Hide, tr!("Redact", "Закрыть данные"), I::EyeOff),
             (Blur, tr!("Blur · B", "Размыть · B"), I::Paintbrush),
             (Pixel, tr!("Pixelate", "Пиксели"), I::Grid2x2),
@@ -599,7 +605,7 @@ mod tests {
         copy.toggle_group(0);
         copy.swap(0, 1);
         let reopened = copy.editable();
-        assert_eq!(reopened.buttons().count(), 29);
+        assert_eq!(reopened.buttons().count(), 30);
         assert_eq!(reopened.shortcuts(1), "Z");
         assert!(reopened.buttons().next().unwrap().2);
         assert!(reopened.buttons().nth(1).unwrap().3);
@@ -616,7 +622,8 @@ mod tests {
             {"Id":"Select","Hotkey":"V"},{"Id":"RegionFreehand"},{"Id":"Freehand"},
             {"Id":"Clone","Hotkey":"Ctrl+S"},{"Id":"Select"},{"Id":"Unknown"},
             {"Id":"Line","Hotkey":"E","SecondaryHotkey":"Tab"},
-            {"Id":"Image","Hotkey":"Shift+I","SecondaryHotkey":"NumPad4"}
+            {"Id":"Image","Hotkey":"Shift+I","SecondaryHotkey":"NumPad4"},
+            {"Id":"Emoji","Hotkey":"J","SecondaryHotkey":"NumPad6"}
         ]}),&mut skipped).unwrap();
         assert_eq!(skipped, 4);
         assert!(layout.item(Tool::Oval).unwrap().separator == Some((24, false)));
@@ -631,6 +638,8 @@ mod tests {
             ("V", Tool::Move),
             ("Shift+I", Tool::Picture),
             ("NumPad4", Tool::Picture),
+            ("J", Tool::Emoji),
+            ("NumPad6", Tool::Emoji),
         ] {
             assert!(layout.binding(Key::parse(key).unwrap()) == Some(t));
         }

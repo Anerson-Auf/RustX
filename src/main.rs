@@ -1812,6 +1812,7 @@ gpui_kit::assets::icon_assets!(
         MessageSquare,
         Eraser,
         ImagePlus,
+        Sticker,
         Hand,
         Ruler,
         Plus,

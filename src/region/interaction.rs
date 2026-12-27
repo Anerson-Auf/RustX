@@ -84,7 +84,7 @@ impl Selection {
     }
 
     pub(super) fn wheel(&mut self, e: &ScrollEvent, cx: &mut Cx) {
-        if self.drag.is_some() || self.loading || self.asking {
+        if self.drag.is_some() || self.loading || self.asking || self.emoji.is_some() {
             return;
         }
         let delta = e.delta.pixel_delta(px(1.)).y;

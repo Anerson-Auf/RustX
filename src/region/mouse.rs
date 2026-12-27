@@ -112,6 +112,7 @@ impl Selection {
             | Tool::Ruler
             | Tool::Pan
             | Tool::Picture
+            | Tool::Emoji
             | Tool::Clone(_)
             | Tool::Lift(_) => (),
             t => self.annotation_tool = t,
@@ -151,6 +152,13 @@ impl Selection {
         true
     }
     pub(super) fn mouse_action(&mut self, button: MouseButton, w: &mut Window, cx: &mut Cx) {
+        if self.emoji.is_some() {
+            if button == MouseButton::Right {
+                self.emoji = None;
+                cx.notify();
+            }
+            return;
+        }
         if self.asking {
             if button == MouseButton::Right {
                 self.asking = false;

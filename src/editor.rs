@@ -30,6 +30,7 @@ pub enum Tool {
     Pointer,
     Erase,
     Picture,
+    Emoji,
     Pan,
     Ruler,
     Pick,

@@ -1,5 +1,6 @@
 mod choices;
 mod effects_panel;
+mod emoji;
 mod guides;
 pub use guides::Guides;
 mod interaction;
@@ -150,6 +151,7 @@ struct Selection {
     auto_panel: bool,
     preset: Vec<crate::effects::Effect>,
     panel: Option<effects_panel::Panel>,
+    emoji: Option<emoji::Picker>,
     panel_version: u64,
     panel_rendering: bool,
     targets: targets::Targets,
@@ -427,7 +429,7 @@ pub fn select(
                             tool_layout:options.tool_layout,all_tools:false,
                             auto_panel:options.effects,
                             preset:options.preset,
-                            panel:None,panel_version:0,panel_rendering:false,
+                            panel:None,emoji:None,panel_version:0,panel_rendering:false,
                             targets,hovered,
                             viewport: None,
                             loading:false,
@@ -539,6 +541,7 @@ pub fn select(
                         {"Id":"Arrow","Hotkey":"A","BeginGroup":true,"SpacerWidth":6},
                         {"Id":"Pixelate","Hotkey":"P"},
                         {"Id":"Image","Hotkey":"I"},
+                        {"Id":"Emoji","Hotkey":"J"},
                         {"Id":"Select","Hotkey":"V","BeginGroup":true},
                         {"Id":"Rectangle","IsVisible":false,"Hotkey":"R"}
                     ]});
@@ -547,6 +550,8 @@ pub fn select(
                     s.guides.custom_size=Some(true);
                     s.guides.button_size=Some(38);
                     s.key(&press("f6"),w,cx);
+                    s.key(&press("j"),w,cx);
+                    assert!(s.tool==Tool::Emoji);
                     s.key(&press("i"),w,cx);
                     assert!(s.tool==Tool::Picture && s.done.is_empty());
                     s.key(&press("r"),w,cx);
@@ -800,6 +805,46 @@ pub fn select(
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/picture-layer.png").unwrap();
                 _selection.update(cx,|s,cx|{
+                    let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+                    s.key(&press("ctrl-shift-e"),w,cx);
+                    assert!(s.emoji.is_some());
+                    s.key(&press("escape"),w,cx);
+                    assert!(s.emoji.is_none() && s.selected==Some(3));
+                    s.key(&press("ctrl-shift-e"),w,cx);
+                    s.key(&press("right"),w,cx);
+                    s.key(&press("left"),w,cx);
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/emoji.png").unwrap();
+                if w.scale_factor()==1. && w.viewport_size()==size(px(1060.),px(700.)){
+                    let position=point(px(373.),px(304.));
+                    w.simulate_mouse_move(position,cx);
+                    w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,..Default::default()}),cx);
+                    w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
+                    assert!(_selection.read(cx).loading);
+                }
+                _selection.update(cx,|s,cx|{
+                    if !s.loading {s.key(&KeyDownEvent{keystroke:Keystroke::parse("enter").unwrap(),is_held:false,prefer_character_input:false},w,cx);}
+                    assert!(s.emoji.is_none() && s.loading);
+                });
+            })?;
+            for _ in 0..120 {
+                if !_selection.update(cx, |s,_| s.loading || s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx,|_,w,cx|{
+                _selection.update(cx,|s,cx|{
+                    assert!(!s.loading && !s.repainting && s.selected==Some(3));
+                    assert!(s.scene.marks[3].picture.as_ref().unwrap().pixels().any(|c|c[0]>200 && c[1]>150 && c[2]<80));
+                    assert_eq!(s.scene.marks.len(),4);
+                    s.hint.clear();
+                    cx.notify();
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/emoji-layer.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.undo(false,cx);
+                    assert_eq!(s.scene.marks[3].bounds(),target);
                     s.undo(false,cx);
                     assert_eq!(s.scene.marks[3].bounds(),start);
                     s.undo(false,cx);
@@ -980,6 +1025,7 @@ impl Selection {
                     | Tool::Erase
                     | Tool::Ruler
                     | Tool::Picture
+                    | Tool::Emoji
             )
             || matches!(self.drag, Some(Drag::Resize(..) | Drag::Scale(..)));
         (
@@ -1437,6 +1483,10 @@ impl Selection {
                 return;
             }
             let r = m.bounds();
+            if m.tool == Tool::Emoji {
+                self.pick_emoji(Placement::drawn(r), cx);
+                return;
+            }
             if m.tool == Tool::Picture {
                 self.pick_picture(Placement::drawn(r), cx);
                 return;
@@ -1484,6 +1534,9 @@ impl Selection {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.emoji.is_some() {
+            return self.emoji_key(e, cx);
+        }
         if self.loading {
             if e.keystroke.key == "escape" {
                 self.cancel_picture(cx);
@@ -1737,6 +1790,18 @@ impl Selection {
             "l" if e.keystroke.modifiers.shift => self.tool = Tool::Polygon,
             "l" => self.tool = Tool::Lasso,
             "u" => self.tool = Tool::Rounded,
+            "e" if ctrl && e.keystroke.modifiers.shift => {
+                if let Some(i) = self
+                    .selection_index()
+                    .filter(|&i| self.scene.marks[i].picture.is_some())
+                {
+                    self.pick_emoji(Placement::Replace(i), cx);
+                }
+            }
+            "e" if e.keystroke.modifiers.shift && !ctrl => {
+                self.tool = Tool::Emoji;
+                self.hint.clear()
+            }
             "e" => self.tool = Tool::Oval,
             "left" | "right" | "up" | "down" if self.active => {
                 let r = self.scene.crop.bounds();
@@ -2029,6 +2094,12 @@ impl Selection {
                 r.w,
                 r.h
             )
+        } else if self.tool == Emoji && self.hint.is_empty() {
+            tr!(
+                "Click or draw a box to choose an emoji",
+                "Кликните или нарисуйте рамку для эмодзи"
+            )
+            .into()
         } else if self.tool == Picture && self.hint.is_empty() {
             tr!(
                 "Click or drag a box to place an image · Ctrl+O to center",
@@ -2422,10 +2493,13 @@ impl Render for Selection {
                 b.child(self.picture_target(w.mouse_position()))
             })
             .when(
-                self.drag.is_none() && !self.asking && !self.toolbar_hidden,
+                self.drag.is_none() && !self.asking && !self.toolbar_hidden && self.emoji.is_none(),
                 |b| b.child(self.bar(cx, scale)),
             )
             .when(self.asking, |b| b.child(self.choices(cx, scale)))
+            .when_some(self.emoji.as_ref(), |b, p| {
+                b.child(self.emoji_view(p, cx, scale))
+            })
             .into_any_element()
     }
 }

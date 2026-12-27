@@ -356,16 +356,27 @@ impl Selection {
                 .child(tr_format!("Layer {n} / {count}", "Слой {n} / {count}")),
         );
         if self.scene.marks[i].tool == Tool::Picture {
-            bar = bar.child(button(
-                cx,
-                tr!(
-                    "Replace image · Ctrl+Shift+O",
-                    "Заменить изображение · Ctrl+Shift+O"
-                ),
-                I::RefreshCw,
-                false,
-                |s, _, cx| s.replace_picture(cx),
-            ));
+            bar = bar
+                .child(button(
+                    cx,
+                    tr!(
+                        "Replace image · Ctrl+Shift+O",
+                        "Заменить изображение · Ctrl+Shift+O"
+                    ),
+                    I::RefreshCw,
+                    false,
+                    |s, _, cx| s.replace_picture(cx),
+                ))
+                .child(button(
+                    cx,
+                    tr!(
+                        "Replace with emoji · Ctrl+Shift+E",
+                        "Заменить на эмодзи · Ctrl+Shift+E"
+                    ),
+                    I::Sticker,
+                    false,
+                    move |s, _, cx| s.pick_emoji(Placement::Replace(i), cx),
+                ));
         }
         for (key, name, icon, visible) in [
             (
