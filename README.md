@@ -16,6 +16,20 @@
 
 **Select a window in one click.** Point at a window or a native control. Click the highlighted area to select it, or hold Alt to highlight the whole window. Drag to draw your own rectangle. The result includes any other windows covering that area. Turn detection off in Settings or for an individual shortcut.
 
+**Line up the edges.** In region capture, the magnifier shows the pixel under the pointer, its screen coordinates and its HEX color. Use the arrow keys to move one pixel at a time. Hold Shift to move ten. F3 toggles the magnifier and F4 toggles the screen crosshair.
+
+<details><summary>View the magnifier and region settings</summary>
+
+<img src="docs/readme/lens.png" width="100%" alt="Pixel grid beside the capture pointer with screen coordinates and the current color">
+
+Hold Ctrl and scroll to resize the lens. Add Shift to change how many pixels it shows. These adjustments last for the current capture. Choose **Settings → Region capture → Options** to change the defaults.
+
+<img src="docs/readme/guides.png" width="100%" alt="Region capture settings for the lens, crosshair, dimming and active monitor">
+
+If you usually work on one display, enable **Capture only the active monitor**. RustX freezes just the display under the pointer and allocates a smaller frame on multi-monitor desktops. Enable **Select multiple regions** to add regions without holding Ctrl. Press Enter to finish.
+
+</details>
+
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
 <details><summary>View the region editor</summary>
@@ -159,6 +173,10 @@ Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Edit
 | In the editor | Action |
 | --- | --- |
 | Tab, E, L | Rectangle, ellipse, lasso |
+| Space, ~ in rectangle mode | Capture the frozen desktop or the monitor under the pointer. In recording mode, confirm with Enter |
+| F3, F4 | Toggle the magnifier or crosshair for this capture |
+| Ctrl + wheel, Ctrl + Shift + wheel | Resize the magnifier or adjust its zoom |
+| Delete in region capture | Clear a rectangle or combined selection while keeping annotations. A selected object takes priority |
 | U, Shift + L | Rounded rectangle, polygon. Backspace removes the last vertex |
 | Ctrl + drag | Add a region to the current selection |
 | Hold Ctrl after starting a rectangle | Move the draft without changing its size |
@@ -181,7 +199,7 @@ Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Edit
 | X, Shift + X | Move or clone pixels |
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
-| H | Move the toolbar to the opposite edge |
+| H, Ctrl + H | Move the toolbar to the opposite edge, hide or restore it |
 | Ctrl + Z, Ctrl + Y | Undo or redo up to 256 layer changes. The primary crop stays in place |
 | O, Q | Copy recognized text or the contents of a QR code |
 | Ctrl + Shift + C | Copy the entire selection without saving. Ctrl + C also works when no layer or ruler is selected |

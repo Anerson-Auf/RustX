@@ -19,6 +19,18 @@ A single `.sxcu` must contain a valid uploader. RustX preserves extra fields suc
 
 RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
 
+The same section supplies the following [region capture](https://getsharex.com/docs/region-capture) preferences. Missing values on a shortcut inherit the global settings.
+
+| ShareX fields | RustX behavior |
+| --- | --- |
+| `ShowMagnifier`, `UseSquareMagnifier`, `MagnifierSize`, `MagnifierPixelCount` | Round or square lens, 50–500 physical pixels across. The grid uses an odd number of samples from 3 to 35 and shrinks to fit small lenses |
+| `ShowInfo`, `ShowCenterCrosshair`, `ShowScreenCrosshair` | Coordinates and HEX color, a highlighted center pixel and guides on the current monitor |
+| `DimAllExceptSelection`, `BackgroundDimStrength` | Dim before drawing and adjust shading outside the rectangle from 0 to 100% |
+| `ActiveMonitorMode` | Freeze only the display under the pointer when starting an interactive capture. Space is limited to that display. Saved rectangles keep their original coordinates |
+| `MultiRegionMode` | Each new region joins the current screenshot. Quick capture waits for Enter. Recording, scrolling and timed captures still require a single rectangle |
+
+Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. RustX uses its own toolbar, information layout and mouse controls. Custom ShareX info templates, toolbar layouts and mouse mappings are skipped.
+
 `PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
 
 RustX reads `ToolsSettings.PinToScreenOptions` for the default task and shortcuts with their own tools settings. Supported options include initial scale and opacity, adjustment steps, topmost state, centered zoom, thumbnail size, placement, offset, border width and basic colors. Use opaque RGB triples or `#RRGGBB` for colors. Shadows and ShareX scaling filters are skipped.
