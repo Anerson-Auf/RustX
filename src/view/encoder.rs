@@ -1,5 +1,8 @@
 use super::*;
-use crate::recording::{Encoding, Rate, encoding::Engine};
+use crate::recording::{
+    Encoding, Rate,
+    encoding::{Engine, Palette},
+};
 
 pub(crate) struct EncoderProbe {
     encoding: Encoding,
@@ -85,7 +88,13 @@ impl Shell {
         row.child(status)
     }
 
-    pub(super) fn encoder_settings(&self, cx: &Cx, key: Option<usize>, applied: Encoding) -> Div {
+    pub(super) fn encoder_settings(
+        &self,
+        cx: &Cx,
+        key: Option<usize>,
+        applied: Encoding,
+        gif: bool,
+    ) -> Div {
         let local = key.map_or(self.config.encoding, |i| {
             self.config.keys[i].workflow.encoding
         });
@@ -107,25 +116,98 @@ impl Shell {
                     } else {
                         value == Some($selected)
                     };
-                    options = options.child(chip(
-                        cx,
-                        (stringify!($name), n),
-                        text,
-                        checked,
-                        move |s, cx| {
-                            if let Some(i) = key {
-                                if let Some(binding) = s.config.keys.get_mut(i) {
-                                    binding.workflow.encoding.$name = value;
-                                }
-                            } else {
-                                s.config.encoding.$name = value;
+                    let choice = chip(cx, (stringify!($name), n), text, checked, move |s, cx| {
+                        if let Some(i) = key {
+                            if let Some(binding) = s.config.keys.get_mut(i) {
+                                binding.workflow.encoding.$name = value;
                             }
-                            s.save(cx)
-                        },
-                    ));
+                        } else {
+                            s.config.encoding.$name = value;
+                        }
+                        s.save(cx)
+                    });
+                    // Reserve space for the check mark so the scale stays put.
+                    options = options.child(choice.when(stringify!($name) == "bayer_scale", |b| {
+                        b.w(px(if value.is_some() { 52. } else { 90. }))
+                    }));
                 }
                 block = block.child(line().flex_wrap().child($label).child(options));
             }};
+        }
+
+        if gif {
+            let modes = [
+                (Palette::Fast, tr!("Fast", "Быстро")),
+                (Palette::Full, tr!("Full", "Весь ролик")),
+                (Palette::Diff, tr!("Changes", "Изменения")),
+                (Palette::Single, tr!("Per frame", "По кадрам")),
+            ];
+            let mode = applied.palette();
+            let selected = modes.iter().find(|(m, _)| *m == mode).unwrap().1;
+            field!(
+                palette,
+                tr_format!("GIF palette · {selected}", "Палитра GIF · {selected}"),
+                mode,
+                modes
+            );
+            if mode == Palette::Fast {
+                return block.child(muted(tr!(
+                    "Save directly with a fixed palette.",
+                    "Сохранять сразу с фиксированной палитрой."
+                )));
+            }
+            let labels = [
+                tr!("Off", "Выкл."),
+                "Bayer",
+                "Heckbert",
+                "Floyd–Steinberg",
+                "Sierra 2",
+                "Sierra Lite",
+                "Sierra 3",
+                "Burkes",
+                "Atkinson",
+            ];
+            let dither = applied.dither();
+            let label = labels[dither as usize];
+            field!(
+                dither,
+                tr_format!("Dither · {label}", "Дизеринг · {label}"),
+                dither,
+                labels
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, name)| (i as u8, name))
+            );
+            if dither == 1 {
+                let scale = applied.bayer_scale();
+                field!(
+                    bayer_scale,
+                    tr_format!("Bayer scale · {scale}", "Шкала Bayer · {scale}"),
+                    scale,
+                    [(0, "0"), (1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5")]
+                );
+            }
+            let tip = match mode {
+                Palette::Full => tr!(
+                    "One palette for the whole recording.",
+                    "Общая палитра для всей записи."
+                ),
+                Palette::Diff => tr!(
+                    "Favor colors in moving areas.",
+                    "Приоритет цветов в движущихся областях."
+                ),
+                Palette::Single => tr!(
+                    "Refresh colors on each frame. May flicker.",
+                    "Цвета подбираются для каждого кадра. Возможно мерцание."
+                ),
+                Palette::Fast => unreachable!(),
+            };
+            return block
+                .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tip))
+                .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                    "Uses temporary disk space. GIF encoding starts when you stop.",
+                    "Нужно место на диске. Кодирование GIF начнётся после остановки."
+                )));
         }
 
         field!(

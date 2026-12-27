@@ -1517,7 +1517,8 @@ impl Shell {
         };
         block
             .child(line().flex_wrap().child(label).child(options))
-            .child(self.encoder_settings(cx, None, cfg.encoding))
+            .child(self.encoder_settings(cx, None, cfg.encoding, false))
+            .child(self.encoder_settings(cx, None, cfg.encoding, true))
     }
     fn audio_settings(&self, cx: &Cx) -> Div {
         let c = &self.config;

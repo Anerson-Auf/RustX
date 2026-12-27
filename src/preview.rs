@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Settings,"gif-palette"),(Page::Settings,"gif-single"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -108,8 +108,11 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     _=>""
                 }.into();
                 s.job_group=(name=="shortcuts").then_some(1);
-                s.workflow_key=match name{"workflow"|"routes"=>Some(0),"recorder"|"nvenc"|"amf"|"qsv"|"x265"=>Some(3),_=>None};
+                s.workflow_key=match name{"workflow"|"routes"=>Some(0),"recorder"|"nvenc"|"amf"|"qsv"|"x265"|"gif-palette"|"gif-single"=>Some(3),_=>None};
+                if matches!(name,"gif-palette"|"gif-single"){s.config.keys[3].job="ScreenRecorderGIF".into();}
                 s.config.keys[3].workflow.encoding=match name {
+                    "gif-palette"=>recording::Encoding::from_sharex(&serde_json::json!({"GIFStatsMode":1,"GIFDither":1,"GIFBayerScale":2})),
+                    "gif-single"=>recording::Encoding::from_sharex(&serde_json::json!({"GIFStatsMode":2,"GIFDither":3})),
                     "nvenc"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":6,"NVENC_Preset":"p4","NVENC_Tune":"ll","NVENC_Bitrate":8000})),
                     "amf"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":"h264_amf","AMF_Usage":5,"AMF_Quality":1,"AMF_Bitrate":12345})),
                     "qsv"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":9,"QSV_Preset":0,"QSV_Bitrate":6000})),
@@ -220,6 +223,25 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                         form.exercise(w,cx);
                         cx.notify();
                     });
+                }).unwrap();
+            }
+            if name=="gif-palette" {
+                window.update(cx,|_,w,cx|{
+                    w.draw(cx).clear(cx);
+                    if w.scale_factor()!=1. || w.viewport_size()!=size(px(824.),px(568.)) || i18n::russian(){return}
+                    let before=shell.read(cx).config.encoding;
+                    for (x,expected) in [(778.,Some(5)),(423.,None),(610.,Some(2)),(778.,Some(5)),(610.,Some(2))]{
+                        let position=point(px(x),px(370.));
+                        w.simulate_mouse_move(position,cx);
+                        w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,..Default::default()}),cx);
+                        w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
+                        w.draw(cx).clear(cx);
+                        let config=&shell.read(cx).config;
+                        assert_eq!(config.encoding,before);
+                        assert_eq!(config.keys[3].workflow.encoding.bayer_scale,expected);
+                        assert_eq!(config.snapshot(Some(&config.keys[3])).encoding.bayer_scale(),expected.unwrap_or(before.bayer_scale()));
+                    }
+                    eprintln!("GIF shortcut: switched Bayer scale, inherited global value and restored override");
                 }).unwrap();
             }
             if name=="x265" && std::env::var_os("RUSTX_TEST_FFMPEG").is_some(){

@@ -149,9 +149,10 @@ impl Shell {
         if video {
             if recorder.is_some_and(|r| !r.gif) {
                 numbers!(video_fps, "MP4 · FPS", [15, 24, 30, 60], 1, "");
-                body = body.child(self.encoder_settings(cx, Some(i), applied.encoding));
+                body = body.child(self.encoder_settings(cx, Some(i), applied.encoding, false));
             } else {
                 numbers!(gif_fps, "GIF · FPS", [5, 10, 15, 20], 1, "");
+                body = body.child(self.encoder_settings(cx, Some(i), applied.encoding, true));
             }
             numbers!(
                 record_delay_ms,
