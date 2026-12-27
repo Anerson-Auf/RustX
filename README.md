@@ -209,17 +209,23 @@ Use **Settings → Pinned images** to adjust how new pins open. To dismiss all p
 
 If you marked up the original or used a shaped or combined selection, RustX opens the new bounding rectangle for review before saving or uploading. Redact it again or press Esc to cancel. A plain rectangle still captures immediately.
 
-**Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
+**Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab on your PATH. The default MP4 encoder is libx264. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
 
 **Give yourself time to switch windows.** In **Settings → Recording**, choose a countdown. While the countdown has focus, press Enter to start early or Esc to cancel. If you switch windows, use the recording toggle to cancel. The countdown runs once and does not count towards the recording limit. Set a different delay for a specific GIF or MP4 shortcut under **Settings → Shortcuts → Record**.
 
 <img src="docs/readme/countdown.png" width="416" alt="Three seconds before recording a 1920 × 1080 MP4, with Cancel and Start now controls">
 
-**Adjust MP4 quality.** Start with `veryfast` and CRF 20. Try `ultrafast` to reduce CPU usage or CRF 18 for sharper detail. Choose 3 or 8 Mbps to target a video bitrate. The AAC bitrate applies only when you select an audio input. Use **Default** beside a shortcut setting to follow the global value.
+**Choose an MP4 encoder.** In **Settings → Recording**, choose H.264 or H.265 and select CPU, NVIDIA NVENC, AMD AMF or Intel Quick Sync. Click **Test encoder** to encode four generated frames without reading the screen or microphone. If a hardware encoder fails, check the driver or switch to CPU. [See how ShareX presets are imported](docs/sharex.md#mp4-encoders).
+
+**Adjust MP4 quality.** For CPU recording, start with `veryfast` and CRF 20. Try `ultrafast` to reduce CPU usage or CRF 18 for sharper detail. Hardware encoders keep separate target bitrates. The AAC bitrate applies only when you select an audio input. Use **Default** beside a shortcut setting to follow the global value.
 
 <details><summary>View the shortcut settings</summary>
 
-<img src="docs/readme/recorder.png" width="100%" alt="Frame rate, x264 preset, quality, AAC bitrate, start delay and stop time for a recording shortcut">
+<img src="docs/readme/recorder.png" width="100%" alt="Frame rate, x264 preset, quality and AAC bitrate for a recording shortcut">
+
+For example, you can keep H.264 as the default and use H.265 with NVENC for one recording shortcut.
+
+<img src="docs/readme/nvenc.png" width="100%" alt="A shortcut set to HEVC with the NVIDIA hardware encoder and its P4 preset">
 
 </details>
 

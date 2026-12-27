@@ -503,4 +503,19 @@ MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed reco
 
 **Recording delay.** RustX reads `ScreenRecordStartDelayEnabled` and `ScreenRecordStartDelay` in [ShareX capture settings](https://github.com/ShareX/ShareX/blob/master/ShareX/TaskSettings.cs). An enabled delay defaults to 3 seconds when the duration is missing. RustX keeps fractional seconds to the nearest millisecond and limits the delay to 60 seconds. A recording shortcut skips `ScreenshotDelay`. Only the initial start has a countdown. Esc, the recording toggle, Stop or Abort cancels it before FFmpeg opens an input.
 
-**MP4 encoder.** Global settings and shortcuts can import [FFmpegOptions](https://github.com/ShareX/ShareX/blob/master/ShareX.ScreenCaptureLib/ScreenRecording/FFmpegOptions.cs) for libx264. RustX accepts `x264_Preset` by name or ordinal 0–9, `x264_CRF` from 0 to 51 and `AAC_Bitrate` from 32 to 320 kbps. When `x264_Use_Bitrate` is enabled, `x264_Bitrate` sets a target of 100 to 100,000 kbps. Missing fields inherit the global settings. Other video codecs and custom-command profiles skip these encoder overrides. RustX ignores imported FFmpeg paths, command lines and audio device names.
+## MP4 encoders
+
+Open **Settings → Recording** for defaults or **Settings → Shortcuts → Record** for one shortcut. RustX reads [FFmpegOptions](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.ScreenCaptureLib/ScreenRecording/FFmpegOptions.cs) from the applicable capture settings. Missing fields inherit the global value. An explicit `VideoCodec` selects both the video format and the encoder. Switching encoders preserves the other engines' settings.
+
+| Encoder | H.264 / H.265 names and numeric values | Imported options |
+| --- | --- | --- |
+| CPU | `libx264` (0), `libx265` (1) | `x264_Preset` by name or index 0–9, `x264_CRF` (0–51), `x264_Use_Bitrate`, `x264_Bitrate` |
+| NVIDIA | `h264_nvenc` (5), `hevc_nvenc` (6) | `NVENC_Preset` (P1–P7), `NVENC_Tune` (HQ, LL, ULL or lossless), `NVENC_Bitrate` |
+| AMD | `h264_amf` (7), `hevc_amf` (8) | `AMF_Usage`, `AMF_Quality`, `AMF_Bitrate` |
+| Intel | `h264_qsv` (9), `hevc_qsv` (10) | `QSV_Preset` (veryfast through veryslow), `QSV_Bitrate` |
+
+Presets accept names and zero-based indices. [ShareX 14–15](https://github.com/ShareX/ShareX/blob/v15.0.0/ShareX.ScreenCaptureLib/Enums.cs) used older NVENC presets. RustX approximates those names with current speed and tuning options. For example, `llhp` becomes P2 with low latency. Numeric NVENC presets use the [ShareX 16+ order](https://github.com/ShareX/ShareX/blob/v16.0.0/ShareX.ScreenCaptureLib/Enums.cs) unless the document declares version 14 or 15.
+
+Video targets are limited to 100–100,000 kbps. `AAC_Bitrate` accepts 32–320 kbps. Choose an audio input locally to record sound. Other video codecs and custom-command profiles skip these overrides. RustX ignores imported FFmpeg paths, commands and audio device names. GIF capture uses its own settings.
+
+**Test encoder** sends four 320 × 240 test frames to [FFmpeg](https://ffmpeg.org/ffmpeg-codecs.html) and discards the output. It does not open capture devices, save a video or test real-time performance at your chosen resolution. Hardware encoding requires compatible hardware, a driver and an FFmpeg build with the encoder enabled. A failed test leaves your settings unchanged.
