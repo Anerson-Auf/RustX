@@ -6555,6 +6555,7 @@ dependencies = [
  "fontdue",
  "gpui-kit",
  "image",
+ "notify",
  "qrcode",
  "raw-window-handle",
  "regex",

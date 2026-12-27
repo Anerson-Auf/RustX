@@ -253,6 +253,7 @@ pub struct Config {
     pub copy: bool,
     pub copy_url: bool,
     pub clipboard_url: crate::download::ClipboardUrl,
+    pub watches: Vec<crate::watch::Rule>,
     pub after: crate::links::Policy,
     pub link_templates: std::sync::Arc<Vec<crate::links::Format>>,
     pub trust_shortener: bool,
@@ -296,6 +297,7 @@ impl Default for Config {
             copy: true,
             copy_url: true,
             clipboard_url: Default::default(),
+            watches: Vec::new(),
             after: Default::default(),
             link_templates: Default::default(),
             trust_shortener: false,
@@ -425,6 +427,11 @@ fn clear_protected(p: &mut Profile, key: &str) {
     }
 }
 impl Config {
+    pub fn pause_folders(&mut self) {
+        for r in &mut self.watches {
+            r.automatic = false
+        }
+    }
     pub fn load() -> Result<Self> {
         let path = root().join("config.dpapi");
         if !path.try_exists()? {
@@ -643,6 +650,10 @@ impl Config {
                 ))
             }
         }
+        for rule in &mut self.watches {
+            rule.enabled = false;
+            rule.automatic = false
+        }
         let accounts = docs.iter().find(|v| {
             v.get("RequestURL").is_none()
                 && v.get("RustXService").is_none()
@@ -663,6 +674,7 @@ impl Config {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
+                crate::watch::import(t, None, None, &mut self.watches, &mut skipped);
                 if let Some(list) = v["ClipboardContentFormats"].as_array() {
                     self.link_templates = crate::links::formats(list, &mut skipped);
                 }
@@ -687,6 +699,16 @@ impl Config {
                 let mut keys = vec![];
                 for item in h {
                     let t = &item["TaskSettings"];
+                    if t["WatchFolderList"].is_array() {
+                        let server = destinations.override_for(t).flatten();
+                        let routes = (server.is_none() && t["UseDefaultDestinations"] == false)
+                            .then(|| {
+                                ["Image", "File", "Text"].map(|kind| {
+                                    accounts.and_then(|v| destinations.resolve(v, t, kind))
+                                })
+                            });
+                        crate::watch::import(t, server, routes, &mut self.watches, &mut skipped);
+                    }
                     let Some(job) = crate::jobs::imported(t["Job"].as_str().unwrap_or("")) else {
                         skipped += 1;
                         continue;
@@ -1002,6 +1024,35 @@ mod tests {
             (Some(0), Some(0), Some(0))
         );
         assert_eq!(cfg.keys[2].job, "StopUploads");
+    }
+    #[test]
+    fn import_folders_without_starting_background_transfers() {
+        let app = json!({"DefaultTaskSettings":{
+            "WatchFolderEnabled":true,
+            "WatchFolderList":[{"FolderPath":"D:/Shots","Filter":"*.png","IncludeSubdirectories":true},
+                {"FolderPath":"//server/secret"},{"FolderPath":"D:/bad/../here"}]
+        }});
+        let tasks = json!({"Hotkeys":[{"TaskSettings":{
+            "Job":"FileUpload","OverrideCustomUploader":true,"CustomUploaderIndex":0,
+            "WatchFolderEnabled":true,
+            "WatchFolderList":[{"FolderPath":"D:/Incoming","Filter":"*.pdf","MoveFilesToScreenshotsFolder":true}]
+        }}]});
+        let servers =
+            json!({"CustomUploadersList":[{"RequestURL":"https://example.invalid/upload"}]});
+        let (mut c, _) = Config::default().merge(vec![servers, app, tasks]).unwrap();
+        assert_eq!(c.watches.len(), 2);
+        assert!(c.watches[0].recursive);
+        assert_eq!(c.watches[1].server, Some(0));
+        assert!(c.watches.iter().all(|r| !r.automatic && !r.enabled));
+        assert!(c.snapshot(None).watches.is_empty());
+        c.watches[1].enabled = true;
+        c.watches[1].automatic = true;
+        c.pause_folders();
+        assert!(c.watches[1].enabled && !c.watches[1].automatic);
+        let (c, _) = c
+            .merge(vec![json!({"RequestURL":"https://example.invalid/upload"})])
+            .unwrap();
+        assert!(c.watches.iter().all(|r| !r.automatic && !r.enabled));
     }
     #[test]
     fn url_upload_routes_and_clipboard_modes_follow_sharex() {

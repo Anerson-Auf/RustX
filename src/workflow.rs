@@ -385,6 +385,7 @@ impl Config {
             copy: self.copy,
             copy_url: self.copy_url,
             clipboard_url: self.clipboard_url,
+            watches: Vec::new(),
             after: self.after.clone(),
             link_templates: self.link_templates.clone(),
             trust_shortener: self.trust_shortener,

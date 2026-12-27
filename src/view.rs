@@ -12,6 +12,7 @@ mod queue;
 mod review;
 pub(crate) use profile_picker::Template;
 pub(crate) use response_test::ResponseTest;
+mod watch_panel;
 mod workflow_panel;
 use gpui_kit::{
     assets::IconName as I,
@@ -777,6 +778,8 @@ impl Shell {
                             _ => &mut s.config.text,
                         };
                         *slot = if *slot == Some(i) { None } else { Some(i) };
+                        s.config.pause_folders();
+                        s.refresh_folders(cx);
                         s.config.auto = false;
                         s.config.trust_shortener = false;
                         s.save(cx);
@@ -820,6 +823,19 @@ impl Shell {
                         shift(&mut s.config.file);
                         shift(&mut s.config.text);
                         shift(&mut s.config.shortener);
+                        for rule in &mut s.config.watches {
+                            shift(&mut rule.server);
+                            if let Some(routes) = &mut rule.routes {
+                                for slot in routes {
+                                    shift(slot)
+                                }
+                            }
+                        }
+                        for entry in &mut s.inbox.entries {
+                            shift(&mut entry.item.server)
+                        }
+                        s.config.pause_folders();
+                        s.refresh_folders(cx);
                         s.workflow_key = None;
                         s.config.keys.retain(|b| b.profile != Some(i));
                         for key in &mut s.config.keys {
@@ -1347,6 +1363,9 @@ impl Shell {
             ))
     }
     fn settings(&self, cx: &Cx, narrow: bool) -> Div {
+        if self.inbox.page {
+            return self.folder_panel(cx);
+        }
         if self.link_settings {
             return self.link_settings_view(cx);
         }
@@ -1596,6 +1615,17 @@ impl Shell {
             .child(self.clipboard_url_options(cx, None))
             .child(
                 line()
+                    .child(tr!("Watch folders", "Отслеживаемые папки"))
+                    .child(btn(
+                        cx,
+                        "watch-settings",
+                        tr!("Manage folders", "Управление папками"),
+                        I::FolderOpen,
+                        |s, cx| s.open_inbox(cx),
+                    )),
+            )
+            .child(
+                line()
                     .child(tr!("After upload", "После загрузки"))
                     .child(btn(
                         cx,
@@ -1722,6 +1752,8 @@ impl Shell {
                         });
                         s.config.auto = false;
                         s.config.trust_shortener = false;
+                        s.config.pause_folders();
+                        s.refresh_folders(cx);
                         s.listen(cx);
                         s.save(cx);
                         s.message(
@@ -1891,6 +1923,7 @@ impl Shell {
 }
 impl Render for Shell {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
+        self.prepare_filter(w, cx);
         if self.page == Page::Tools && self.clip_inputs.is_none() {
             self.clip_inputs = Some(std::array::from_fn(|_| {
                 cx.new(|cx| component::input::InputState::new(w, cx))
@@ -1956,6 +1989,7 @@ impl Render for Shell {
                             );
                         }
                         s.batch = None;
+                        s.inbox.leave();
                         s.guide_settings = false;
                         s.link_settings = false;
                         s.sheet = None;
@@ -2092,6 +2126,28 @@ impl Render for Shell {
                         |s, cx| s.capture("AbortScreenRecording", None, cx),
                     ));
             }
+        } else if self.inbox.active() || !self.inbox.entries.is_empty() {
+            let n = self.inbox.pending();
+            let text = if compact {
+                format!("{n}")
+            } else {
+                tr_format!("Folder inbox · {n}", "Из папок · {n}")
+            };
+            nav = nav.child(
+                btn(cx, "watch-inbox", text, I::FolderOpen, |s, cx| {
+                    s.open_inbox(cx)
+                })
+                .aria_label(tr!("Watch folders", "Отслеживаемые папки"))
+                .text_color(rgb(
+                    if self.inbox.errors.iter().any(Option::is_some) {
+                        0xff9990
+                    } else if n > 0 {
+                        ORANGE
+                    } else {
+                        MUTED
+                    },
+                )),
+            )
         } else {
             nav = nav.child(muted(tr_format!(
                 "{}   ·   {} s",
@@ -2126,8 +2182,27 @@ impl Render for Shell {
                 Page::Tools => self.utilities(cx),
             }
         };
+        let automatic_folders = self
+            .config
+            .watches
+            .iter()
+            .filter(|r| r.enabled && r.automatic)
+            .count();
         let status = if self.status.is_empty() {
-            if self.config.auto {
+            if self.inbox.sending {
+                tr!(
+                    "Uploading a new file from a watched folder",
+                    "Отправка файла из отслеживаемой папки"
+                )
+                .into()
+            } else if automatic_folders > 0 {
+                tr_format!(
+                    "Folder auto-upload on · {automatic_folders}",
+                    "Автоотправка из папок включена · {automatic_folders}"
+                )
+            } else if self.inbox.page {
+                tr!("Folder auto-upload off", "Автоотправка из папок выключена").into()
+            } else if self.config.auto {
                 tr!("Automatic uploads on", "Автоотправка включена").to_owned()
             } else {
                 tr!("Saving locally", "Локальное сохранение").to_owned()
@@ -2149,7 +2224,7 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.prompt.is_some() || s.sheet.is_some() || s.download.is_some() {
+                if s.prompt.is_some() || s.sheet.is_some() || s.download.is_some() || s.inbox.page {
                     return;
                 }
                 if s.editing.is_some() {
@@ -2220,6 +2295,13 @@ impl Render for Shell {
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.inbox.page && s.page == Page::Settings => {
+                        if s.inbox.filter.take().is_none() && s.inbox.confirm.take().is_none() {
+                            s.inbox.leave()
+                        }
+                        w.focus(&s.focus, cx);
+                        s.message("", cx)
+                    }
                     "escape" if s.download.is_some() => {
                         s.close_download(cx);
                         w.focus(&s.focus, cx)
@@ -2293,7 +2375,7 @@ impl Render for Shell {
                     .bg(rgb(PANEL))
                     .text_size(px(12.))
                     .text_color(rgb(if self.error { 0xff9990 } else { MUTED }))
-                    .child(icon(if self.busy {
+                    .child(icon(if self.busy || self.inbox.sending {
                         I::Clock
                     } else if self.error {
                         I::X
@@ -2309,7 +2391,8 @@ impl Render for Shell {
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
                     .when(
-                        self.sheet.is_none()
+                        !self.inbox.page
+                            && self.sheet.is_none()
                             && self.download.is_none()
                             && self.batch.is_none()
                             && self.review.is_none()

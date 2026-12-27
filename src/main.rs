@@ -28,6 +28,7 @@ mod updates;
 mod upload;
 mod utilities;
 mod view;
+mod watch;
 mod workflow;
 
 use anyhow::Result;
@@ -96,6 +97,7 @@ struct Shell {
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     response_test: Option<view::ResponseTest>,
     download: Option<view::DownloadForm>,
+    inbox: watch::Inbox,
     prompt: Option<view::Prompt>,
     pin_menu: Option<config::Binding>,
     pin_settings: bool,
@@ -295,6 +297,7 @@ impl Shell {
         }
         cfg.auto = false;
         cfg.trust_shortener = false;
+        cfg.pause_folders();
         if self.locked {
             self.fail(
                 tr!(
@@ -310,6 +313,7 @@ impl Shell {
             return;
         }
         self.config = cfg;
+        self.refresh_folders(cx);
         self.draft = None;
         self.message(
             tr!(
@@ -327,6 +331,8 @@ impl Shell {
             move || cfg.import(&path),
             |s, (cfg, msg), cx| {
                 s.config = cfg;
+                s.inbox.leave();
+                s.refresh_folders(cx);
                 s.workflow_key = None;
                 s.page = Page::Servers;
                 s.message(msg, cx);
@@ -339,7 +345,7 @@ impl Shell {
         self.pick_with(kind, self.config.snapshot(None), cx)
     }
     fn pick_with(&mut self, kind: &'static str, plan: Arc<Config>, cx: &mut Cx) {
-        let folder = matches!(kind, "folder" | "flow-folder" | "send-folder");
+        let folder = matches!(kind, "folder" | "flow-folder" | "send-folder" | "watch");
         let workflow_key = self.workflow_key;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
@@ -348,6 +354,7 @@ impl Shell {
             prompt: Some(
                 match kind {
                     "send-folder" => tr!("Upload folder", "Отправить папку"),
+                    "watch" => tr!("Watch folder", "Отслеживать папку"),
                     "folder" | "flow-folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
                     "effect-preset" => tr!(
@@ -371,6 +378,7 @@ impl Shell {
                 let Some(path) = paths.pop() else { return };
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
+                    "watch" => s.add_folder(path, cx),
                     "effect-preset" => s.run(
                         tr!("Reading preset…", "Читаю пресет…"),
                         cx,
@@ -764,8 +772,23 @@ impl Shell {
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
         if job == "StopUploads" {
+            let folders = self.config.watches.iter().any(|r| r.automatic);
+            if folders {
+                self.config.pause_folders();
+                self.refresh_folders(cx);
+                self.save(cx);
+            }
             if self.download.is_some() {
                 return self.close_download(cx);
+            }
+            if folders && !self.batch.as_ref().is_some_and(|q| q.active) {
+                return self.message(
+                    tr!(
+                        "Watch folders switched to review · current transfer can finish",
+                        "Папки переведены на проверку · начатая отправка завершится"
+                    ),
+                    cx,
+                );
             }
             return self.stop_batch(cx);
         }
@@ -814,6 +837,7 @@ impl Shell {
         }
         self.sheet = None;
         self.download = None;
+        self.inbox.leave();
         let plan = self.config.snapshot(binding);
         self.pin_menu = None;
         if job == "PinToScreenMenu" {
@@ -1611,6 +1635,7 @@ fn main() {
                         draft: None,
                         response_test: None,
                         download: None,
+                        inbox: Default::default(),
                         prompt: None,
                         pin_menu: None,
                         pin_settings: false,
@@ -1626,7 +1651,8 @@ fn main() {
                         clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {
-                        s.listen(cx)
+                        s.listen(cx);
+                        s.refresh_folders(cx)
                     }
                     if s.locked {
                         s.fail(
@@ -1646,6 +1672,16 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            if s.inbox.sending {
+                                s.message(
+                                    tr!(
+                                        "Wait for the current folder upload",
+                                        "Дождитесь отправки текущего файла"
+                                    ),
+                                    cx,
+                                );
+                                return false;
+                            }
                             if s.download.as_ref().is_some_and(|d| d.active()) {
                                 s.close_download(cx);
                                 return false;

@@ -14,10 +14,23 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Capture,"url-input"),(Page::Capture,"url-progress")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
+                if name=="folders"{
+                    s.inbox.page=true;
+                    let mut first=watch::Rule::new(r"D:\Projects\Screenshots".into());
+                    first.enabled=true;
+                    first.recursive=true;
+                    first.server=Some(0);
+                    s.inbox.ready[0]=true;
+                    let mut second=watch::Rule::new(r"D:\Projects\Deliverables\A long project folder name with nested directories\Review".into());
+                    second.mask="*.pdf;*.zip".into();
+                    s.config.watches=vec![first,second];
+                    s.inbox.preview(s.config.snapshot(None));
+                }
+                if name=="folder-confirm"{s.inbox.confirm=Some((0,true))}
                 s.download=matches!(name,"url-input"|"url-progress").then(||view::DownloadForm::demo(s.config.snapshot(None),name=="url-progress"));
                 s.pin_settings=name=="pinsettings";
                 s.guide_settings=name=="guides";
@@ -153,6 +166,9 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
             assert_eq!(sheet.link.format(&sheet.template).as_deref(),sample.short.as_deref());
             assert_eq!(sheet.link.thumb,sample.thumb);
         });
+        if std::env::args().any(|a|a=="--measure"){
+            folder_transfer(&shell,cx).await;
+        }
         cx.update(region::preview_pins).await.unwrap();
         let path="target/home.png".into();
         let input=if std::env::args().any(|a|a=="--compact"){region::Input::Effects(path,true)}else{region::Input::File(path)};
@@ -160,4 +176,89 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         task.await.unwrap();
         cx.update(|cx|cx.quit());
     }).detach();
+}
+
+async fn folder_transfer(shell: &Entity<Shell>, cx: &mut AsyncApp) {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let root = tempfile::tempdir_in(std::env::current_dir().unwrap().join("target")).unwrap();
+    let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/upload", socket.local_addr().unwrap());
+    let responder = std::thread::spawn(move || {
+        let (mut client, _) = socket.accept().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut data = Vec::new();
+        while !data.ends_with(b"new-body") {
+            let mut buf = [0; 512];
+            let n = client.read(&mut buf).unwrap();
+            assert!(n > 0 && data.len() < 8192);
+            data.extend_from_slice(&buf[..n]);
+        }
+        assert!(data.starts_with(b"POST /upload "));
+        write!(
+            client,
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhttps://example.org/new"
+        )
+        .unwrap();
+    });
+    shell.update(cx, |s, cx| {
+        s.inbox.entries.clear();
+        s.config.profiles =
+            vec![config::Profile(serde_json::json!({"RequestURL":url,"Body":"Binary"})).into()];
+        let mut rule = watch::Rule::new(root.path().into());
+        rule.server = Some(0);
+        rule.enabled = true;
+        s.config.watches = vec![rule];
+        s.refresh_folders(cx);
+    });
+    for automatic in [false, true] {
+        if automatic {
+            shell.update(cx, |s, cx| {
+                s.config.watches[0].automatic = true;
+                s.refresh_folders(cx);
+            });
+        }
+        for _ in 0..60 {
+            if shell.update(cx, |s, _| s.inbox.ready[0]) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+        }
+        assert!(shell.update(cx, |s, _| s.inbox.ready[0]));
+        let path = root
+            .path()
+            .join(if automatic { "auto.png" } else { "review.png" });
+        std::fs::write(&path, if automatic { "new-body" } else { "review-only" }).unwrap();
+        for _ in 0..100 {
+            if shell.update(cx, |s, _| {
+                s.inbox.entries.len() == 1 + usize::from(automatic) && !s.inbox.sending
+            }) {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(40))
+                .await;
+        }
+        shell.update(cx,|s,_|{
+            assert_eq!(s.inbox.pending(),1);
+            assert!(matches!(s.inbox.entries[0].item.state,batch::State::Ready));
+            if automatic{
+                assert!(matches!(&s.inbox.entries[1].item.state,batch::State::Sent(link) if link.url=="https://example.org/new"))
+            }
+        });
+        assert!(path.exists())
+    }
+    responder.join().unwrap();
+    shell.update(cx, |s, cx| {
+        s.config.watches.clear();
+        s.refresh_folders(cx);
+        s.inbox.entries.clear();
+    });
+    eprintln!("Folder transfer: review stayed local, automatic rule sent one file to loopback");
 }

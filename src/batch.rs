@@ -21,7 +21,7 @@ unsafe extern "system" {
     fn GetDriveTypeW(root: *const u16) -> u32;
 }
 
-fn local(path: &Path) -> bool {
+pub(crate) fn local(path: &Path) -> bool {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return false;
@@ -38,7 +38,7 @@ fn local(path: &Path) -> bool {
     matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6)
 }
 
-fn accessible(path: &Path) -> Result<Metadata> {
+pub(crate) fn accessible(path: &Path) -> Result<Metadata> {
     // Check each component before traversing it, including a junction above the selection.
     let mut current = PathBuf::new();
     let mut last = None;
@@ -69,7 +69,7 @@ pub struct Stamp {
     created: u64,
 }
 impl Stamp {
-    fn from(meta: &Metadata) -> Self {
+    pub(crate) fn from(meta: &Metadata) -> Self {
         Self {
             size: meta.len(),
             modified: meta.last_write_time(),
@@ -134,6 +134,26 @@ pub fn picture(path: &Path) -> bool {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "avif" | "tif" | "tiff"
         )
     })
+}
+pub(crate) fn private(path: &Path, meta: &Metadata) -> bool {
+    meta.file_attributes() & 6 != 0
+        || path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with('.')
+        || matches!(
+            path.extension()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .as_str(),
+            "sxcu" | "sxb" | "dpapi" | "pem" | "key" | "pfx" | "lnk"
+        )
+        || path
+            .file_name()
+            .unwrap_or_default()
+            .eq_ignore_ascii_case("UploadersConfig.json")
 }
 pub struct Queue {
     pub plan: Arc<Config>,
@@ -218,26 +238,7 @@ impl Queue {
                 queue.skipped += 1;
                 continue;
             };
-            if !explicit
-                && (meta.file_attributes() & 6 != 0
-                    || path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .starts_with('.')
-                    || matches!(
-                        path.extension()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_ascii_lowercase()
-                            .as_str(),
-                        "sxcu" | "sxb" | "dpapi" | "pem" | "key" | "pfx" | "lnk"
-                    )
-                    || path
-                        .file_name()
-                        .unwrap_or_default()
-                        .eq_ignore_ascii_case("UploadersConfig.json"))
-            {
+            if !explicit && private(&path, &meta) {
                 queue.skipped += 1;
                 continue;
             }
@@ -363,7 +364,7 @@ impl Queue {
     }
 }
 
-fn send(
+pub(crate) fn send(
     path: &Path,
     stamp: Stamp,
     as_text: bool,
