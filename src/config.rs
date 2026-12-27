@@ -2103,6 +2103,45 @@ mod tests {
     }
 
     #[test]
+    fn recorder_keeps_per_key_gif_options_when_importing_sharex() {
+        use crate::recording::encoding::Palette;
+        let defaults = json!({"DefaultTaskSettings":{"CaptureSettings":{"FFmpegOptions":{
+            "VideoCodec":"hevc_nvenc","GIFStatsMode":0,"GIFDither":"sierra2_4a","GIFBayerScale":4
+        }}}});
+        let mut keys = Vec::new();
+        for (i, options) in [
+            json!({"VideoCodec":"gif","GIFStatsMode":"DiFf","GIFDither":1}),
+            json!({"GIFStatsMode":2,"GIFDither":"Floyd_Steinberg","GIFBayerScale":0}),
+            json!({"GIFStatsMode":1,"GIFDither":"atkinson","GIFBayerScale":6}),
+            json!({"GIFStatsMode":5,"GIFDither":"bayer:foo=2","GIFBayerScale":-1}),
+            json!({"GIFStatsMode":"single","GIFDither":0,"UseCustomCommands":true}),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            keys.push(json!({"HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},"TaskSettings":{
+                "Job":"ScreenRecorderGIF","UseDefaultCaptureSettings":i==2,"CaptureSettings":{"FFmpegOptions":options}
+            }}));
+        }
+        let (cfg, _) = Config::default()
+            .merge(vec![json!({"Hotkeys":keys}), defaults])
+            .unwrap();
+        let cfg: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        assert_eq!(cfg.keys.len(), 5);
+        for (i, key) in cfg.keys.iter().enumerate() {
+            let e = cfg.snapshot(Some(key)).encoding;
+            assert_eq!(e.encoder(), "hevc_nvenc");
+            let expected = match i {
+                0 => (Palette::Diff, 1, 4),
+                1 => (Palette::Single, 3, 0),
+                _ => (Palette::Full, 5, 4),
+            };
+            assert_eq!((e.palette(), e.dither(), e.bayer_scale()), expected);
+        }
+        assert_eq!(Config::default().encoding.palette(), Palette::Fast);
+    }
+
+    #[test]
     fn recorder_keeps_hardware_profiles_distinct_and_translates_old_nvenc_presets() {
         for (version, preset, tune) in [
             ("14.1.0", "p2", "hq"),

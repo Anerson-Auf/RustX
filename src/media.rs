@@ -323,6 +323,12 @@ impl Recording {
         cmd.arg("-vf").arg(filter);
         if !gif {
             encoding.configure(&mut cmd, audio);
+        } else if encoding.palette() != crate::recording::encoding::Palette::Fast {
+            // Lossless RGB, including odd-sized regions. Quantize only once
+            // after the last take, so a pause doesn't change the palette.
+            cmd.args([
+                "-c:v", "ffv1", "-level", "3", "-pix_fmt", "bgr0", "-threads", "1",
+            ]);
         }
         let started = Instant::now();
         let mut child = cmd

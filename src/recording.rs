@@ -1,4 +1,5 @@
 pub(crate) mod encoding;
+mod palette;
 use crate::{
     Cx, Shell,
     config::Config,
@@ -10,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 pub use encoding::{Encoding, Rate};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Command, Stdio},
@@ -34,6 +35,8 @@ pub enum Event {
     Running,
     Tick(u64),
     Paused(u64),
+    RenderingGif,
+    GifProgress(u8),
     Done(Result<Option<PathBuf>>),
 }
 
@@ -128,6 +131,8 @@ impl Controls {
     }
 }
 
+pub(crate) const PARTS_PREFIX: &str = "RustX-parts-";
+
 struct Parts {
     first: Rect,
     encoding: Encoding,
@@ -145,7 +150,7 @@ impl Parts {
         let output = media::output(cfg, extension, Some(dimensions))?;
         // Keep completed segments recoverable on a crash or a failed remux.
         let dir = tempfile::Builder::new()
-            .prefix("RustX-parts-")
+            .prefix(PARTS_PREFIX)
             .tempdir_in(&cfg.folder)?
             .keep();
         Ok(Self {
@@ -160,7 +165,12 @@ impl Parts {
     }
 
     fn name(&self, n: usize) -> String {
-        format!("part-{n}.{}", self.extension)
+        let ext = if self.adaptive_gif() {
+            "mkv"
+        } else {
+            self.extension
+        };
+        format!("part-{n}.{ext}")
     }
 
     fn recovery(&self, error: anyhow::Error) -> anyhow::Error {
@@ -234,14 +244,17 @@ impl Parts {
                 _ => break,
             }
         }
-        self.publish().map(Some)
+        if self.adaptive_gif() {
+            let _ = events.send_blocking(Event::RenderingGif);
+        }
+        self.publish(Some(events)).map(Some)
     }
 
-    fn publish(&self) -> Result<PathBuf> {
-        let path = if self.count == 1 {
+    fn publish(&self, events: Option<&async_channel::Sender<Event>>) -> Result<PathBuf> {
+        let path = if self.count == 1 && !self.adaptive_gif() {
             self.dir.join(self.name(0))
         } else {
-            self.join()?
+            self.join(events)?
         };
         let mut file = tempfile::TempPath::try_from_path(path)?;
         file.disable_cleanup(true);
@@ -263,7 +276,7 @@ impl Parts {
         Ok(())
     }
 
-    fn join(&self) -> Result<PathBuf> {
+    fn join(&self, events: Option<&async_channel::Sender<Event>>) -> Result<PathBuf> {
         let list = self.dir.join("parts.ffconcat");
         let mut file = fs::File::create_new(&list)?;
         writeln!(file, "ffconcat version 1.0")?;
@@ -272,6 +285,35 @@ impl Parts {
         }
         drop(file);
         let out = self.dir.join(format!("joined.{}", self.extension));
+        if self.adaptive_gif() {
+            self.render_gif(&list, &out, events)?;
+        } else {
+            let mut cmd = Self::concat(&list);
+            cmd.args(["-map", "0:v:0", "-map", "0:a:0?"]);
+            if self.extension == "gif" {
+                // A stream copy would leave the first GIF trailer in the middle.
+                cmd.args(["-c:v", "gif", "-loop", "0"]);
+            } else {
+                cmd.args(["-c", "copy"]);
+                if self.encoding.hevc() {
+                    cmd.args(["-tag:v", "hvc1"]);
+                }
+            }
+            self.finish(
+                cmd,
+                &out,
+                tr!("Could not join recording", "Не удалось соединить фрагменты"),
+                None,
+            )?;
+        }
+        fs::remove_file(list).context(tr!(
+            "Cannot remove recording list",
+            "Не удалось удалить список фрагментов"
+        ))?;
+        Ok(out)
+    }
+
+    fn concat(list: &std::path::Path) -> Command {
         let mut cmd = Command::new("ffmpeg.exe");
         cmd.creation_flags(0x08000000 | 0x4000)
             .args([
@@ -279,6 +321,14 @@ impl Parts {
                 "-loglevel",
                 "error",
                 "-n",
+                "-cpucount",
+                "1",
+                "-threads",
+                "1",
+                "-filter_threads",
+                "1",
+                "-filter_complex_threads",
+                "1",
                 "-protocol_whitelist",
                 "file",
                 "-f",
@@ -287,40 +337,69 @@ impl Parts {
                 "1",
                 "-i",
             ])
-            .arg(&list)
-            .args(["-map", "0:v:0", "-map", "0:a:0?"]);
-        if self.extension == "gif" {
-            // Copying GIF packets keeps the first file's trailer. Decode and
-            // stream frames through one encoder so readers see every segment.
-            cmd.args([
-                "-threads",
-                "1",
-                "-filter_threads",
-                "1",
-                "-c:v",
-                "gif",
-                "-loop",
-                "0",
-            ]);
+            .arg(list);
+        cmd
+    }
+
+    fn finish(
+        &self,
+        mut cmd: Command,
+        out: &std::path::Path,
+        message: &'static str,
+        events: Option<&async_channel::Sender<Event>>,
+    ) -> Result<()> {
+        let timeout =
+            Duration::from_secs((self.elapsed.as_secs().saturating_mul(3)).clamp(180, 7200));
+        if events.is_some() {
+            cmd.args(["-nostats", "-progress", "pipe:1"])
+                .stdout(Stdio::piped());
         } else {
-            cmd.args(["-c", "copy"]);
-            if self.encoding.hevc() {
-                cmd.args(["-tag:v", "hvc1"]);
-            }
+            cmd.stdout(Stdio::null());
         }
         let mut child = cmd
-            .arg(&out)
+            .args(["-threads", "1"])
+            .arg(out)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        let progress = child
+            .stdout
+            .take()
+            .zip(events.cloned())
+            .map(|(pipe, events)| {
+                let duration = self.elapsed.as_micros().max(1);
+                thread::Builder::new()
+                    .name("gif-progress".into())
+                    .spawn(move || {
+                        let mut last = 0;
+                        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                            if let Some(us) = line
+                                .strip_prefix("out_time_us=")
+                                .and_then(|v| v.parse::<u64>().ok())
+                            {
+                                let percent = (u128::from(us) * 100 / duration).min(99) as u8;
+                                if percent > last
+                                    && events.try_send(Event::GifProgress(percent)).is_ok()
+                                {
+                                    last = percent;
+                                }
+                            }
+                        }
+                    })
+            });
+        let progress = match progress.transpose() {
+            Ok(thread) => thread,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error.into());
+            }
+        };
         let started = Instant::now();
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() < Duration::from_secs(180) => {
-                    thread::sleep(Duration::from_millis(80))
-                }
+                Ok(None) if started.elapsed() < timeout => thread::sleep(Duration::from_millis(80)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -328,15 +407,11 @@ impl Parts {
                 }
             }
         };
-        ensure!(
-            status.success() && out.metadata()?.len() > 0,
-            tr!("Could not join recording", "Не удалось соединить фрагменты")
-        );
-        fs::remove_file(list).context(tr!(
-            "Cannot remove recording list",
-            "Не удалось удалить список фрагментов"
-        ))?;
-        Ok(out)
+        if let Some(thread) = progress {
+            let _ = thread.join();
+        }
+        ensure!(status.success() && out.metadata()?.len() > 0, message);
+        Ok(())
     }
 }
 
@@ -493,6 +568,27 @@ impl Shell {
                                 rec.seconds = seconds;
                                 cx.notify();
                             }
+                            Event::RenderingGif => {
+                                rec.pending = true;
+                                s.recording_highlights(None, cx);
+                                if restore {
+                                    native::show(s.window);
+                                }
+                                s.message(
+                                    tr!(
+                                        "Building GIF palette and saving…",
+                                        "Подбор палитры и сохранение GIF…"
+                                    ),
+                                    cx,
+                                );
+                            }
+                            Event::GifProgress(percent) => s.message(
+                                tr_format!(
+                                    "Saving GIF · {percent}%",
+                                    "Сохранение GIF · {percent}%"
+                                ),
+                                cx,
+                            ),
                             Event::Paused(seconds) => {
                                 rec.seconds = seconds;
                                 rec.paused = true;

@@ -29,6 +29,28 @@ pub const QSV_PRESETS: [&str; 7] = [
     "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow",
 ];
 
+pub const GIF_DITHERS: [&str; 9] = [
+    "none",
+    "bayer",
+    "heckbert",
+    "floyd_steinberg",
+    "sierra2",
+    "sierra2_4a",
+    "sierra3",
+    "burkes",
+    "atkinson",
+];
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Palette {
+    #[default]
+    Fast,
+    Full,
+    Diff,
+    Single,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rate {
@@ -124,6 +146,9 @@ pub(crate) fn normalize_nvenc(task: &mut Value, major: u8) {
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Encoding {
+    pub palette: Option<Palette>,
+    pub dither: Option<u8>,
+    pub bayer_scale: Option<u8>,
     pub engine: Option<Engine>,
     pub hevc: Option<bool>,
     pub preset: Option<u8>,
@@ -145,6 +170,16 @@ impl Encoding {
         if options["UseCustomCommands"] == true {
             return result;
         }
+        // ShareX stores GIF preferences alongside the current video encoder.
+        // Keep them even if the selected video codec is unavailable here.
+        result.dither = index(&options["GIFDither"], &GIF_DITHERS);
+        result.bayer_scale = options["GIFBayerScale"].as_u64().map(|n| n.min(5) as u8);
+        result.palette = match index(&options["GIFStatsMode"], &["full", "diff", "single"]) {
+            Some(0) => Some(Palette::Full),
+            Some(1) => Some(Palette::Diff),
+            Some(2) => Some(Palette::Single),
+            _ => None,
+        };
         if !options["VideoCodec"].is_null() {
             let Some((engine, hevc)) = Engine::parse(&options["VideoCodec"]) else {
                 return result;
@@ -198,6 +233,9 @@ impl Encoding {
     pub fn apply(self, target: &mut Self) {
         macro_rules! overlay {($($key:ident),*)=>{$(target.$key=self.$key.or(target.$key);)*};}
         overlay!(
+            palette,
+            dither,
+            bayer_scale,
             engine,
             hevc,
             preset,
@@ -216,6 +254,17 @@ impl Encoding {
 
     pub fn engine(self) -> Engine {
         self.engine.unwrap_or_default()
+    }
+    pub fn palette(self) -> Palette {
+        self.palette.unwrap_or_default()
+    }
+    pub fn dither(self) -> u8 {
+        self.dither
+            .filter(|n| (*n as usize) < GIF_DITHERS.len())
+            .unwrap_or(5)
+    }
+    pub fn bayer_scale(self) -> u8 {
+        self.bayer_scale.unwrap_or(2).min(5)
     }
     pub fn hevc(self) -> bool {
         self.hevc.unwrap_or_default()

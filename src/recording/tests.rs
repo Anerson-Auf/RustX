@@ -88,7 +88,7 @@ fn filename_collision_keeps_both_files_and_cleanup_is_scoped() {
     fs::write(&source, b"part").unwrap();
     fs::write(&parts.output, b"existing").unwrap();
     parts.count = 1;
-    let err = parts.publish().unwrap_err();
+    let err = parts.publish(None).unwrap_err();
     assert!(parts.recovery(err).to_string().contains("RustX-parts-"));
     assert_eq!(fs::read(&source).unwrap(), b"part");
     assert_eq!(fs::read(&parts.output).unwrap(), b"existing");
@@ -289,7 +289,7 @@ fn hevc_parts_keep_sample_entry_size_and_colors_after_reframe() {
         part.stop().unwrap();
         parts.count += 1;
     }
-    let output = parts.publish().unwrap();
+    let output = parts.publish(None).unwrap();
     assert!(!parts.dir.exists());
     let info = read_output(
         "ffprobe.exe",
@@ -331,20 +331,203 @@ fn hevc_parts_keep_sample_entry_size_and_colors_after_reframe() {
 }
 
 #[test]
+fn gif_settings_accept_only_supported_names_and_numbers() {
+    use encoding::{GIF_DITHERS, Palette};
+    for (i, name) in GIF_DITHERS.iter().enumerate() {
+        for value in [serde_json::json!(name), serde_json::json!(i)] {
+            let enc = Encoding::from_sharex(
+                &serde_json::json!({"GIFStatsMode":"1","GIFDither":value,"GIFBayerScale":450}),
+            );
+            assert_eq!(enc.palette(), Palette::Diff);
+            assert_eq!(enc.dither() as usize, i);
+            assert_eq!(enc.bayer_scale(), 5);
+        }
+    }
+    let restored: Encoding = serde_json::from_str(r#"{"dither":255,"bayer_scale":255}"#).unwrap();
+    assert_eq!(
+        (
+            restored.palette(),
+            restored.dither(),
+            restored.bayer_scale()
+        ),
+        (Palette::Fast, 5, 5)
+    );
+}
+
+#[test]
+fn adaptive_gif_keeps_frames_across_takes_and_cleans_scratch_files() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    use encoding::{GIF_DITHERS, Palette};
+    for (i, dither) in GIF_DITHERS.iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parts = parts_for(dir.path(), true);
+        let mode = [Palette::Full, Palette::Diff, Palette::Single][i % 3];
+        parts.encoding = Encoding {
+            palette: Some(mode),
+            dither: Some(i as u8),
+            bayer_scale: Some(0),
+            ..Default::default()
+        };
+        let takes = if i < 3 { 2 } else { 1 };
+        for (color, area) in [("red", START), ("blue", NEXT)].into_iter().take(takes) {
+            let mut cmd = Command::new("ffmpeg.exe");
+            let source = format!(
+                "color=c={color}:size={}x{}:rate=10:duration=0.4,format=rgb24,drawbox=w=10:h=10:c=green:t=fill",
+                area.w, area.h
+            );
+            cmd.creation_flags(0x08000000 | 0x4000).args([
+                "-loglevel",
+                "error",
+                "-n",
+                "-cpucount",
+                "1",
+                "-threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                &source,
+            ]);
+            let path = parts.dir.join(parts.name(parts.count));
+            assert_eq!(path.extension().unwrap(), "mkv");
+            let mut video = Recording::encode(
+                cmd,
+                path,
+                Recording::canvas(START, area, true),
+                parts.encoding,
+                true,
+                false,
+                400,
+            )
+            .unwrap();
+            let start = Instant::now();
+            while !video.finished() && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(30));
+            }
+            assert!(video.finished());
+            video.stop().unwrap();
+            parts.count += 1;
+        }
+        let (tx, rx) = async_channel::bounded(4);
+        parts.elapsed = Duration::from_millis(400 * takes as u64);
+        let output = parts.publish(Some(&tx)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::GifProgress(1..=99))));
+        assert!(!parts.dir.exists());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        let mut decoder = gif::DecodeOptions::new();
+        decoder.set_color_output(gif::ColorOutput::RGBA);
+        let mut reader = decoder.read_info(fs::File::open(output).unwrap()).unwrap();
+        assert_eq!((reader.width(), reader.height()), (128, 72));
+        let mut count = 0;
+        let mut image = vec![[0u8; 3]; 128 * 72];
+        while let Some(frame) = reader.read_next_frame().unwrap() {
+            assert_eq!(frame.delay, 10);
+            for (p, rgba) in frame.buffer.chunks_exact(4).enumerate() {
+                if rgba[3] == 0 {
+                    continue;
+                }
+                let x = p % frame.width as usize + frame.left as usize;
+                let y = p / frame.width as usize + frame.top as usize;
+                image[128 * y + x].copy_from_slice(&rgba[..3]);
+            }
+            let [r, _, b] = image[36 * 128 + 64];
+            if count < 4 {
+                assert!(r > 225 && b < 20)
+            } else {
+                assert!(b > 225 && r < 20);
+                assert!(image[36 * 128].iter().all(|v| *v < 20));
+            }
+            count += 1;
+        }
+        assert_eq!(count, 4 * takes);
+        println!("GIF {mode:?} {dither}: {count} frames decoded");
+    }
+}
+
+#[test]
+fn bayer_scale_changes_gradient_pixels_without_resizing_odd_regions() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), true);
+    parts.first = Rect {
+        w: 129,
+        h: 73,
+        ..START
+    };
+    parts.encoding.palette = Some(encoding::Palette::Full);
+    parts.encoding.dither = Some(1);
+    let mut cmd = Command::new("ffmpeg.exe");
+    cmd.creation_flags(0x08000000 | 0x4000).args([
+        "-loglevel",
+        "error",
+        "-n",
+        "-cpucount",
+        "1",
+        "-threads",
+        "1",
+        "-f",
+        "lavfi",
+        "-i",
+        "nullsrc=s=129x73:r=10:d=0.3,format=gbrp,geq=r=2*X:g=3*Y:b=X+Y",
+    ]);
+    let mut take = Recording::encode(
+        cmd,
+        parts.dir.join(parts.name(0)),
+        Recording::canvas(parts.first, parts.first, true),
+        parts.encoding,
+        true,
+        false,
+        300,
+    )
+    .unwrap();
+    let start = Instant::now();
+    while !take.finished() && start.elapsed() < Duration::from_secs(10) {
+        thread::sleep(Duration::from_millis(30));
+    }
+    assert!(take.finished());
+    take.stop().unwrap();
+    parts.count = 1;
+    let mut first = None;
+    for scale in [0, 5] {
+        parts.encoding.bayer_scale = Some(scale);
+        let out = parts.join(None).unwrap();
+        let frame = image::open(&out).unwrap().to_rgb8();
+        assert_eq!(frame.dimensions(), (129, 73));
+        if let Some(earlier) = first.take() {
+            let changed = frame.pixels().zip(earlier).filter(|(a, b)| *a != b).count();
+            assert!(changed > 100, "Only {changed} pixels changed");
+        }
+        first = Some(frame.pixels().copied().collect::<Vec<_>>());
+        fs::remove_file(out).unwrap();
+    }
+    parts.clean().unwrap();
+    assert!(!parts.dir.exists());
+}
+
+#[test]
 fn pause_releases_encoder_and_keeps_only_active_frames() {
     if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
         return;
     }
-    for (gif, audio, next) in [
-        (true, false, Action::Resume(START)),
-        (false, false, Action::Resume(START)),
-        (true, false, Action::Resume(NEXT)),
-        (false, true, Action::Resume(NEXT)),
-        (false, false, Action::Discard),
-        (true, false, Action::Save),
+    use encoding::Palette::{Diff, Fast, Full, Single};
+    for (gif, audio, next, palette) in [
+        (true, false, Action::Resume(START), Fast),
+        (false, false, Action::Resume(START), Full),
+        (true, false, Action::Resume(NEXT), Fast),
+        (false, true, Action::Resume(NEXT), Fast),
+        (false, false, Action::Discard, Fast),
+        (true, false, Action::Save, Fast),
+        (true, false, Action::Resume(NEXT), Diff),
+        (true, false, Action::Save, Single),
+        (true, false, Action::Discard, Full),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut parts = parts_for(dir.path(), gif);
+        parts.encoding.palette = Some(palette);
         if audio {
             parts.encoding = Encoding {
                 preset: Some(0),
