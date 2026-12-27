@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -108,7 +108,14 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     _=>""
                 }.into();
                 s.job_group=(name=="shortcuts").then_some(1);
-                s.workflow_key=match name{"workflow"|"routes"=>Some(0),"recorder"=>Some(3),_=>None};
+                s.workflow_key=match name{"workflow"|"routes"=>Some(0),"recorder"|"nvenc"|"amf"|"qsv"|"x265"=>Some(3),_=>None};
+                s.config.keys[3].workflow.encoding=match name {
+                    "nvenc"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":6,"NVENC_Preset":"p4","NVENC_Tune":"ll","NVENC_Bitrate":8000})),
+                    "amf"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":"h264_amf","AMF_Usage":5,"AMF_Quality":1,"AMF_Bitrate":12345})),
+                    "qsv"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":9,"QSV_Preset":0,"QSV_Bitrate":6000})),
+                    "x265"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":1,"x264_Preset":"ultrafast","x264_CRF":24})),
+                    _=>Default::default(),
+                };
                 s.edit_route=(name=="routes").then_some(1);
                 if name=="routes"{
                     if width>=800. {
@@ -214,6 +221,26 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                         cx.notify();
                     });
                 }).unwrap();
+            }
+            if name=="x265" && std::env::var_os("RUSTX_TEST_FFMPEG").is_some(){
+                let clicked=window.update(cx,|_,w,cx|{
+                    w.draw(cx).clear(cx);
+                    if w.scale_factor()!=1. || w.viewport_size()!=size(px(824.),px(568.)){return false}
+                    let position=point(px(140.),px(338.));
+                    w.simulate_mouse_move(position,cx);
+                    w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,..Default::default()}),cx);
+                    w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);
+                    assert!(shell.read(cx).encoder_probe.is_some());
+                    true
+                }).unwrap();
+                if clicked {
+                    for _ in 0..220{
+                        if shell.update(cx,|s,_|s.encoder_probe.as_ref().is_some_and(view::EncoderProbe::finished)){break}
+                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                    }
+                    shell.update(cx,|s,_|assert!(s.encoder_probe.as_ref().is_some_and(view::EncoderProbe::passed)));
+                    println!("Encoder button: synthetic HEVC passed");
+                }
             }
             if name=="response"{
                 window.update(cx,|_,w,cx|{

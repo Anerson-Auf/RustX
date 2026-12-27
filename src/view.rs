@@ -2,6 +2,7 @@ use super::*;
 pub(crate) mod countdown;
 mod desktop;
 mod encoder;
+pub(crate) use encoder::EncoderProbe;
 mod index_panel;
 pub(crate) use index_panel::IndexPanel;
 #[cfg(feature = "visual-tests")]

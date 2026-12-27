@@ -1,7 +1,90 @@
 use super::*;
-use crate::recording::{Encoding, Rate};
+use crate::recording::{Encoding, Rate, encoding::Engine};
+
+pub(crate) struct EncoderProbe {
+    encoding: Encoding,
+    result: Option<std::result::Result<(), String>>,
+}
+#[cfg(feature = "visual-tests")]
+impl EncoderProbe {
+    pub(crate) fn finished(&self) -> bool {
+        self.result.is_some()
+    }
+    pub(crate) fn passed(&self) -> bool {
+        matches!(self.result, Some(Ok(())))
+    }
+}
 
 impl Shell {
+    fn check_encoder(&mut self, enc: Encoding, cx: &mut Cx) {
+        if self
+            .encoder_probe
+            .as_ref()
+            .is_some_and(|p| p.result.is_none())
+        {
+            return;
+        }
+        self.encoder_probe = Some(EncoderProbe {
+            encoding: enc,
+            result: None,
+        });
+        cx.notify();
+        let task = cx.background_spawn(async move { enc.probe().map_err(|e| e.to_string()) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.encoder_probe = Some(EncoderProbe {
+                    encoding: enc,
+                    result: Some(result),
+                });
+                cx.notify()
+            });
+        })
+        .detach();
+    }
+
+    fn probe_control(&self, applied: Encoding, cx: &Cx) -> Div {
+        let probe = self.encoder_probe.as_ref();
+        let running = probe.is_some_and(|p| p.result.is_none());
+        let test = if running {
+            tr!("Testing…", "Проверка…")
+        } else {
+            tr!("Test encoder", "Проверить")
+        };
+        let row = line()
+            .flex_wrap()
+            .child(row().child(title(applied.encoder())).child(btn(
+                cx,
+                "probe-encoder",
+                test,
+                I::Play,
+                move |s, cx| s.check_encoder(applied, cx),
+            )));
+        let note = div().text_size(px(13.)).text_color(rgb(MUTED));
+        let status = match probe {
+            Some(p) if p.result.is_none() => note.child(tr!(
+                "Encoding four test frames…",
+                "Кодирую четыре тестовых кадра…"
+            )),
+            Some(EncoderProbe {
+                encoding,
+                result: Some(Ok(())),
+            }) if *encoding == applied => note.child(tr!(
+                "Passed · 320 × 240, video only",
+                "Готово · 320 × 240, без звука"
+            )),
+            Some(EncoderProbe {
+                encoding,
+                result: Some(Err(message)),
+            }) if *encoding == applied => note.text_color(rgb(ORANGE)).child(message.clone()),
+            _ => note.child(tr!(
+                "Test frames only. No screen or audio capture.",
+                "Тестовые кадры без захвата экрана и звука."
+            )),
+        };
+        row.child(status)
+    }
+
     pub(super) fn encoder_settings(&self, cx: &Cx, key: Option<usize>, applied: Encoding) -> Div {
         let local = key.map_or(self.config.encoding, |i| {
             self.config.keys[i].workflow.encoding
@@ -44,35 +127,142 @@ impl Shell {
                 block = block.child(line().flex_wrap().child($label).child(options));
             }};
         }
+
+        field!(
+            hevc,
+            tr!("Video", "Видео"),
+            applied.hevc(),
+            [(false, "H.264"), (true, "H.265")]
+        );
+        field!(
+            engine,
+            tr!("Encoder", "Кодировщик"),
+            applied.engine(),
+            [
+                (Engine::Cpu, "CPU"),
+                (Engine::Nvenc, "NVENC"),
+                (Engine::Amf, "AMD AMF"),
+                (Engine::Qsv, "Intel QSV")
+            ]
+        );
+        block = block.child(self.probe_control(applied, cx));
         let preset = applied.preset_name();
-        field!(
-            preset,
-            format!("H.264 · {preset}"),
-            applied.preset.unwrap_or(2),
-            [
-                (0, "ultrafast"),
-                (2, "veryfast"),
-                (4, "fast"),
-                (5, "medium")
-            ]
-        );
-        let rate = match applied.video_rate() {
-            Rate::Crf(n) => format!("CRF {n}"),
-            Rate::Kbps(k) => tr_format!("{k} kbps", "{k} кбит/с"),
-        };
-        field!(
-            rate,
-            rate,
-            applied.video_rate(),
-            [
-                (Rate::Crf(18), "CRF 18"),
-                (Rate::Crf(20), "20"),
-                (Rate::Crf(24), "24"),
-                (Rate::Crf(28), "28"),
-                (Rate::Kbps(3000), "3 Mbps"),
-                (Rate::Kbps(8000), "8 Mbps")
-            ]
-        );
+        let speed = tr_format!("Preset · {preset}", "Пресет · {preset}");
+        match applied.engine() {
+            Engine::Cpu => {
+                field!(
+                    preset,
+                    speed,
+                    applied.preset.unwrap_or(2),
+                    [
+                        (0, "ultrafast"),
+                        (2, "veryfast"),
+                        (4, "fast"),
+                        (5, "medium")
+                    ]
+                );
+                let rate = match applied.video_rate() {
+                    Rate::Crf(n) => format!("CRF {n}"),
+                    Rate::Kbps(k) => tr_format!("{k} kbps", "{k} кбит/с"),
+                };
+                field!(
+                    rate,
+                    rate,
+                    applied.video_rate(),
+                    [
+                        (Rate::Crf(18), "CRF 18"),
+                        (Rate::Crf(20), "20"),
+                        (Rate::Crf(24), "24"),
+                        (Rate::Crf(28), "28"),
+                        (Rate::Kbps(3000), "3 Mbps"),
+                        (Rate::Kbps(8000), "8 Mbps")
+                    ]
+                );
+            }
+            Engine::Nvenc => {
+                field!(
+                    nv_preset,
+                    speed,
+                    applied.nv_preset.unwrap_or(3),
+                    [
+                        (0, "P1"),
+                        (1, "P2"),
+                        (2, "P3"),
+                        (3, "P4"),
+                        (4, "P5"),
+                        (5, "P6"),
+                        (6, "P7")
+                    ]
+                );
+                field!(
+                    nv_tune,
+                    tr!("Tuning", "Режим"),
+                    applied.nv_tune.unwrap_or(1),
+                    [(0, "HQ"), (1, "LL"), (2, "ULL"), (3, "Lossless")]
+                );
+            }
+            Engine::Amf => {
+                field!(
+                    amf_quality,
+                    speed,
+                    applied.amf_quality.unwrap_or(0),
+                    [
+                        (0, tr!("Speed", "Скорость")),
+                        (1, tr!("Balanced", "Баланс")),
+                        (2, tr!("Quality", "Качество"))
+                    ]
+                );
+                field!(
+                    amf_usage,
+                    tr!("Usage", "Режим"),
+                    applied.amf_usage.unwrap_or(2),
+                    [
+                        (0, tr!("Standard", "Обычный")),
+                        (1, "ULL"),
+                        (2, "LL"),
+                        (3, tr!("Webcam", "Камера")),
+                        (4, "HQ"),
+                        (5, "LL + HQ")
+                    ]
+                );
+            }
+            Engine::Qsv => {
+                field!(
+                    qsv_preset,
+                    speed,
+                    applied.qsv_preset.unwrap_or(2),
+                    [
+                        (0, "veryfast"),
+                        (1, "faster"),
+                        (2, "fast"),
+                        (3, "medium"),
+                        (4, "slow"),
+                        (5, "slower"),
+                        (6, "veryslow")
+                    ]
+                );
+            }
+        }
+        if applied.engine() != Engine::Cpu
+            && let Rate::Kbps(k) = applied.video_rate()
+        {
+            let mbps = f64::from(k) / 1000.;
+            let rate = tr_format!("{mbps} Mbps", "{mbps} Мбит/с");
+            let options = [
+                (1500, "1.5"),
+                (3000, "3"),
+                (6000, "6"),
+                (8000, "8"),
+                (12000, "12"),
+                (20000, "20"),
+            ];
+            match applied.engine() {
+                Engine::Nvenc => field!(nv_kbps, rate, k, options),
+                Engine::Amf => field!(amf_kbps, rate, k, options),
+                Engine::Qsv => field!(qsv_kbps, rate, k, options),
+                Engine::Cpu => unreachable!(),
+            }
+        }
         let aac = applied.audio_rate();
         field!(
             aac,
@@ -80,9 +270,28 @@ impl Shell {
             aac,
             [(96, "96"), (128, "128"), (192, "192"), (256, "256")]
         );
-        block.child(muted(tr!(
-            "Lower CRF improves quality. Faster presets use less CPU.",
-            "Ниже CRF — выше качество. Быстрые пресеты снижают нагрузку на процессор."
-        )))
+        let tip = match applied.engine() {
+            Engine::Cpu if applied.hevc() => tr!(
+                "H.265 uses more CPU. Try ultrafast or select H.264.",
+                "H.265 сильнее нагружает CPU. Попробуйте ultrafast или H.264."
+            ),
+            Engine::Cpu => tr!(
+                "Lower CRF improves quality. Faster presets use less CPU.",
+                "Ниже CRF — выше качество. Быстрые пресеты снижают нагрузку на процессор."
+            ),
+            Engine::Nvenc => tr!(
+                "P1 favors speed, P7 favors quality. LL and ULL reduce latency.",
+                "P1 для скорости, P7 для качества. LL и ULL уменьшают задержку."
+            ),
+            Engine::Amf => tr!(
+                "LL and ULL reduce latency. HQ favors image quality.",
+                "LL и ULL уменьшают задержку. HQ повышает качество."
+            ),
+            Engine::Qsv => tr!(
+                "Quick Sync requires a compatible Intel GPU and driver.",
+                "Quick Sync требует совместимой графики Intel и драйвера."
+            ),
+        };
+        block.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tip))
     }
 }
