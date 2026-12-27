@@ -200,6 +200,7 @@ fn label(job: &str) -> &'static str {
         "StartScreenRecorderGIF" => tr!("Start GIF", "Начать GIF"),
         "StopScreenRecording" => tr!("Stop recording", "Остановить запись"),
         "PauseScreenRecording" => tr!("Pause / resume recording", "Пауза / продолжение записи"),
+        "ReframeRecording" => tr!("Change recording area", "Изменить область записи"),
         "AbortScreenRecording" => tr!("Discard recording…", "Удалить запись…"),
         "PinToScreenFromClipboard" => tr!("Pin clipboard image", "Закрепить из буфера"),
         "PinToScreenFromFile" => tr!("Pin image file", "Закрепить из файла"),
@@ -2385,7 +2386,7 @@ impl Render for Shell {
             form.prepare(w, cx)
         }
         let compact =
-            w.viewport_size().width < px(if self.recording.is_some() { 810. } else { 705. });
+            w.viewport_size().width < px(if self.recording.is_some() { 860. } else { 705. });
         let mut nav = row().px_3().py_2().gap_1();
         for (page, name, i) in [
             (Page::Capture, tr!("Capture", "Захват"), I::Camera),
@@ -2558,6 +2559,13 @@ impl Render for Shell {
                         })
                         .when(recording.paused, |b| b.text_color(rgb(ORANGE))),
                     )
+                    .child(tool(
+                        cx,
+                        "change-area",
+                        label("ReframeRecording"),
+                        I::Crop,
+                        |s, cx| s.capture("ReframeRecording", None, cx),
+                    ))
                     .child(
                         btn(
                             cx,

@@ -474,6 +474,7 @@ pub fn allowed(job: &str, paused: bool, pause_fullscreen: bool) -> bool {
             "StopScreenRecording"
                 | "AbortScreenRecording"
                 | "PauseScreenRecording"
+                | "ReframeRecording"
                 | "StopAutoCapture"
                 | "StopUploads"
                 | "ActiveWindowBorderless"
@@ -770,6 +771,7 @@ mod tests {
         assert!(allowed("DisableHotkeys", true, true));
         assert!(allowed("ActiveWindowBorderless", false, true));
         assert!(allowed("StopScreenRecording", false, true));
+        assert!(allowed("ReframeRecording", false, true));
         assert!(allowed("RectangleRegion", false, false));
     }
     #[test]

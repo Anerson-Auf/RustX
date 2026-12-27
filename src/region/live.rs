@@ -12,6 +12,21 @@ enum Action {
     Gif,
     Video,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Capture,
+    DuringRecording,
+    Reframe(Rect),
+}
+impl Mode {
+    fn allows(self, action: Action) -> bool {
+        match self {
+            Self::Reframe(_) => action == Action::Capture,
+            Self::DuringRecording => !matches!(action, Action::Gif | Action::Video),
+            Self::Capture => true,
+        }
+    }
+}
 #[derive(Clone, Copy)]
 enum Gesture {
     Draw(Pt),
@@ -26,6 +41,21 @@ struct Frame {
     held: bool,
 }
 impl Frame {
+    fn for_mode(screen: Rect, cursor: Pt, mode: Mode) -> Self {
+        let mut frame = Self::new(screen, cursor);
+        if let Mode::Reframe(r) = mode
+            && r.x >= screen.x
+            && r.y >= screen.y
+            && r.x.saturating_add(r.w) <= screen.x + screen.w
+            && r.y.saturating_add(r.h) <= screen.y + screen.h
+            && r.w >= MIN
+            && r.h >= MIN
+        {
+            frame.selected = Some(r);
+            frame.held = true;
+        }
+        frame
+    }
     fn new(screen: Rect, cursor: Pt) -> Self {
         Self {
             screen,
@@ -124,11 +154,11 @@ struct Live {
     monitor: Rect,
     focus: FocusHandle,
     result: async_channel::Sender<(Rect, Action)>,
-    recording: bool,
+    mode: Mode,
 }
 impl Live {
     fn finish(&mut self, action: Action, w: &mut Window) {
-        if self.recording && matches!(action, Action::Gif | Action::Video) {
+        if !self.mode.allows(action) {
             return;
         }
         if let Some(r) = self.frame.valid() {
@@ -219,7 +249,8 @@ impl Render for Live {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseUpEvent, w, cx| {
-                    if s.frame.release(native::cursor(), e.modifiers.shift) {
+                    let hold = e.modifiers.shift || matches!(s.mode, Mode::Reframe(_));
+                    if s.frame.release(native::cursor(), hold) {
                         s.finish(Action::Capture, w)
                     } else {
                         cx.notify()
@@ -298,7 +329,18 @@ impl Render for Live {
             )))
         }
         let m = self.monitor;
-        let mut hint = if f.held {
+        let reframe = matches!(self.mode, Mode::Reframe(_));
+        let mut hint = if reframe {
+            if unit(m.w) < px(580.) {
+                tr!("Enter  Resume", "Enter  Продолжить")
+            } else {
+                tr!(
+                    "Move or resize   ·   Enter  Resume",
+                    "Сдвигайте рамку или её углы   ·   Enter  Продолжить"
+                )
+            }
+            .to_owned()
+        } else if f.held {
             tr!(
                 "Enter  Capture    E  Edit    C  Copy    P  Pin",
                 "Enter  Снять    E  Редактор    C  Копия    P  Закрепить"
@@ -311,7 +353,7 @@ impl Render for Live {
             )
             .to_owned()
         };
-        if f.held && !self.recording {
+        if f.held && self.mode == Mode::Capture {
             hint.push_str("    G  GIF    V  MP4")
         }
         let bottom = f.cursor.1 < m.y + m.h / 2;
@@ -337,7 +379,11 @@ impl Render for Live {
                         div()
                             .text_color(rgb(0xff913f))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr!("Live", "Без паузы")),
+                            .child(if reframe {
+                                tr!("Paused", "Пауза")
+                            } else {
+                                tr!("Live", "Без паузы")
+                            }),
                     )
                     .child(hint)
                     .child(div().text_color(rgb(0xb6bac4)).child("Esc")),
@@ -352,7 +398,7 @@ fn open(
     monitor: Rect,
     cursor: Pt,
     guides: Guides,
-    recording: bool,
+    mode: Mode,
     result: async_channel::Sender<(Rect, Action)>,
 ) -> Task<anyhow::Result<(AnyWindowHandle, Entity<Live>)>> {
     transparent_window(popup(), cx, move |w, cx| {
@@ -371,12 +417,12 @@ fn open(
                 .detach()
             }
             Live {
-                frame: Frame::new(screen, cursor),
+                frame: Frame::for_mode(screen, cursor, mode),
                 guides,
                 monitor,
                 focus,
                 result,
-                recording,
+                mode,
             }
         })
     })
@@ -385,7 +431,7 @@ fn open(
 fn select(
     cx: &mut App,
     guides: Guides,
-    recording: bool,
+    mode: Mode,
 ) -> Task<anyhow::Result<Option<(Rect, Action)>>> {
     let monitor = native::monitor();
     let screen = if guides.monitor_only.unwrap_or(false) {
@@ -394,7 +440,7 @@ fn select(
         native::desktop()
     };
     let (tx, rx) = async_channel::bounded(1);
-    let window = open(cx, screen, monitor, native::cursor(), guides, recording, tx);
+    let window = open(cx, screen, monitor, native::cursor(), guides, mode, tx);
     cx.spawn(async move |_| {
         let (_, view) = window.await?;
         drop(view);
@@ -416,11 +462,66 @@ fn prepare_plan(plan: &mut Arc<Config>, action: Action) {
     }
 }
 impl Shell {
+    pub(crate) fn reframe_recording(&mut self, cx: &mut crate::Cx) {
+        let Some(rec) = self.recording.as_mut() else {
+            return;
+        };
+        if !rec.paused || rec.pending || rec.confirm {
+            return;
+        }
+        if self.busy {
+            return self.message(
+                tr!(
+                    "Recording paused · finish the current task first",
+                    "Запись на паузе · сначала завершите текущую задачу"
+                ),
+                cx,
+            );
+        }
+        self.busy = true;
+        // Keep global resume and save shortcuts from racing the overlay.
+        rec.pending = true;
+        let restore = native::hide(self.window);
+        let selection = select(cx, rec.guides, Mode::Reframe(rec.area));
+        cx.spawn(async move |weak, cx| {
+            let result = selection.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.busy = false;
+                let Some(rec) = s.recording.as_mut() else {
+                    return;
+                };
+                rec.pending = false;
+                if let Ok(Some((next, Action::Capture))) = result {
+                    if let Err(error) = next.validate() {
+                        native::show(s.window);
+                        return s.fail(error, cx);
+                    }
+                    if restore {
+                        native::minimize(s.window);
+                    }
+                    return s.dispatch_recording(crate::recording::Action::Resume(next), cx);
+                }
+                if restore || result.is_err() {
+                    native::show(s.window);
+                }
+                match result {
+                    Err(error) => s.fail(error, cx),
+                    _ => s.message(tr!("Recording paused", "Запись приостановлена"), cx),
+                }
+            });
+        })
+        .detach();
+    }
     pub(crate) fn live_capture(&mut self, mut plan: Arc<Config>, cx: &mut crate::Cx) {
         let id = self.window;
         let restore = native::hide(id);
         self.busy = true;
-        let selection = select(cx, plan.guides, self.recording.is_some());
+        let mode = if self.recording.is_some() {
+            Mode::DuringRecording
+        } else {
+            Mode::Capture
+        };
+        let selection = select(cx, plan.guides, mode);
         cx.spawn(async move |weak, cx| {
             let selected = selection.await;
             let _ = weak.update(cx, move |s, cx| {
@@ -501,7 +602,7 @@ pub(crate) fn preview(cx: &mut App) -> Task<anyhow::Result<()>> {
         h: 568,
     };
     let (tx, rx) = async_channel::bounded(1);
-    let window = open(cx, d, d, (110, 100), Guides::default(), false, tx);
+    let window = open(cx, d, d, (110, 100), Guides::default(), Mode::Capture, tx);
     cx.spawn(async move |cx| {
         let (handle, view) = window.await?;
         handle.update(cx, |_, w, _| w.resize(size(px(824.), px(568.))))?;
@@ -526,6 +627,19 @@ pub(crate) fn preview(cx: &mut App) -> Task<anyhow::Result<()>> {
             );
             let alpha = img.get_pixel(5, 5)[3];
             assert!((80..125).contains(&alpha), "dim outside, alpha={alpha}");
+            view.update(cx, |s, cx| {
+                s.mode = Mode::Reframe(s.frame.valid().unwrap());
+                s.finish(Action::Copy, w);
+                s.finish(Action::Video, w);
+                assert!(rx.is_empty());
+                cx.notify();
+            });
+            w.draw(cx).clear(cx);
+            w.render_to_image()
+                .unwrap()
+                .save("target/reframe.png")
+                .unwrap();
+            view.update(cx, |s, _| s.mode = Mode::Capture);
             view.update(cx, |s, _| s.finish(Action::Edit, w));
         })?;
         assert_eq!(
@@ -546,13 +660,67 @@ pub(crate) fn preview(cx: &mut App) -> Task<anyhow::Result<()>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, Arc, Config, Frame, Rect, Remembered, prepare_plan};
+    use super::{Action, Arc, Config, Frame, Mode, Rect, Remembered, prepare_plan};
     const D: Rect = Rect {
         x: -1920,
         y: -300,
         w: 3840,
         h: 1380,
     };
+    #[test]
+    fn reframe_requires_confirmation_and_preserves_monitor_bounds() {
+        let area = Rect {
+            x: -400,
+            y: -200,
+            w: 800,
+            h: 600,
+        };
+        let mode = Mode::Reframe(area);
+        assert!(mode.allows(Action::Capture));
+        for action in [
+            Action::Edit,
+            Action::Copy,
+            Action::Pin,
+            Action::Video,
+            Action::Gif,
+        ] {
+            assert!(!mode.allows(action));
+        }
+        let mut frame = Frame::for_mode(D, (50, 50), mode);
+        assert_eq!(frame.valid(), Some(area));
+        frame.start((0, 0), false, 6);
+        assert!(!frame.release((-1000, -100), true));
+        assert_eq!(
+            frame.valid(),
+            Some(Rect {
+                x: -1400,
+                y: -300,
+                ..area
+            })
+        );
+        frame.start((-600, 300), false, 6);
+        assert!(!frame.release((-700, 200), true));
+        assert_eq!(
+            frame.valid(),
+            Some(Rect {
+                x: -1400,
+                y: -300,
+                w: 700,
+                h: 500
+            })
+        );
+        let single = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let mut fresh = Frame::for_mode(single, (10, 10), mode);
+        assert_eq!(fresh.valid(), None);
+        fresh.start((10, 20), false, 6);
+        assert!(!fresh.release((300, 400), true));
+        assert!(fresh.held);
+    }
     #[test]
     fn release_without_freezing_and_hold_to_adjust() {
         let mut f = Frame::new(D, (0, 0));

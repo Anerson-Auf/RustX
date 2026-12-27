@@ -23,7 +23,7 @@ use std::{
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
     Pause,
-    Resume,
+    Resume(Rect),
     Save,
     Discard,
 }
@@ -37,6 +37,9 @@ pub enum Event {
 
 pub struct Controls {
     tx: SyncSender<Action>,
+    pub area: Rect,
+    pub guides: crate::region::Guides,
+    reframe: bool,
     pub paused: bool,
     pub confirm: bool,
     pub pending: bool,
@@ -50,31 +53,34 @@ impl Controls {
         gif: bool,
     ) -> Result<(Self, async_channel::Receiver<Event>)> {
         let (tx, rx) = mpsc::sync_channel(1);
+        let guides = cfg.guides;
         let (events, stream) = async_channel::bounded(4);
         thread::Builder::new()
             .name("recording".into())
             .spawn(move || {
-                let result =
-                    Parts::new(&cfg, gif, (rect.w as u32, rect.h as u32)).and_then(|mut parts| {
-                        parts
-                            .run(
-                                &rx,
-                                &events,
-                                cfg.record_ms,
-                                !gif && cfg.audio.is_some(),
-                                || {
-                                    rect.validate()?;
-                                    thread::sleep(Duration::from_millis(220));
-                                    Ok(Recording::input(rect, &cfg, gif))
-                                },
-                            )
-                            .map_err(|error| parts.recovery(error))
-                    });
+                let result = Parts::new(&cfg, gif, rect).and_then(|mut parts| {
+                    parts
+                        .run(
+                            &rx,
+                            &events,
+                            cfg.record_ms,
+                            !gif && cfg.audio.is_some(),
+                            |rect| {
+                                rect.validate()?;
+                                thread::sleep(Duration::from_millis(220));
+                                Ok(Recording::input(rect, &cfg, gif))
+                            },
+                        )
+                        .map_err(|error| parts.recovery(error))
+                });
                 let _ = events.send_blocking(Event::Done(result));
             })?;
         Ok((
             Self {
                 tx,
+                area: rect,
+                guides,
+                reframe: false,
                 paused: false,
                 pending: true,
                 confirm: false,
@@ -85,10 +91,18 @@ impl Controls {
     }
 
     pub fn send(&mut self, action: Action) -> bool {
-        if self.pending || (action == Action::Discard && !(self.confirm && self.paused)) {
+        if self.pending
+            || (action == Action::Discard && !(self.confirm && self.paused))
+            || (matches!(action, Action::Resume(_)) && (!self.paused || self.confirm))
+        {
             return false;
         }
         self.pending = self.tx.try_send(action).is_ok();
+        if self.pending
+            && let Action::Resume(rect) = action
+        {
+            self.area = rect;
+        }
         self.pending
     }
 
@@ -96,6 +110,14 @@ impl Controls {
     pub fn preview(name: &str) -> Option<Self> {
         matches!(name, "recording" | "paused" | "discard").then(|| Self {
             tx: mpsc::sync_channel(1).0,
+            guides: Default::default(),
+            area: Rect {
+                x: 125,
+                y: 143,
+                w: 506,
+                h: 259,
+            },
+            reframe: false,
             seconds: 83,
             paused: name != "recording",
             pending: false,
@@ -105,6 +127,7 @@ impl Controls {
 }
 
 struct Parts {
+    first: Rect,
     dir: PathBuf,
     output: PathBuf,
     extension: &'static str,
@@ -113,7 +136,8 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(cfg: &Config, gif: bool, dimensions: (u32, u32)) -> Result<Self> {
+    fn new(cfg: &Config, gif: bool, first: Rect) -> Result<Self> {
+        let dimensions = (first.w as u32, first.h as u32);
         let extension = if gif { "gif" } else { "mp4" };
         let output = media::output(cfg, extension, Some(dimensions))?;
         // Keep completed segments recoverable on a crash or a failed remux.
@@ -122,6 +146,7 @@ impl Parts {
             .tempdir_in(&cfg.folder)?
             .keep();
         Ok(Self {
+            first,
             dir,
             output,
             extension,
@@ -151,9 +176,10 @@ impl Parts {
         events: &async_channel::Sender<Event>,
         limit_ms: u32,
         audio: bool,
-        mut input: impl FnMut() -> Result<Command>,
+        mut input: impl FnMut(Rect) -> Result<Command>,
     ) -> Result<Option<PathBuf>> {
         let limit = Duration::from_millis(limit_ms.min(3_600_000) as u64);
+        let mut area = self.first;
         loop {
             let remaining = limit.saturating_sub(self.elapsed);
             if limit_ms > 0 && remaining < Duration::from_millis(1) {
@@ -161,8 +187,9 @@ impl Parts {
             }
             let path = self.dir.join(self.name(self.count));
             let mut part = Recording::encode(
-                input()?,
+                input(area)?,
                 path,
+                Recording::canvas(self.first, area, self.extension == "gif"),
                 self.extension == "gif",
                 audio,
                 remaining.as_millis() as u32,
@@ -194,7 +221,7 @@ impl Parts {
             let _ = events.send_blocking(Event::Paused(self.elapsed.as_secs()));
             // The encoder and devices are closed. No timer runs while paused.
             match rx.recv() {
-                Ok(Action::Resume) => continue,
+                Ok(Action::Resume(next)) => area = next,
                 Ok(Action::Discard) => {
                     self.clean()?;
                     return Ok(None);
@@ -317,6 +344,12 @@ impl Shell {
             return;
         }
         let action = match job {
+            "ReframeRecording" if rec.confirm => return,
+            "ReframeRecording" if rec.paused => return self.reframe_recording(cx),
+            "ReframeRecording" => {
+                rec.reframe = true;
+                Action::Pause
+            }
             "AbortScreenRecording" => {
                 rec.confirm = true;
                 if rec.paused {
@@ -327,7 +360,7 @@ impl Shell {
                 Action::Pause
             }
             "PauseScreenRecording" if rec.confirm => return,
-            "PauseScreenRecording" if rec.paused => Action::Resume,
+            "PauseScreenRecording" if rec.paused => Action::Resume(rec.area),
             "PauseScreenRecording" => Action::Pause,
             "ConfirmDiscard" => Action::Discard,
             "KeepRecording" => {
@@ -337,10 +370,14 @@ impl Shell {
             }
             _ => Action::Save,
         };
-        if rec.send(action) {
+        self.dispatch_recording(action, cx);
+    }
+
+    pub(crate) fn dispatch_recording(&mut self, action: Action, cx: &mut Cx) {
+        if self.recording.as_mut().is_some_and(|rec| rec.send(action)) {
             let msg = match action {
                 Action::Pause => tr!("Pausing…", "Приостанавливаю…"),
-                Action::Resume => {
+                Action::Resume(_) => {
                     if native::hide(self.window) {
                         native::minimize(self.window);
                     }
@@ -393,7 +430,11 @@ impl Shell {
                             Event::Running => {
                                 rec.paused = false;
                                 rec.pending = false;
-                                s.last = Some(area);
+                                s.last = Some(if area.rect == rec.area {
+                                    area
+                                } else {
+                                    Remembered::live(rec.area)
+                                });
                                 s.recording_highlights(
                                     plan.record_highlight.then_some(plan.highlighter),
                                     cx,
@@ -411,8 +452,13 @@ impl Shell {
                                 if rec.confirm {
                                     native::show(s.window);
                                 }
+                                let reframe = std::mem::take(&mut rec.reframe);
                                 s.recording_highlights(None, cx);
-                                s.message(tr!("Recording paused", "Запись приостановлена"), cx)
+                                if reframe {
+                                    s.reframe_recording(cx)
+                                } else {
+                                    s.message(tr!("Recording paused", "Запись приостановлена"), cx)
+                                }
                             }
                             Event::Done(_) => unreachable!(),
                         }

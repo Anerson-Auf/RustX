@@ -1,5 +1,47 @@
 use super::*;
 use std::path::Path;
+const START: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: 128,
+    h: 72,
+};
+
+const NEXT: Rect = Rect {
+    x: -200,
+    y: 24,
+    w: 72,
+    h: 72,
+};
+
+#[test]
+fn recording_canvas_keeps_square_pixels_and_avoids_redundant_scaling() {
+    let wide = Rect {
+        w: 1921,
+        h: 1081,
+        ..START
+    };
+    assert_eq!(
+        Recording::canvas(wide, wide, false),
+        "pad=1922:1082:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    );
+    assert_eq!(
+        Recording::canvas(wide, wide, true),
+        "scale=960:540:flags=bilinear,setsar=1"
+    );
+    let moved = Rect { x: -842, ..START };
+    assert_eq!(Recording::canvas(START, moved, false), "setsar=1");
+    let narrow = Rect {
+        w: 5,
+        h: 2160,
+        ..START
+    };
+    assert_eq!(
+        Recording::canvas(START, narrow, true),
+        "scale=1:72:flags=bilinear,pad=128:72:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    );
+}
+
 fn parts_for(folder: &Path, gif: bool) -> Parts {
     Parts::new(
         &Config {
@@ -7,7 +49,7 @@ fn parts_for(folder: &Path, gif: bool) -> Parts {
             ..Default::default()
         },
         gif,
-        (120, 80),
+        START,
     )
     .unwrap()
 }
@@ -17,15 +59,21 @@ fn discard_is_explicit_and_never_queued_twice() {
     let (tx, rx) = mpsc::sync_channel(1);
     let mut controls = Controls {
         tx,
+        area: START,
+        guides: Default::default(),
+        reframe: false,
         paused: false,
         confirm: false,
         pending: false,
         seconds: 0,
     };
     assert!(!controls.send(Action::Discard));
+    assert!(!controls.send(Action::Resume(NEXT)));
+    assert_eq!(controls.area, START);
     controls.paused = true;
     assert!(!controls.send(Action::Discard));
     controls.confirm = true;
+    assert!(!controls.send(Action::Resume(NEXT)));
     assert!(controls.send(Action::Discard));
     assert_eq!(rx.recv().unwrap(), Action::Discard);
     assert!(!controls.send(Action::Discard));
@@ -51,7 +99,7 @@ fn filename_collision_keeps_both_files_and_cleanup_is_scoped() {
     assert!(!source.exists());
 }
 
-fn input(color: &str, audio: bool) -> Command {
+fn input(color: &str, audio: bool, area: Rect) -> Command {
     let mut cmd = Command::new("ffmpeg.exe");
     cmd.creation_flags(0x08000000 | 0x4000).args([
         "-loglevel",
@@ -62,7 +110,10 @@ fn input(color: &str, audio: bool) -> Command {
         "-f",
         "lavfi",
         "-i",
-        &format!("color=c={color}:size=128x72:rate=10:duration=5,realtime"),
+        &format!(
+            "color=c={color}:size={}x{}:rate=10:duration=5,realtime",
+            area.w, area.h
+        ),
     ]);
     if audio {
         cmd.args([
@@ -106,9 +157,10 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
         return;
     }
     for (gif, audio, next) in [
-        (true, false, Action::Resume),
-        (false, false, Action::Resume),
-        (false, true, Action::Resume),
+        (true, false, Action::Resume(START)),
+        (false, false, Action::Resume(START)),
+        (true, false, Action::Resume(NEXT)),
+        (false, true, Action::Resume(NEXT)),
         (false, false, Action::Discard),
         (true, false, Action::Save),
     ] {
@@ -122,7 +174,7 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
             tx.send(Action::Pause).unwrap();
             while let Ok(event) = stream.recv_blocking() {
                 if let Event::Paused(_) = event {
-                    if next == Action::Resume {
+                    if matches!(next, Action::Resume(_)) {
                         thread::sleep(Duration::from_millis(1100));
                     }
                     tx.send(next).unwrap();
@@ -131,14 +183,24 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
             }
             while stream.recv_blocking().is_ok() {}
         });
-        let mut colors = ["red", "blue"].into_iter();
+        let mut regions = Vec::new();
         let saved = parts
-            .run(&rx, &events, 2000, audio, || {
-                Ok(input(colors.next().unwrap(), audio))
+            .run(&rx, &events, 2000, audio, |area| {
+                regions.push(area);
+                Ok(input(
+                    if regions.len() == 1 { "red" } else { "blue" },
+                    audio,
+                    area,
+                ))
             })
             .unwrap();
         drop(events);
         handle.join().unwrap();
+        if let Action::Resume(area) = next {
+            assert_eq!(regions, [START, area]);
+        } else {
+            assert_eq!(regions, [START]);
+        }
         assert!(!parts.dir.exists());
         if next == Action::Discard {
             assert!(saved.is_none());
@@ -178,7 +240,7 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
                 "-filter_threads",
                 "1",
                 "-vf",
-                "scale=1:1",
+                "scale=8:1",
                 "-frames:v",
                 "40",
                 "-pix_fmt",
@@ -189,9 +251,14 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
             ],
             &path,
         );
-        assert!((15..=24).contains(&(rgb.len() / 3)), "{}", rgb.len() / 3);
+        assert!((15..=24).contains(&(rgb.len() / 24)), "{}", rgb.len() / 24);
         assert!(rgb[0] > 175 && rgb[2] < 80);
-        let end = &rgb[rgb.len() - 3..];
-        assert!(end[2] > 175 && end[0] < 80, "{end:?}");
+        let end = &rgb[rgb.len() - 24..];
+        assert!(end[14] > 175 && end[12] < 80, "{end:?}");
+        if next == Action::Resume(NEXT) {
+            assert!(end[2] < 40 && end[23] < 40, "expected black bars {end:?}");
+        } else {
+            assert!(end[2] > 175 && end[23] > 175, "unexpected padding {end:?}");
+        }
     }
 }

@@ -39,6 +39,7 @@ fn glyph(job: &str) -> I {
         "ScreenRecorderGIF" | "ScreenRecorderGIFActiveWindow" | "StartScreenRecorderGIF" => I::Play,
         "StopScreenRecording" | "StopAutoCapture" | "StopUploads" => I::Square,
         "PauseScreenRecording" => I::Pause,
+        "ReframeRecording" => I::Crop,
         "FileUpload" | "FolderUpload" => I::FileUp,
         "ClipboardUpload" | "ClipboardUploadWithContentViewer" => I::Clipboard,
         "UploadText" | "ImageWatermark" => I::Type,
@@ -80,7 +81,11 @@ struct Popup {
 fn menu(s: &Shell) -> Vec<String> {
     let mut list = vec!["OpenMainWindow", "None"];
     if s.recording.is_some() {
-        list.extend(["PauseScreenRecording", "StopScreenRecording"]);
+        list.extend([
+            "PauseScreenRecording",
+            "ReframeRecording",
+            "StopScreenRecording",
+        ]);
     } else {
         list.extend([
             "RectangleRegion",

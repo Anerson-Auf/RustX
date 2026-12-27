@@ -26,6 +26,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "StartScreenRecorder",
         "StartScreenRecorderGIF",
         "PauseScreenRecording",
+        "ReframeRecording",
         "StopScreenRecording",
         "AbortScreenRecording",
     ],

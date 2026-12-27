@@ -932,7 +932,10 @@ impl Shell {
         if (video && self.recording.is_some())
             || matches!(
                 job,
-                "StopScreenRecording" | "PauseScreenRecording" | "AbortScreenRecording"
+                "StopScreenRecording"
+                    | "PauseScreenRecording"
+                    | "AbortScreenRecording"
+                    | "ReframeRecording"
             )
         {
             return self.recording_action(job, cx);

@@ -86,7 +86,7 @@ impl Choice {
     }
 }
 impl Remembered {
-    fn live(rect: Rect) -> Self {
+    pub(crate) fn live(rect: Rect) -> Self {
         Self {
             rect,
             review: false,

@@ -273,9 +273,39 @@ impl Recording {
         }
         cmd
     }
+    // All parts must decode to one canvas, even when the user changes the
+    // selection between takes. Scale the chosen pixels, never the input area.
+    pub fn canvas(first: Rect, area: Rect, gif: bool) -> String {
+        let rounded = |n: i64, d: i64| ((n + d / 2) / d).max(1);
+        let (mut width, mut height) = (i64::from(first.w), i64::from(first.h));
+        if gif && width > 960 {
+            height = rounded(height * 960, width);
+            width = 960;
+        }
+        let (iw, ih) = (i64::from(area.w), i64::from(area.h));
+        let (w, h) = if iw * height > ih * width {
+            (width, rounded(ih * width, iw))
+        } else {
+            (rounded(iw * height, ih), height)
+        };
+        if !gif {
+            width += width % 2;
+            height += height % 2;
+        }
+        let mut filter = String::new();
+        if (w, h) != (iw, ih) {
+            filter.push_str(&format!("scale={w}:{h}:flags=bilinear,"));
+        }
+        if (w, h) != (width, height) {
+            filter.push_str(&format!("pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,"));
+        }
+        filter.push_str("setsar=1");
+        filter
+    }
     pub fn encode(
         mut cmd: Command,
         path: PathBuf,
+        filter: String,
         gif: bool,
         audio: bool,
         limit: u32,
@@ -291,13 +321,9 @@ impl Recording {
             cmd.arg("-an");
         }
         cmd.args(["-threads", "2", "-filter_threads", "1"]);
-        if gif {
-            cmd.args(["-vf", "scale='min(960,iw)':-1:flags=bilinear"]);
-        } else {
-            // Pad the encoded frame, never crop or expand the screen capture.
+        cmd.arg("-vf").arg(filter);
+        if !gif {
             cmd.args([
-                "-vf",
-                "pad=ceil(iw/2)*2:ceil(ih/2)*2",
                 "-c:v",
                 "libx264",
                 // Keep decode and presentation timestamps aligned at pause boundaries.
@@ -570,8 +596,21 @@ mod tests {
                     "5",
                 ]);
             }
-            let mut rec =
-                Recording::encode(cmd, path, gif, audio, if gif { 1000 } else { 0 }).unwrap();
+            let first = Rect {
+                x: 0,
+                y: 0,
+                w: 321,
+                h: 181,
+            };
+            let mut rec = Recording::encode(
+                cmd,
+                path,
+                Recording::canvas(first, first, gif),
+                gif,
+                audio,
+                if gif { 1000 } else { 0 },
+            )
+            .unwrap();
             if gif {
                 while !rec.finished() && rec.elapsed() < Duration::from_secs(4) {
                     thread::sleep(Duration::from_millis(100))
