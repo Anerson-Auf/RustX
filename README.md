@@ -28,6 +28,20 @@ Press **M** and click an object. Drag a blue handle to resize it, or drag an end
 
 </details>
 
+**Remove a section from the middle.** Press <kbd>Shift</kbd> + <kbd>U</kbd> in the editor. Choose **Rows** (H) and drag vertically across the unwanted rows. Choose **Cols** (V) and drag horizontally to remove columns. Release to join the edges. Undo with Ctrl + Z and redo with Ctrl + Y.
+
+<details><summary>View cut out and image effects</summary>
+
+<img src="docs/readme/strip.png" width="100%" alt="Orange band covering a row to remove from a screenshot">
+
+Zoom with the wheel, pan with the middle mouse button and press 0 to fit the preview. These controls leave the exported size unchanged. Use R or Shift + R to rotate. For a transparent frame, round the corners and add padding. Choose a background swatch to fill the transparent areas.
+
+**Tools → Image effects** opens an existing file. **Frame image** adds rounded corners, padding and a gradient. Press Ctrl + O to append a ShareX `.sxie` preset. [See supported effects](docs/sharex.md#image-effects).
+
+Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the effects panel stays local even with automatic uploads enabled. Use Ctrl + U to save and upload. Esc cancels a drag or discards the effects and returns to the annotations.
+
+</details>
+
 **Give each shortcut its own settings.** In **Settings**, click the sliders beside a shortcut. For example, use one region shortcut to copy a screenshot without writing a file. Use another to open the editor, save a PNG and copy its path. Set **Default** on any option to follow future changes to the global settings.
 
 <details><summary>View shortcut settings</summary>

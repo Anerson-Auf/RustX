@@ -5,6 +5,7 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | Input | Imported data |
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
+| `.sxie`, standalone effect JSON | Open in the effects panel or under **Settings → After capture**, separately from server profiles |
 | `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and custom URL shorteners |
 | `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
@@ -23,6 +24,26 @@ RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSe
 RustX reads `ToolsSettings.PinToScreenOptions` for the default task and shortcuts with their own tools settings. Supported options include initial scale and opacity, adjustment steps, topmost state, centered zoom, thumbnail size, placement, offset, border width and basic colors. Use opaque RGB triples or `#RRGGBB` for colors. Shadows and ShareX scaling filters are skipped.
 
 Screen selections open at their original coordinates. File and clipboard pins use the preferred position on the current monitor and shrink to fit. Zoom is normally 20–500%. RustX limits the displayed surface to 8,192 pixels per side and about 16 megapixels. Copying a pin uses the original pixels.
+
+## Image effects
+
+Enable **Settings → After capture → Preview effects after capture** to review the result before saving, copying or uploading. Use **Import .sxie** there to keep a preset for later captures. Ctrl + O in the effects panel applies a preset to just the current image. Disabled steps are skipped. An unsupported active effect or invalid size rejects the entire addition and leaves the current edits in place.
+
+The [ShareX preset](https://getsharex.com/docs/image-effects) reader accepts a root `Config.json` inside an `.sxie` ZIP or the JSON itself. It reads up to 2 MiB of JSON, without extracting assets. Archive limits are 64 MiB and 256 entries. Effects are applied in order after the crop, masks and annotations. Undo history holds up to 32 operations. Each intermediate image is limited to 40 megapixels and 16,384 pixels per side.
+
+| Effect | Supported settings |
+| --- | --- |
+| Canvas, RoundedCorners | Nonnegative absolute margins, basic colors, corner radius |
+| Resize, Scale | ResizeAll, fixed or percentage dimensions. Zero on one axis preserves aspect ratio |
+| Rotate, Flip | Quarter turns with Upsize, horizontal and vertical flips |
+| Brightness, Contrast, Grayscale, Sepia, Inverse, Alpha | Value, alpha addition and inversion. Fully transparent pixels stay clear |
+| Pixelate | Block sizes 2–256 without a border |
+| DrawBackground | Basic solid colors or horizontal and vertical gradients with up to 16 stops |
+| DrawText | Static labels, alignment, offsets, padding, shadow, rounded border, solid or gradient background |
+
+RustX uses the point size with Arial or Segoe UI on Windows. Font styles, rendering and interpolation can differ from ShareX. Dynamic text macros, external image assets and custom scripts are unsupported.
+
+`ImageEffects` and `ImageBeautifier` shortcuts open a file picker. The latter starts with a RustX frame. For `AddImageEffects`, RustX reads the selected preset from the applicable image settings. `BeautifyImage` uses the built-in frame. A shortcut can override the preview setting. RustX always shows the effects before export. It does not randomize presets. Choose **Save and upload** explicitly to send the result.
 
 ## Capture history
 
