@@ -351,6 +351,7 @@ impl Shell {
         let plan = task.plan;
         let delete = uploaded.related.deletion;
         if link.short.is_none()
+            && upload::check_url(&link.url).is_ok()
             && plan.after.wants_short(&link.url)
             && !self.batch.as_ref().is_some_and(|q| q.stopping)
         {

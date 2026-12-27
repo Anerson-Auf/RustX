@@ -149,6 +149,10 @@ impl Profile {
         self.validate()?;
         let json = match Storage::from(self)? {
             None => self.json(),
+            Some(Storage::SharedFolder) => {
+                let account = crate::storage::folder::account(&self.0).context("LocalhostRoot")?;
+                Profile(serde_json::json!({"LocalhostAccountList":[account.0],"LocalhostSelectedImages":0,"LocalhostSelectedFiles":0,"LocalhostSelectedText":0})).json()
+            }
             Some(Storage::S3) => Profile(serde_json::json!({"AmazonS3Settings":self.0})).json(),
             Some(_) => Profile(serde_json::json!({"FTPAccountList":[self.0]})).json(),
         };
@@ -202,7 +206,14 @@ impl Profile {
         );
         Ok(url)
     }
+    pub fn shared_folder(&self) -> bool {
+        self.0.get("LocalhostRoot").is_some()
+            && matches!(Storage::from(self), Ok(Some(Storage::SharedFolder)))
+    }
     pub fn host(&self) -> String {
+        if self.shared_folder() {
+            return self.field("LocalhostRoot").to_owned();
+        }
         self.endpoint()
             .map(|u| {
                 if self.0.get("RequestURL").is_some() {
@@ -439,6 +450,7 @@ struct Destinations {
     cloud: std::collections::HashMap<&'static str, usize>,
     custom: Vec<Option<usize>>,
     ftp: Vec<Option<usize>>,
+    folders: Vec<Option<usize>>,
     s3: Option<usize>,
 }
 impl Destinations {
@@ -499,15 +511,25 @@ impl Destinations {
         } else {
             pick(&self.ftp, &format!("FTPSelected{kind}"))
         };
+        let folder = pick(
+            &self.folders,
+            match kind {
+                "Image" => "LocalhostSelectedImages",
+                "Text" => "LocalhostSelectedText",
+                _ => "LocalhostSelectedFiles",
+            },
+        );
         match request {
             "" if overrides["OverrideCustomUploader"] == true => custom,
             "" if overrides["OverrideFTP"] == true => ftp,
             "FTP" => ftp,
+            "SharedFolder" | "Localhost" => folder,
             "AmazonS3" => self.s3,
             "CustomImageUploader" | "CustomTextUploader" | "CustomFileUploader" => custom,
             "" if self.custom.iter().any(Option::is_some) => custom,
             "" if self.ftp.iter().any(Option::is_some) => ftp,
-            "" => self.s3,
+            "" if self.s3.is_some() => self.s3,
+            "" => folder,
             _ => self.cloud.get(request).copied(),
         }
     }
@@ -676,6 +698,7 @@ impl Config {
                 || v.get("CustomUploadersList").is_some()
                 || v.get("CustomUploaders").is_some()
                 || v.get("FTPAccountList").is_some()
+                || v.get("LocalhostAccountList").is_some()
                 || v.get("AmazonS3Settings").is_some()
             {
                 let list = v["CustomUploadersList"]
@@ -685,8 +708,11 @@ impl Config {
                 let ftp = v["FTPAccountList"]
                     .as_array()
                     .map_or(&[][..], Vec::as_slice);
+                let folders = v["LocalhostAccountList"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
                 ensure!(
-                    list.len() + ftp.len() <= 512,
+                    list.len() + ftp.len() + folders.len() <= 512,
                     tr!("Too many profiles", "Слишком много профилей")
                 );
                 destinations.custom = list
@@ -719,6 +745,13 @@ impl Config {
                         self.add(p).ok()
                     })
                     .collect();
+                destinations.folders = folders
+                    .iter()
+                    .map(|raw| {
+                        let profile = crate::storage::folder::account(raw)?;
+                        self.add(profile).ok()
+                    })
+                    .collect();
                 let blank = list
                     .iter()
                     .zip(&destinations.custom)
@@ -733,6 +766,7 @@ impl Config {
                     .ftp
                     .iter()
                     .chain(&destinations.custom)
+                    .chain(&destinations.folders)
                     .filter(|v| v.is_none())
                     .count();
                 skipped += unavailable;
@@ -797,6 +831,7 @@ impl Config {
                     || Shortener::config(v)
                     || [
                         "FTPAccountList",
+                        "LocalhostAccountList",
                         "CustomUploadersList",
                         "AmazonS3Settings",
                         "CustomUploaders",
@@ -1759,6 +1794,31 @@ mod tests {
             assert_eq!(p.0, copy.profiles[0].0);
             assert!(!p.json().contains("DPAPIEncrypted"));
         }
+    }
+    #[test]
+    fn shared_folder_routes_preserve_indices_and_require_local_review() {
+        let accounts = json!({"LocalhostAccountList":[{},{"LocalhostRoot":"D:\\Public","Name":"images","RustXFolderApproved":true,"UserName":"private","Password":"private"},{"LocalhostRoot":"\\\\test.invalid\\docs","Name":"docs"}],
+           "LocalhostSelectedImages":1,"LocalhostSelectedFiles":2,"LocalhostSelectedText":0});
+        let settings = json!({"DefaultTaskSettings":{"ImageDestination":"FileUploader","ImageFileDestination":"SharedFolder","TextDestination":"FileUploader","TextFileDestination":"SharedFolder","FileDestination":"SharedFolder"}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":false,"ImageDestination":"FileUploader","ImageFileDestination":"SharedFolder"}}]});
+        let (cfg, _) = Config::default()
+            .merge(vec![settings, accounts, keys])
+            .unwrap();
+        assert_eq!((cfg.image, cfg.file, cfg.text), (Some(0), Some(1), None));
+        assert_eq!(cfg.keys[0].profile, Some(0));
+        assert!(!cfg.auto);
+        let profile = &cfg.profiles[0];
+        assert!(!profile.json().contains("private"));
+        assert!(profile.0.get("RustXFolderApproved").is_none());
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("export.json");
+        let mut approved = profile.as_ref().clone();
+        approved.0["RustXFolderApproved"] = true.into();
+        approved.export(&path).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(!raw.contains("RustXFolderApproved"));
+        let (copy, _) = Config::default().import(&path).unwrap();
+        assert_eq!(copy.profiles[0].0, profile.0);
     }
     #[test]
     fn providers_follow_task_destinations_and_preserve_ftp_indices() {

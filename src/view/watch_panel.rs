@@ -280,26 +280,31 @@ impl Shell {
                 I::Settings2,
                 move |s, cx| s.open_files(file_form::Scope::Folder(i), cx),
             ))
-            .when(r.server.is_some(), |row| {
-                row.child(btn(
-                    cx,
-                    ("watch-auto", i),
-                    if r.automatic {
-                        tr!("Review first", "Проверять")
-                    } else {
-                        tr!("Auto-upload", "Автоотправка")
-                    },
-                    I::CloudUpload,
-                    move |s, cx| {
-                        if s.config.watches[i].automatic {
-                            s.change_rule(i, cx, |_| {})
+            .when(
+                r.server
+                    .and_then(|n| self.config.profiles.get(n))
+                    .is_some_and(|p| !p.shared_folder()),
+                |row| {
+                    row.child(btn(
+                        cx,
+                        ("watch-auto", i),
+                        if r.automatic {
+                            tr!("Review first", "Проверять")
                         } else {
-                            s.inbox.confirm = Some((i, true));
-                            cx.notify()
-                        }
-                    },
-                ))
-            });
+                            tr!("Auto-upload", "Автоотправка")
+                        },
+                        I::CloudUpload,
+                        move |s, cx| {
+                            if s.config.watches[i].automatic {
+                                s.change_rule(i, cx, |_| {})
+                            } else {
+                                s.inbox.confirm = Some((i, true));
+                                cx.notify()
+                            }
+                        },
+                    ))
+                },
+            );
         block = block.child(actions);
         if let Some((index, enable)) = self.inbox.confirm
             && index == i

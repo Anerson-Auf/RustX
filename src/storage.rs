@@ -1,3 +1,4 @@
+pub mod folder;
 use crate::{config::Profile, upload::Source};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{
@@ -15,6 +16,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
+    SharedFolder,
     Ftp,
     ExplicitTls,
     ImplicitTls,
@@ -29,6 +31,15 @@ impl Storage {
             || crate::hosted::Hosted::of(p).is_some()
         {
             return Ok(None);
+        }
+        if p.0.get("LocalhostRoot").is_some() {
+            ensure!(
+                p.0.get("Protocol").is_none()
+                    && p.0.get("Bucket").is_none()
+                    && p.0.get("RustXService").is_none(),
+                tr!("Mixed storage profiles", "Смешаны разные профили хранилищ")
+            );
+            return Ok(Some(Self::SharedFolder));
         }
         if p.0.get("Bucket").is_some() {
             return Ok(Some(Self::S3));
@@ -49,6 +60,12 @@ impl Storage {
         Ok(Some(kind))
     }
     pub fn base(self, p: &Profile) -> Result<Url> {
+        if self == Self::SharedFolder {
+            let plan = folder::Plan::new(p, "sample.png", &Local::now())?;
+            return Url::from_directory_path(plan.root).map_err(|_| {
+                anyhow::anyhow!(tr!("Invalid shared folder", "Неверная общая папка"))
+            });
+        }
         let invalid = tr!(
             "Check the storage host and port",
             "Проверьте адрес хранилища и порт"
@@ -85,7 +102,7 @@ impl Storage {
             Self::Ftp | Self::ExplicitTls => ("ftp", 21),
             Self::ImplicitTls => ("ftps", 990),
             Self::Sftp => ("sftp", 22),
-            Self::S3 => unreachable!(),
+            Self::S3 | Self::SharedFolder => unreachable!(),
         };
         let host = p.field("Host");
         ensure!(
@@ -104,6 +121,10 @@ impl Storage {
     }
     pub fn label(self, p: &Profile) -> &'static str {
         match self {
+            Self::SharedFolder if p.0["RustXFolderApproved"] != true => {
+                tr!("Review folder", "Проверьте папку")
+            }
+            Self::SharedFolder => tr!("Shared folder", "Общая папка"),
             Self::Ftp => tr!("FTP · unencrypted", "FTP · без шифрования"),
             Self::ExplicitTls | Self::ImplicitTls => "FTPS",
             Self::Sftp if p.field("HostKeySHA256").is_empty() => {
@@ -433,6 +454,7 @@ impl Transfer {
                     Storage::ImplicitTls => "=ftps",
                     Storage::Sftp => "=sftp",
                     Storage::S3 => "=https",
+                    Storage::SharedFolder => unreachable!(),
                 },
                 "--output",
                 "NUL",
@@ -476,6 +498,9 @@ impl Transfer {
     }
 }
 pub fn send(kind: Storage, p: &Profile, source: Source<'_>) -> Result<String> {
+    if kind == Storage::SharedFolder {
+        return folder::send(p, source);
+    }
     let mut temp;
     let path = match source {
         Source::File(path, _) => path,

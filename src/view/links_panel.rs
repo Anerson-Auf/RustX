@@ -170,6 +170,7 @@ impl Shell {
         }
         body = body.child(self.formats(cx, Some(&sheet.template), Target::Result));
         if link.short.is_none()
+            && upload::check_url(&link.url).is_ok()
             && let Some(p) = links::shortener(&self.config)
         {
             body = body.child(line().child(muted(p.host())).child(btn(

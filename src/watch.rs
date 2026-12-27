@@ -302,7 +302,13 @@ impl Shell {
             }
         }
         let item = rule.item(&self.config, path, stamp);
-        let automatic = rule.automatic && rule.server.is_some() && item.server == rule.server;
+        // A shared destination may point back into a watched tree, even via a drive alias.
+        let automatic = rule.automatic
+            && item.server == rule.server
+            && rule
+                .server
+                .and_then(|i| self.config.profiles.get(i))
+                .is_some_and(|p| !p.shared_folder());
         self.inbox.sequence += 1;
         let id = self.inbox.sequence;
         self.inbox.entries.push(Entry {
