@@ -3,6 +3,9 @@ use image::{Pixel, Rgba, RgbaImage};
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 
 pub(super) fn paste(img: &mut RgbaImage, r: Rect, source: &RgbaImage) {
+    if source.width() == 0 || source.height() == 0 {
+        return;
+    }
     if r.w as u32 == source.width() && r.h as u32 == source.height() {
         image::imageops::overlay(img, source, r.x as i64, r.y as i64);
         return;
@@ -14,15 +17,63 @@ pub(super) fn paste(img: &mut RgbaImage, r: Rect, source: &RgbaImage) {
         let v = ((y - r.y) as f32 + 0.5) * scale_y - 0.5;
         for x in r.x.max(0)..(r.x + r.w).min(img.width() as i32) {
             let u = ((x - r.x) as f32 + 0.5) * scale_x - 0.5;
-            if let Some(pixel) = image::imageops::interpolate_bilinear(
-                source,
-                u.clamp(0., (source.width() - 1) as f32),
-                v.clamp(0., (source.height() - 1) as f32),
-            ) {
-                img.get_pixel_mut(x as u32, y as u32).blend(&pixel)
-            }
+            let pixel = sample_picture(source, u, v);
+            img.get_pixel_mut(x as u32, y as u32).blend(&pixel)
         }
     }
+}
+
+// Interpolate premultiplied samples so the invisible side of an edge cannot tint it.
+// Keep the source in straight RGBA for native-size overlays and undo.
+fn sample_picture(image: &RgbaImage, u: f32, v: f32) -> Rgba<u8> {
+    let axis = |position: f32, length: u32| {
+        let p = position.clamp(0., (length - 1) as f32);
+        let i = p as u32;
+        (i, (i + 1).min(length - 1), p - i as f32)
+    };
+    let (x, right, dx) = axis(u, image.width());
+    let (y, bottom, dy) = axis(v, image.height());
+    let mut alpha = 0.;
+    let mut rgb = [0.; 3];
+    for (a, b, weight) in [
+        (x, y, (1. - dx) * (1. - dy)),
+        (right, y, dx * (1. - dy)),
+        (x, bottom, (1. - dx) * dy),
+        (right, bottom, dx * dy),
+    ] {
+        let pixel = image.get_pixel(a, b);
+        let coverage = weight * f32::from(pixel[3]);
+        alpha += coverage;
+        for i in 0..3 {
+            rgb[i] += coverage * f32::from(pixel[i]);
+        }
+    }
+    if alpha < 0.5 {
+        return Rgba([0; 4]);
+    }
+    let [r, g, b] = rgb.map(|c| (c / alpha).round() as u8);
+    Rgba([r, g, b, alpha.round() as u8])
+}
+
+#[test]
+fn transparent_edges_keep_the_visible_color_when_scaled() {
+    let mut src = RgbaImage::from_pixel(2, 1, Rgba([12, 180, 90, 0]));
+    src.put_pixel(0, 0, Rgba([255, 80, 14, 255]));
+    assert_eq!(sample_picture(&src, 0.5, 0.), Rgba([255, 80, 14, 128]));
+    assert_eq!(sample_picture(&src, -1., 1.), src[(0, 0)]);
+    assert_eq!(sample_picture(&src, 1., 0.), Rgba([0; 4]));
+    let mut canvas = RgbaImage::new(1, 1);
+    paste(
+        &mut canvas,
+        Rect {
+            x: -1,
+            y: 0,
+            w: 3,
+            h: 1,
+        },
+        &src,
+    );
+    assert_eq!(canvas[(0, 0)], Rgba([255, 80, 14, 128]));
 }
 
 fn edge(
