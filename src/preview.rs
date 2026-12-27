@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -117,6 +117,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.sources=Some(vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}]);
                 }
                 s.new_server=name=="providers";
+                if name=="shared-folder"{
+                    s.new_template=Some(view::Template::SharedFolder);
+                    s.open_profile=Some(s.config.profiles.len());
+                }
                 if name=="owncloud"{
                     s.new_template=Some(view::Template::Nextcloud);
                     s.open_profile=Some(s.config.profiles.len());
@@ -145,12 +149,23 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 shell.update(cx,|s,_|assert!(s.photos.as_ref().unwrap().ready(),"{name} {}",s.status));
             }
+            if name=="shared-folder"{
+                window.update(cx,|_,w,cx|{
+                    w.draw(cx).clear(cx);
+                    shell.update(cx,|s,cx|{
+                        let Some((_,view::ProfileFields::Folder(form)))=&mut s.draft else {panic!("Expected folder draft")};
+                        form.exercise(w,cx);
+                        cx.notify();
+                    });
+                }).unwrap();
+            }
             if name=="response"{
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
                     shell.update(cx,|s,cx|{
                         let profile=config::Profile(serde_json::json!({"RequestURL":"https://example.org/upload","URL":"{json:files[0].url}","ThumbnailURL":"{json:files[0].thumb}","DeletionURL":"{json:delete}"}));
-                        s.draft.as_ref().unwrap().1.update(cx,|state,cx|state.set_value(profile.json(),w,cx));
+                        let Some((_,view::ProfileFields::Json(draft)))=&s.draft else{panic!("Expected HTTP draft")};
+                        draft.update(cx,|state,cx|state.set_value(profile.json(),w,cx));
                         let sample=r#"{
   "files": [
     { "url": "https://example.org/i/7a.png", "thumb": "https://example.org/t/7a.png" }

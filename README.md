@@ -248,13 +248,23 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Take timed screenshots.** Set the interval and frame count in Settings. Select a region and press <kbd>I</kbd>. Press Esc or use the **Stop timed captures** shortcut to finish early. Completed screenshots stay in History.
 
-**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
+**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, shared folders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
 **Set up a server.** Open **Servers → New** to start with a template. Choose Nextcloud, ownCloud, Seafile, Chevereto, Pomf or Hastebin to use your own host. Edit the JSON, save the profile and select a destination for each content type.
 
 <details><summary>View server templates</summary>
 
 <img src="docs/readme/providers.png" alt="Server templates for HTTP, self-hosted services, storage and cloud accounts" width="100%">
+
+</details>
+
+**Copy to a shared folder.** Choose **Servers → New → Shared folder**. Browse to an existing folder or enter a network path. Use `shots/%y/%mo` to sort files by month. If a web server already serves that directory, choose HTTPS and enter the public host and path. Check the sample path and link, save the profile, then assign it to images, files or text.
+
+<details><summary>Preview a shared folder and public URL</summary>
+
+<img src="docs/readme/shared-folder.png" alt="A Windows network share with a month-based subfolder and the corresponding public HTTPS link" width="100%">
+
+For an imported profile, click the pencil, check the paths and click **Save** before the first transfer. A blank link root produces a `file://` URL that can reveal the folder path. Existing files are never replaced. [Shared folder settings](docs/sharex.md#shared-folders).
 
 </details>
 

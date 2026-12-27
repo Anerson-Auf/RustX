@@ -107,7 +107,7 @@ struct Shell {
     source_plan: Option<Arc<Config>>,
     workflow_key: Option<usize>,
     history_filter: history::Filter,
-    draft: Option<(usize, Entity<component::input::TextareaState>)>,
+    draft: Option<(usize, view::ProfileFields)>,
     response_test: Option<view::ResponseTest>,
     download: Option<view::DownloadForm>,
     inbox: watch::Inbox,
@@ -242,10 +242,11 @@ impl Shell {
         let Some((_, draft)) = &self.draft else {
             return;
         };
-        let profile = match config::parse_profile(&draft.read(cx).value()) {
+        let profile = match draft.read(cx) {
             Ok(p) => p,
             Err(e) => return self.fail(e, cx),
         };
+        let shared = profile.shared_folder();
         let dir = dirs::document_dir().unwrap_or_else(config::root);
         let save = cx.prompt_for_new_path(
             &dir,
@@ -262,12 +263,16 @@ impl Shell {
                     tr!("Exporting profile…", "Экспортирую профиль…"),
                     cx,
                     move || profile.export(&path),
-                    |s, _, cx| {
+                    move |s, _, cx| {
                         s.message(
-                            tr!(
-                                "Saved profile with credentials",
-                                "Профиль сохранён с ключами доступа"
-                            ),
+                            if shared {
+                                tr!("Folder profile exported", "Профиль папки экспортирован")
+                            } else {
+                                tr!(
+                                    "Saved profile with credentials",
+                                    "Профиль сохранён с ключами доступа"
+                                )
+                            },
                             cx,
                         )
                     },
@@ -288,14 +293,25 @@ impl Shell {
         let Some((i, state)) = &self.draft else {
             return;
         };
-        let raw = state.read(cx).value();
-        let profile = match config::parse_profile(&raw) {
+        let mut profile = match state.read(cx) {
             Ok(p) => p,
             Err(e) => {
                 self.fail(e, cx);
                 return;
             }
         };
+        if profile.shared_folder() {
+            if !matches!(state, view::ProfileFields::Folder(_)) {
+                return self.fail(
+                    tr!(
+                        "Use the Shared folder template",
+                        "Выберите шаблон «Общая папка»"
+                    ),
+                    cx,
+                );
+            }
+            profile.0["RustXFolderApproved"] = true.into();
+        }
         let mut cfg = self.config.clone();
         if *i < cfg.profiles.len() {
             if !profile.shortens_urls() && cfg.shortener == Some(*i) {
@@ -316,6 +332,7 @@ impl Shell {
                 cfg.shortener.get_or_insert(cfg.profiles.len());
             }
             if !profile.only_shortens()
+                && !profile.shared_folder()
                 && cloud::Service::of(&profile).is_none()
                 && hosted::Hosted::of(&profile).is_none()
             {

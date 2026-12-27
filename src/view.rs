@@ -35,9 +35,11 @@ pub(crate) use photo_tools::exercise_photos;
 pub(crate) use trim::Trim;
 #[cfg(feature = "visual-tests")]
 pub(crate) use trim::exercise_export;
+mod folder_profile;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
+pub(crate) use folder_profile::ProfileFields;
 mod prompt;
 mod response_test;
 pub(crate) use prompt::Prompt;
@@ -819,7 +821,10 @@ impl Shell {
         if self.new_server {
             return profile_picker::picker(cx);
         }
-        if let Some((index, state)) = &self.draft {
+        if let Some((_, ProfileFields::Folder(form))) = &self.draft {
+            return form.panel(cx);
+        }
+        if let Some((index, ProfileFields::Json(state))) = &self.draft {
             if let Some(test) = &self.response_test {
                 return test.panel(cx);
             }
@@ -1013,14 +1018,25 @@ impl Shell {
                             .flex_1()
                             .min_w(px(145.))
                             .child(div().truncate().child(format!("{}. {}", i + 1, p.name())))
-                            .child(muted(format!("{}  ·  {}", p.host(), p.label()))),
+                            .child(muted(if p.shared_folder() {
+                                format!("{}  ·  {}", p.label(), p.host())
+                            } else {
+                                format!("{}  ·  {}", p.host(), p.label())
+                            })),
                     )
                     .child(
                         controls
                             .child(tool(
                                 cx,
                                 ("profile", i),
-                                tr!("Edit JSON including credentials", "Изменить JSON с ключами"),
+                                if p.shared_folder() {
+                                    tr!("Review shared folder", "Проверить общую папку")
+                                } else {
+                                    tr!(
+                                        "Edit JSON including credentials",
+                                        "Изменить JSON с ключами"
+                                    )
+                                },
                                 I::Pen,
                                 move |s, cx| {
                                     s.open_profile = Some(i);
@@ -2323,15 +2339,14 @@ impl Render for Shell {
                 .get(i)
                 .map(|p| p.0.clone())
                 .unwrap_or_else(|| template.profile());
-            let json = config::Profile(value).json();
-            self.draft = Some((
-                i,
-                cx.new(|cx| {
-                    component::input::TextareaState::new(w, cx)
-                        .rows(10)
-                        .default_value(json)
-                }),
-            ));
+            self.draft = Some((i, ProfileFields::new(config::Profile(value), w, cx)));
+        }
+        if let Some((_, ProfileFields::Folder(form))) = &mut self.draft
+            && let Some(path) = form.chosen.take()
+        {
+            form.fields[1].update(cx, |field, cx| {
+                field.set_value(path.to_string_lossy().to_string(), w, cx)
+            });
         }
         if self.page != Page::Servers || self.draft.is_none() {
             self.response_test = None;

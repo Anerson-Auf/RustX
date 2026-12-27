@@ -16,6 +16,7 @@ pub(crate) enum Template {
     Ftps,
     Ftp,
     S3,
+    SharedFolder,
     Dropbox,
     GoogleDrive,
     OneDrive,
@@ -28,7 +29,7 @@ use Template::*;
 const GROUPS: [&[Template]; 5] = [
     &[Custom, Shortener],
     &[Nextcloud, OwnCloud, Seafile, Chevereto, Pomf, Hastebin],
-    &[Sftp, Ftps, Ftp, S3],
+    &[Sftp, Ftps, Ftp, S3, SharedFolder],
     &[Dropbox, GoogleDrive, OneDrive, Imgur, Gist],
     &[
         Links(Link::Yourls),
@@ -57,6 +58,7 @@ impl Template {
             Ftps => "FTPS",
             Ftp => "FTP",
             S3 => "Amazon S3",
+            SharedFolder => tr!("Shared folder", "Общая папка"),
             Dropbox => "Dropbox",
             GoogleDrive => "Google Drive",
             OneDrive => "OneDrive",
@@ -96,6 +98,9 @@ impl Template {
                     _ => v["AllowPlainFTP"] = false.into(),
                 }
                 v
+            }
+            SharedFolder => {
+                json!({"LocalhostRoot":"","RemoteProtocol":"file","SubFolderPath":"","HttpHomePath":"","Port":80,"HttpHomePathAutoAddSubFolderPath":true,"HttpHomePathNoExtension":false})
             }
             S3 => {
                 json!({"Endpoint":"s3.amazonaws.com","Bucket":"","Region":"us-east-1","AccessKeyID":"","SecretAccessKey":"","ObjectPrefix":"","SetPublicACL":false})
@@ -142,7 +147,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
                 Shortener | Links(_) => I::Link2,
                 Chevereto | Imgur => I::Image,
                 Hastebin | Gist => I::Type,
-                Sftp | Ftps | Ftp | S3 => I::FolderOpen,
+                Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
                 Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive => I::CloudUpload,
                 _ => I::Server,
             };
@@ -183,8 +188,8 @@ pub(super) fn picker(cx: &Cx) -> Div {
                 .child(title(tr!("Choose a server", "Выберите сервер"))),
         )
         .child(muted(tr!(
-            "Choose a template, then edit its JSON. Saving does not upload a file.",
-            "Выберите шаблон и заполните JSON. При сохранении файлы не отправляются."
+            "Choose a template and check its destination. Saving does not upload a file.",
+            "Выберите шаблон и проверьте назначение. При сохранении файлы не отправляются."
         )))
         .child(list)
 }
@@ -197,10 +202,11 @@ mod tests {
     fn templates_can_be_saved_after_setting_the_host() {
         for &kind in GROUPS.into_iter().flatten() {
             let mut profile = kind.profile();
-            for key in ["Server", "RequestURL", "Host", "Bucket"] {
+            for key in ["Server", "RequestURL", "Host", "Bucket", "LocalhostRoot"] {
                 if profile.get(key).is_some() {
                     profile[key] = match key {
                         "Bucket" => "sample",
+                        "LocalhostRoot" => r"D:\Web",
                         "Host" => "example.org",
                         _ => "https://example.org",
                     }

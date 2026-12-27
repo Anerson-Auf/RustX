@@ -133,7 +133,7 @@ impl Shell {
         if self.busy {
             return;
         }
-        let Some((_, draft)) = &self.draft else {
+        let Some((_, ProfileFields::Json(draft))) = &self.draft else {
             return;
         };
         let Some(test) = self.response_test.as_mut() else {

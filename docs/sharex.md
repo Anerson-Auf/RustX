@@ -6,7 +6,7 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
 | `.sxie`, standalone effect JSON | Open in the effects panel or under **Settings → After capture**, separately from server profiles |
-| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and [URL shorteners](#url-shortener-profiles) |
+| `UploadersConfig.json` | Custom HTTP, [shared folders](#shared-folders), FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and [URL shorteners](#url-shortener-profiles) |
 | `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
@@ -309,6 +309,21 @@ Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP 
 Assign a profile to images, files or text. In Settings, the server button beside a shortcut cycles through individual profiles and the default destination.
 
 The profile size limit is 8 MiB. RustX exports compact JSON when indentation would push the file over this limit.
+
+## Shared folders
+
+RustX reads `LocalhostAccountList` and resolves the ShareX `SharedFolder` destination independently for screenshots, files and text. The indices are `LocalhostSelectedImages`, `LocalhostSelectedFiles` and `LocalhostSelectedText`. An invalid index or account leaves that route unassigned. Import the uploader file together with the application and hotkey settings to keep shortcut routes.
+
+Open the profile in **Servers**, review both preview lines and click **Save** before writing. The preview uses a sample filename and makes no connection to the share. Transfers use the current Windows session. RustX omits account passwords, usernames and local write approval from exported folder profiles.
+
+| Field | Behavior |
+| --- | --- |
+| `LocalhostRoot` | Existing absolute Windows folder, mapped drive or UNC share. Also accepts the prefixes `%USERPROFILE%`, `%Desktop%`, `%MyDocuments%` and `%MyPictures%` |
+| `SubFolderPath` | Relative path created on transfer. Use `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s` for local time |
+| `HttpHomePath`, `RemoteProtocol`, `Port` | A file path or a host and path for HTTP or HTTPS. Port 80 uses the protocol default. An empty home path returns a file URL |
+| `HttpHomePathAutoAddSubFolderPath`, `HttpHomePathNoExtension` | Include the subfolder or hide the extension in the link. A leading `@` on the home path disables subfolder inclusion. Neither option changes where the file is written |
+
+RustX streams to a temporary file in the destination directory and keeps existing files on a name collision. Directory links, junctions, offline folders, device paths and `%host` in templates are unsupported. For watched folders, shared destinations always require review to avoid copy loops. File URLs are excluded from URL shortening. A public URL needs a web server configured separately.
 
 ## Storage accounts
 
