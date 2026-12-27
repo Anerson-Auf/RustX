@@ -152,6 +152,185 @@ fn read_output(name: &str, args: &[&str], path: &Path) -> Vec<u8> {
 }
 
 #[test]
+fn check_synthetic_mp4_encoders() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    use encoding::Engine;
+    for engine in [Engine::Cpu, Engine::Nvenc, Engine::Amf, Engine::Qsv] {
+        for hevc in [false, true] {
+            let enc = Encoding {
+                engine: Some(engine),
+                hevc: Some(hevc),
+                ..Default::default()
+            };
+            let result = enc.probe();
+            println!("{} probe: {result:?}", enc.encoder());
+            if engine == Engine::Cpu {
+                result.unwrap()
+            }
+        }
+    }
+}
+
+#[test]
+fn synthetic_files_from_available_engines_have_four_frames_and_aac() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    use encoding::Engine;
+    let dir = tempfile::tempdir().unwrap();
+    for engine in [Engine::Cpu, Engine::Nvenc, Engine::Amf, Engine::Qsv] {
+        for hevc in [false, true] {
+            let enc = Encoding {
+                engine: Some(engine),
+                hevc: Some(hevc),
+                ..Default::default()
+            };
+            if engine != Engine::Cpu && enc.probe().is_err() {
+                continue;
+            }
+            let mut cmd = Command::new("ffmpeg.exe");
+            cmd.creation_flags(0x08000000 | 0x4000).args([
+                "-loglevel",
+                "error",
+                "-n",
+                "-cpucount",
+                "1",
+                "-threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=320x240:rate=10:duration=0.4",
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=channel_layout=mono:sample_rate=44100:duration=0.4",
+            ]);
+            let path = dir.path().join(format!("{}.mp4", enc.encoder()));
+            let mut video =
+                Recording::encode(cmd, path.clone(), "setsar=1".into(), enc, false, true, 400)
+                    .unwrap();
+            let start = Instant::now();
+            while !video.finished() && start.elapsed() < Duration::from_secs(10) {
+                thread::sleep(Duration::from_millis(30));
+            }
+            assert!(video.finished());
+            video.stop().unwrap();
+            let info = read_output(
+                "ffprobe.exe",
+                &[
+                    "-count_frames",
+                    "-show_entries",
+                    "stream=codec_name,codec_tag_string,nb_read_frames",
+                    "-of",
+                    "json",
+                ],
+                &path,
+            );
+            let data: serde_json::Value = serde_json::from_slice(&info).unwrap();
+            let streams = &data["streams"];
+            assert_eq!(streams[0]["nb_read_frames"], "4");
+            assert_eq!(streams[0]["codec_name"], if hevc { "hevc" } else { "h264" });
+            assert_eq!(
+                streams[0]["codec_tag_string"],
+                if hevc { "hvc1" } else { "avc1" }
+            );
+            assert_eq!(streams[1]["codec_name"], "aac");
+            println!("{} probe: 4 video frames with AAC decoded", enc.encoder());
+        }
+    }
+}
+
+#[test]
+fn hevc_parts_keep_sample_entry_size_and_colors_after_reframe() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), false);
+    parts.encoding = Encoding::from_sharex(
+        &serde_json::json!({"VideoCodec":1,"x264_Preset":"ultrafast","x264_CRF":24}),
+    );
+    for (color, area) in [("red", START), ("blue", NEXT)] {
+        let mut cmd = Command::new("ffmpeg.exe");
+        cmd.creation_flags(0x08000000 | 0x4000).args([
+            "-loglevel",
+            "error",
+            "-n",
+            "-cpucount",
+            "1",
+            "-threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!(
+                "color=c={color}:size={}x{}:rate=10:duration=0.6",
+                area.w, area.h
+            ),
+        ]);
+        let mut part = Recording::encode(
+            cmd,
+            parts.dir.join(parts.name(parts.count)),
+            Recording::canvas(START, area, false),
+            parts.encoding,
+            false,
+            false,
+            600,
+        )
+        .unwrap();
+        let start = Instant::now();
+        while !part.finished() && start.elapsed() < Duration::from_secs(10) {
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(part.finished());
+        part.stop().unwrap();
+        parts.count += 1;
+    }
+    let output = parts.publish().unwrap();
+    assert!(!parts.dir.exists());
+    let info = read_output(
+        "ffprobe.exe",
+        &[
+            "-show_entries",
+            "stream=codec_name,codec_tag_string,width,height",
+            "-of",
+            "json",
+        ],
+        &output,
+    );
+    let data: serde_json::Value = serde_json::from_slice(&info).unwrap();
+    let stream = &data["streams"][0];
+    assert_eq!(stream["codec_name"], "hevc");
+    assert_eq!(stream["codec_tag_string"], "hvc1");
+    assert_eq!(stream["width"], 128);
+    assert_eq!(stream["height"], 72);
+    let rgb = read_output(
+        "ffmpeg.exe",
+        &[
+            "-filter_threads",
+            "1",
+            "-vf",
+            "scale=8:1",
+            "-frames:v",
+            "20",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        &output,
+    );
+    assert_eq!(rgb.len(), 12 * 24);
+    assert!(rgb[0] > 175 && rgb[2] < 80);
+    let last = &rgb[rgb.len() - 24..];
+    assert!(last[14] > 175 && last[12] < 80 && last[2] < 40 && last[23] < 40);
+}
+
+#[test]
 fn pause_releases_encoder_and_keeps_only_active_frames() {
     if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
         return;
@@ -171,6 +350,7 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
                 preset: Some(0),
                 rate: Some(Rate::Kbps(1800)),
                 aac: Some(96),
+                ..Default::default()
             };
         }
         let (tx, rx) = mpsc::sync_channel(1);

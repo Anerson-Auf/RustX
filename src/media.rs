@@ -323,17 +323,6 @@ impl Recording {
         cmd.arg("-vf").arg(filter);
         if !gif {
             encoding.configure(&mut cmd, audio);
-            cmd.args([
-                "-c:v",
-                "libx264",
-                // Keep decode and presentation timestamps aligned at pause boundaries.
-                "-bf",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
-                "-movflags",
-                "+frag_keyframe+empty_moov",
-            ]);
         }
         let started = Instant::now();
         let mut child = cmd
@@ -375,10 +364,19 @@ impl Recording {
                 .child
                 .try_wait()?
                 .is_none_or(|status| status.success()),
-            tr!(
-                "FFmpeg could not start recording",
-                "FFmpeg не смог начать запись"
-            )
+            if gif {
+                tr!(
+                    "FFmpeg could not start GIF recording",
+                    "FFmpeg не смог начать запись GIF"
+                )
+                .to_owned()
+            } else {
+                let name = encoding.encoder();
+                tr_format!(
+                    "Recording failed. Test {name} in Settings and check the audio input.",
+                    "Ошибка записи. Проверьте {name} в настройках и источник звука."
+                )
+            }
         );
         Ok(recording)
     }

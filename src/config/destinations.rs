@@ -62,6 +62,7 @@ fn table(major: u8, key: &str) -> Option<&'static str> {
 }
 
 fn normalize_task(task: &mut Value, major: u8) {
+    crate::recording::encoding::normalize_nvenc(task, major);
     for key in [
         "ImageDestination",
         "TextDestination",

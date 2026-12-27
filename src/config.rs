@@ -2103,6 +2103,49 @@ mod tests {
     }
 
     #[test]
+    fn recorder_keeps_hardware_profiles_distinct_and_translates_old_nvenc_presets() {
+        for (version, preset, tune) in [
+            ("14.1.0", "p2", "hq"),
+            ("15.0.0", "p2", "hq"),
+            ("16.0.0", "p4", "ll"),
+            ("22.5.0", "p4", "ll"),
+        ] {
+            let app = json!({"ApplicationVersion":version,"DefaultTaskSettings":{"CaptureSettings":{"FFmpegOptions":{
+                "VideoCodec":6,"NVENC_Preset":3,"NVENC_Bitrate":5620,"QSV_Bitrate":8700,"AudioSource":"not selected"
+            }}}});
+            let keys = json!({"ApplicationVersion":version,"Hotkeys":[
+                {"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"ScreenRecorder","UseDefaultCaptureSettings":false,
+                 "CaptureSettings":{"FFmpegOptions":{"VideoCodec":"h264_qsv","QSV_Preset":1}}}},
+                {"HotkeyInfo":{"Hotkey":"Control, F8"},"TaskSettings":{"Job":"ScreenRecorder","UseDefaultCaptureSettings":false,
+                 "CaptureSettings":{"FFmpegOptions":{"NVENC_Bitrate":7300}}}}
+            ]});
+            let (cfg, _) = Config::default().merge(vec![app, keys]).unwrap();
+            let cfg: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+            let first = cfg.snapshot(Some(&cfg.keys[0]));
+            let second = cfg.snapshot(Some(&cfg.keys[1]));
+            assert_eq!(cfg.audio, None);
+            assert_eq!(cfg.encoding.encoder(), "hevc_nvenc");
+            assert_eq!(cfg.encoding.preset_name(), preset);
+            assert_eq!(cfg.encoding.nv_mode(), tune);
+            assert_eq!(
+                cfg.encoding.video_rate(),
+                crate::recording::Rate::Kbps(5620)
+            );
+            assert_eq!(first.encoding.encoder(), "h264_qsv");
+            assert_eq!(first.encoding.preset_name(), "faster");
+            assert_eq!(
+                first.encoding.video_rate(),
+                crate::recording::Rate::Kbps(8700)
+            );
+            assert_eq!(second.encoding.encoder(), "hevc_nvenc");
+            assert_eq!(
+                second.encoding.video_rate(),
+                crate::recording::Rate::Kbps(7300)
+            );
+        }
+    }
+
+    #[test]
     fn recorder_limits_ignore_external_commands_and_inputs() {
         let doc = json!({"DefaultTaskSettings":{"CaptureSettings":{
             "ScreenRecordFPS":120,"GIFFPS":15,"ScreenRecordFixedDuration":true,

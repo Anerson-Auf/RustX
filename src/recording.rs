@@ -1,4 +1,4 @@
-mod encoding;
+pub(crate) mod encoding;
 use crate::{
     Cx, Shell,
     config::Config,
@@ -304,6 +304,9 @@ impl Parts {
             ]);
         } else {
             cmd.args(["-c", "copy"]);
+            if self.encoding.hevc() {
+                cmd.args(["-tag:v", "hvc1"]);
+            }
         }
         let mut child = cmd
             .arg(&out)
