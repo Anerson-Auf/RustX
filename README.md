@@ -229,6 +229,16 @@ For example, you can keep H.264 as the default and use H.265 with NVENC for one 
 
 </details>
 
+**Choose GIF colors.** Under **Settings → Recording → GIF palette**, leave **Fast** on to save immediately. Try **Changes** for app demos, **Full** for a consistent palette across scenes or **Per frame** when the colors change completely. These three modes use temporary disk space and finish encoding after you stop.
+
+<details><summary>GIF settings for a shortcut</summary>
+
+<img src="docs/readme/gif-palette.png" width="100%" alt="A GIF shortcut with Changes, Bayer dithering and scale 2 selected">
+
+For diagrams with flat colors, try turning dithering off. For gradients, choose **Bayer** and start at scale 2. Increase the scale if the pattern looks too strong. [ShareX GIF settings and temporary files](docs/sharex.md#gif-palettes)
+
+</details>
+
 **Show clicks in a tutorial.** Open **Settings → Recording → Click highlights**. Choose a ripple or circle, set a color for each mouse button and enable automatic highlighting during recordings. You can hide the pointer independently. For a live demo, switch highlights on and off from **Tools** or assign a shortcut.
 
 <details><summary>View click settings</summary>

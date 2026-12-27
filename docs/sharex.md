@@ -503,6 +503,23 @@ MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed reco
 
 **Recording delay.** RustX reads `ScreenRecordStartDelayEnabled` and `ScreenRecordStartDelay` in [ShareX capture settings](https://github.com/ShareX/ShareX/blob/master/ShareX/TaskSettings.cs). An enabled delay defaults to 3 seconds when the duration is missing. RustX keeps fractional seconds to the nearest millisecond and limits the delay to 60 seconds. A recording shortcut skips `ScreenshotDelay`. Only the initial start has a countdown. Esc, the recording toggle, Stop or Abort cancels it before FFmpeg opens an input.
 
+## GIF palettes
+
+Open **Settings → Recording** or edit a GIF shortcut under **Settings → Shortcuts**. **Default** follows the current global value for that field. RustX imports [ShareX FFmpeg options](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.ScreenCaptureLib/ScreenRecording/FFmpegOptions.cs) even when the selected video codec is unavailable. Profiles with `UseCustomCommands` enabled skip these settings.
+
+| RustX | `GIFStatsMode` | Color selection |
+| --- | --- | --- |
+| Fast | RustX default | Fixed palette during recording. Dithering controls are hidden. |
+| Full | `full` or 0 | One palette from all frames, including resumed takes |
+| Changes | `diff` or 1 | Prioritize changing pixels and include the final scene, even after a cut |
+| Per frame | `single` or 2 | A fresh palette for every frame. Colors may flicker. |
+
+`GIFDither` accepts [names or indices](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.ScreenCaptureLib/Enums.cs) from 0 to 8 in this order — `none`, `bayer`, `heckbert`, `floyd_steinberg`, `sierra2`, `sierra2_4a` (Sierra Lite, the default), `sierra3`, `burkes`, `atkinson`. Bayer uses `GIFBayerScale` from 0 to 5, default 2. Higher values make the pattern less visible and can make banding more visible. See [FFmpeg paletteuse](https://ffmpeg.org/ffmpeg-filters.html#paletteuse).
+
+**Temporary files.** Full, Changes and Per frame record lossless FFV1 segments inside a `RustX-parts-*` subfolder of your capture folder. Allow space for both the segments and the final GIF. RustX excludes the subfolder from its watched uploads. A separate sync client may still copy it. Saving or discarding removes the segments. After a failure, check the reported folder for recoverable MKV files.
+
+**Memory and quality.** RustX groups similar colors into 64 levels per channel when building the histogram, then applies the palette to the original frames. Full and Changes read the segments twice to avoid queuing the whole video in RAM. Per frame processes one frame and its palette together. Colors can differ slightly from ShareX. These settings apply to screen recording. The pixel editor and clip converter use their own GIF encoders.
+
 ## MP4 encoders
 
 Open **Settings → Recording** for defaults or **Settings → Shortcuts → Record** for one shortcut. RustX reads [FFmpegOptions](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.ScreenCaptureLib/ScreenRecording/FFmpegOptions.cs) from the applicable capture settings. Missing fields inherit the global value. An explicit `VideoCodec` selects both the video format and the encoder. Switching encoders preserves the other engines' settings.
