@@ -248,11 +248,12 @@ async fn fetch(
         .map_err(|_| anyhow::anyhow!(tr!("Download interrupted", "Скачивание прервано")))?
     {
         ensure!(!stop.load(Ordering::Relaxed), "cancelled");
+        let first_chunk = progress.bytes == 0;
         let size = progress.bytes + chunk.len() as u64;
         ensure!(size <= limit, too_large);
         file.write_all(&chunk)?;
         progress.bytes = size;
-        if tick.elapsed() >= Duration::from_millis(125) {
+        if first_chunk || tick.elapsed() >= Duration::from_millis(125) {
             tx.send_replace(progress.clone());
             tick = Instant::now();
         }
@@ -301,6 +302,7 @@ async fn collect(
                 if let Ok(result) =
                     tokio::time::timeout(Duration::from_millis(125), download.as_mut()).await
                 {
+                    ensure!(!stop.load(Ordering::Relaxed), "cancelled");
                     break result.map_err(|e| anyhow::anyhow!("{index} · {origin} · {e}"))?;
                 }
             }
@@ -511,22 +513,33 @@ mod tests {
         let url = Url::parse(&format!("http://{}/wait", listener.local_addr().unwrap())).unwrap();
         let stop = Cancel::default();
         let marker = stop.clone();
+        let (tx, rx) = watch::channel(Progress::default());
         let task = thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut input = BufReader::new(&stream).lines();
+            assert_eq!(input.next().unwrap().unwrap(), "GET /wait HTTP/1.1");
+            while !input.next().unwrap().unwrap().is_empty() {}
+            stream
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9999\r\n\r\npartial")
                 .unwrap();
-            thread::sleep(Duration::from_millis(150));
+            // A TCP accept alone does not mean the downloader has started reading the body.
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while rx.borrow().bytes == 0 && Instant::now() < deadline {
+                if rx.has_changed().is_err() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            let received = rx.borrow().bytes;
             marker.store(true, Ordering::Relaxed);
-            stream
+            (stream, received)
         });
-        let result = run(
-            Arc::new(Config::default()),
-            vec![url],
-            watch::channel(Progress::default()).0,
-            stop,
-        );
+        let result = run(Arc::new(Config::default()), vec![url], tx, stop);
+        let (_stream, received) = task.join().unwrap();
+        assert!((1..=b"partial".len() as u64).contains(&received));
         assert_eq!(result.err().unwrap().to_string(), "cancelled");
-        drop(task.join().unwrap());
     }
 }
