@@ -74,6 +74,7 @@ pub struct Workflow {
     pub thumbnail: Option<bool>,
     pub link_qr: Option<bool>,
     pub copy_url: Option<bool>,
+    pub clipboard_url: Option<crate::download::ClipboardUrl>,
     pub after: crate::links::Policy,
     pub review: Option<bool>,
     pub effects: Option<bool>,
@@ -258,6 +259,9 @@ impl Workflow {
             );
             flow.after.shorten = Some(action(list, "UseURLShortener"));
         }
+        if overrides("UseDefaultUploadSettings") {
+            flow.clipboard_url = crate::download::ClipboardUrl::import(&task["UploadSettings"]);
+        }
         if overrides("UseDefaultAdvancedSettings") {
             let v = &task["AdvancedSettings"];
             flow.after.threshold = v["AutoShortenURLLength"].as_u64().map(|n| n as usize);
@@ -311,6 +315,7 @@ impl Workflow {
             record_ms,
             copy,
             copy_url,
+            clipboard_url,
             review,
             effects,
             output
@@ -379,6 +384,7 @@ impl Config {
             auto: self.auto,
             copy: self.copy,
             copy_url: self.copy_url,
+            clipboard_url: self.clipboard_url,
             after: self.after.clone(),
             link_templates: self.link_templates.clone(),
             trust_shortener: self.trust_shortener,

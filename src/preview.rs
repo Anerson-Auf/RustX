@@ -14,10 +14,11 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Capture,"url-input"),(Page::Capture,"url-progress")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
+                s.download=matches!(name,"url-input"|"url-progress").then(||view::DownloadForm::demo(s.config.snapshot(None),name=="url-progress"));
                 s.pin_settings=name=="pinsettings";
                 s.guide_settings=name=="guides";
                 s.link_settings=name=="link-settings";

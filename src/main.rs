@@ -5,6 +5,7 @@ mod batch;
 mod clips;
 mod cloud;
 mod config;
+mod download;
 mod editor;
 mod effects;
 mod file_clipboard;
@@ -94,6 +95,7 @@ struct Shell {
     history_filter: history::Filter,
     draft: Option<(usize, Entity<component::input::TextareaState>)>,
     response_test: Option<view::ResponseTest>,
+    download: Option<view::DownloadForm>,
     prompt: Option<view::Prompt>,
     pin_menu: Option<config::Binding>,
     pin_settings: bool,
@@ -762,6 +764,9 @@ impl Shell {
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
         if job == "StopUploads" {
+            if self.download.is_some() {
+                return self.close_download(cx);
+            }
             return self.stop_batch(cx);
         }
         if job == "StopAutoCapture" || (job == "AutoCapture" && self.series.is_some()) {
@@ -808,6 +813,7 @@ impl Shell {
             return;
         }
         self.sheet = None;
+        self.download = None;
         let plan = self.config.snapshot(binding);
         self.pin_menu = None;
         if job == "PinToScreenMenu" {
@@ -852,6 +858,7 @@ impl Shell {
                 return;
             }
             "FileUpload" => return self.pick_with("file", plan, cx),
+            "UploadURL" => return self.open_download(plan, None, cx),
             "FolderUpload" => return self.pick_with("send-folder", plan, cx),
             "DragDropUpload" => {
                 native::show(self.window);
@@ -1603,6 +1610,7 @@ fn main() {
                         history_filter: history::Filter::All,
                         draft: None,
                         response_test: None,
+                        download: None,
                         prompt: None,
                         pin_menu: None,
                         pin_settings: false,
@@ -1638,6 +1646,10 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            if s.download.as_ref().is_some_and(|d| d.active()) {
+                                s.close_download(cx);
+                                return false;
+                            }
                             if s.batch.as_ref().is_some_and(|q| q.active) {
                                 s.stop_batch(cx);
                                 return false;

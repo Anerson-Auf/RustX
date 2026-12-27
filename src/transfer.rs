@@ -171,6 +171,27 @@ impl Shell {
             move |s, content, cx| {
                 s.clear_review(cx);
                 s.page = Page::Capture;
+                let mut content = content;
+                if let Content::Text(text) = &content {
+                    use crate::download::{ClipboardUrl, parse};
+                    match plan.clipboard_url {
+                        ClipboardUrl::Contents if parse(text).is_ok() => {
+                            return s.open_download(plan, Some(text.clone()), cx);
+                        }
+                        ClipboardUrl::Share if upload::check_url(text.trim()).is_ok() => {
+                            let link = crate::links::Link {
+                                url: text.trim().into(),
+                                time: chrono::Local::now(),
+                                ..Default::default()
+                            };
+                            return s.show_link(Arc::new(link), cx);
+                        }
+                        ClipboardUrl::Shorten if upload::check_url(text.trim()).is_ok() => {
+                            content = Content::Link(text.trim().to_owned())
+                        }
+                        _ => {}
+                    }
+                }
                 s.review = Some(Review::new(content, plan));
                 s.message(
                     tr!(

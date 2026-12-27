@@ -252,6 +252,7 @@ pub struct Config {
     pub series_region: Option<crate::native::Rect>,
     pub copy: bool,
     pub copy_url: bool,
+    pub clipboard_url: crate::download::ClipboardUrl,
     pub after: crate::links::Policy,
     pub link_templates: std::sync::Arc<Vec<crate::links::Format>>,
     pub trust_shortener: bool,
@@ -294,6 +295,7 @@ impl Default for Config {
             series_region: None,
             copy: true,
             copy_url: true,
+            clipboard_url: Default::default(),
             after: Default::default(),
             link_templates: Default::default(),
             trust_shortener: false,
@@ -1000,6 +1002,54 @@ mod tests {
             (Some(0), Some(0), Some(0))
         );
         assert_eq!(cfg.keys[2].job, "StopUploads");
+    }
+    #[test]
+    fn url_upload_routes_and_clipboard_modes_follow_sharex() {
+        use crate::download::ClipboardUrl;
+        let app =
+            json!({"DefaultTaskSettings":{"UploadSettings":{"ClipboardUploadShareURL":true}}});
+        let keys = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"F6"},"TaskSettings":{
+                "Job":"UploadURL","UseDefaultDestinations":false,"ImageDestination":"Chevereto","FileDestination":"Pomf","TextDestination":"Hastebin"
+            }},
+            {"HotkeyInfo":{"Hotkey":"F7"},"TaskSettings":{
+                "Job":"ClipboardUpload","UseDefaultUploadSettings":false,
+                "UploadSettings":{"ClipboardUploadURLContents":true,"ClipboardUploadShortenURL":true}
+            }},
+            {"HotkeyInfo":{"Hotkey":"F8"},"TaskSettings":{
+                "Job":"ClipboardUpload","UseDefaultUploadSettings":true,
+                "UploadSettings":{"ClipboardUploadShortenURL":true}
+            }},
+            {"HotkeyInfo":{"Hotkey":"F9"},"TaskSettings":{
+                "Job":"ClipboardUpload","UseDefaultUploadSettings":false,
+                "UploadSettings":{"ClipboardUploadShortenURL":true}
+            }},
+            {"HotkeyInfo":{"Hotkey":"F10"},"TaskSettings":{
+                "Job":"ClipboardUpload","UseDefaultUploadSettings":false,
+                "UploadSettings":{"ClipboardUploadShareURL":false}
+            }}
+        ]});
+        let servers = json!({"HastebinCustomDomain":"https://text.invalid","PomfUploader":{"UploadURL":"https://file.invalid"},
+            "CheveretoUploader":{"UploadURL":"https://image.invalid"}});
+        let (cfg, _) = Config::default().merge(vec![app, keys, servers]).unwrap();
+        let url = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(cfg.keys[0].job, "UploadURL");
+        assert_eq!(url.profiles[url.file.unwrap()].host(), "file.invalid");
+        assert_eq!(url.profiles[url.image.unwrap()].host(), "image.invalid");
+        assert_eq!(url.profiles[url.text.unwrap()].host(), "text.invalid");
+        let modes = cfg.keys[1..]
+            .iter()
+            .map(|k| cfg.snapshot(Some(k)).clipboard_url)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            modes,
+            [
+                ClipboardUrl::Contents,
+                ClipboardUrl::Share,
+                ClipboardUrl::Shorten,
+                ClipboardUrl::Text
+            ]
+        );
     }
     #[test]
     fn clipboard_shortcuts_keep_separate_routes_for_text_images_and_files() {

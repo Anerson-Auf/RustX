@@ -1,5 +1,7 @@
 use super::*;
+mod download_form;
 mod guide_settings;
+pub(crate) use download_form::DownloadForm;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
@@ -166,6 +168,7 @@ fn label(job: &str) -> &'static str {
         "DragDropUpload" => tr!("Drop files to upload", "Открыть очередь отправки"),
         "StopUploads" => tr!("Stop upload queue", "Остановить очередь"),
         "ClipboardUpload" => tr!("Upload clipboard", "Отправить из буфера"),
+        "UploadURL" => tr!("Upload from URL", "Загрузка по ссылке"),
         "ClipboardUploadWithContentViewer" => {
             tr!("Review clipboard upload", "Проверить и отправить из буфера")
         }
@@ -219,6 +222,9 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
 }
 impl Shell {
     fn home(&self, cx: &Cx, compact: bool) -> Div {
+        if let Some(form) = &self.download {
+            return form.panel(cx);
+        }
         if let Some(sheet) = &self.sheet {
             return self.links_panel(sheet, cx);
         }
@@ -990,17 +996,30 @@ impl Shell {
         }
         content = content.child(
             col().gap_1().child(muted(tr!("Links", "Ссылки"))).child(
-                row().flex_wrap().child(
-                    btn(
-                        cx,
-                        "format-url",
-                        label("FormatClipboardURL"),
-                        I::Link2,
-                        |s, cx| s.capture("FormatClipboardURL", None, cx),
+                row()
+                    .flex_wrap()
+                    .child(
+                        btn(
+                            cx,
+                            "format-url",
+                            label("FormatClipboardURL"),
+                            I::Link2,
+                            |s, cx| s.capture("FormatClipboardURL", None, cx),
+                        )
+                        .bg(rgb(PANEL))
+                        .text_color(rgb(TEXT)),
                     )
-                    .bg(rgb(PANEL))
-                    .text_color(rgb(TEXT)),
-                ),
+                    .child(
+                        btn(
+                            cx,
+                            "upload-url",
+                            label("UploadURL"),
+                            I::Download,
+                            |s, cx| s.capture("UploadURL", None, cx),
+                        )
+                        .bg(rgb(PANEL))
+                        .text_color(rgb(TEXT)),
+                    ),
             ),
         );
         if let Some([start, duration]) = &self.clip_inputs {
@@ -1574,6 +1593,7 @@ impl Shell {
             .child(self.recording_settings(cx))
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
+            .child(self.clipboard_url_options(cx, None))
             .child(
                 line()
                     .child(tr!("After upload", "После загрузки"))
@@ -1682,7 +1702,7 @@ impl Shell {
                             "shorten"
                         } else if matches!(
                             binding.job.as_str(),
-                            "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+                            "ClipboardUpload" | "ClipboardUploadWithContentViewer" | "UploadURL"
                         ) {
                             "clipboard"
                         } else if jobs::file_upload(&binding.job)
@@ -1901,6 +1921,9 @@ impl Render for Shell {
         if let Some(test) = &mut self.response_test {
             test.prepare(w, cx)
         }
+        if let Some(form) = &mut self.download {
+            form.prepare(w, cx)
+        }
         let compact =
             w.viewport_size().width < px(if self.recording.is_some() { 810. } else { 705. });
         let mut nav = row().px_3().py_2().gap_1();
@@ -1913,6 +1936,16 @@ impl Render for Shell {
             nav = nav.child(
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
+                        if s.download.as_ref().is_some_and(|d| d.active()) {
+                            return s.message(
+                                tr!(
+                                    "Stop the download before leaving",
+                                    "Сначала остановите скачивание"
+                                ),
+                                cx,
+                            );
+                        }
+                        s.download = None;
                         if s.batch.as_ref().is_some_and(|q| q.active) {
                             return s.message(
                                 tr!(
@@ -2116,7 +2149,7 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.prompt.is_some() || s.sheet.is_some() {
+                if s.prompt.is_some() || s.sheet.is_some() || s.download.is_some() {
                     return;
                 }
                 if s.editing.is_some() {
@@ -2187,6 +2220,11 @@ impl Render for Shell {
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.download.is_some() => {
+                        s.close_download(cx);
+                        w.focus(&s.focus, cx)
+                    }
+                    _ if s.download.is_some() && e.keystroke.key != "tab" => {}
                     "escape" if s.sheet.is_some() => {
                         s.sheet = None;
                         w.focus(&s.focus, cx);
@@ -2272,6 +2310,7 @@ impl Render for Shell {
                     )
                     .when(
                         self.sheet.is_none()
+                            && self.download.is_none()
                             && self.batch.is_none()
                             && self.review.is_none()
                             && !destination.is_empty(),

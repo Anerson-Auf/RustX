@@ -89,6 +89,14 @@ Queue entries use the shortcut's server overrides or the configured destinations
 
 Files are sent individually. The queue does not recreate local subfolders on the server. Resolve duplicate filenames on the same profile before sending. Copy links before closing the queue. Existing capture history entries retain their returned links. For custom HTTP profiles, a successful HTTP response without a usable link is excluded from bulk retries to avoid duplicate uploads.
 
+## Upload from URL
+
+`UploadURL` opens a list of direct links, prefilled when the clipboard contains valid web addresses. Edit the list and click **Download**. RustX downloads files in order, discards duplicate URLs and uses the image, file and text destinations for the current shortcut. A separate **Upload** sends the reviewed files. Esc or `StopUploads` cancels the download. An error discards the entire temporary batch and leaves the list available for correction.
+
+**Clipboard upload · URLs** controls how clipboard upload handles a link. The default sends it as text after review. A shortcut can follow the global setting or override it. In `UploadSettings`, `ClipboardUploadURLContents` opens the downloader, `ClipboardUploadShortenURL` opens the shortener and `ClipboardUploadShareURL` opens the local link formatter. The first enabled option in this order wins. Importing a shortcut never starts a download.
+
+RustX accepts up to 16 HTTP or HTTPS URLs without embedded credentials. Each transfer has a 120-second limit. Downloads are limited to 128 MiB per file and 256 MiB per batch. Provide a direct URL if the server responds with an HTML page, redirects to another origin or requires a browser login. RustX follows up to five redirects on the same origin. The source receives the request path and query string. The upload queue shows the origin and generates new filenames to keep signed URLs out of filenames. Extensions come from the response type or a supported URL suffix. Unknown formats use `.bin`.
+
 ## After upload
 
 Use **Settings → After upload** to choose a default link format. Individual capture and upload shortcuts can override it. The result screen offers a preview and Ctrl + C. Escape returns to the queue or Capture page. The link icon next to **History** reopens the most recent upload in this session. Multi-file uploads keep their queue on screen. Automatic copy uses one formatted result per file once all uploads succeed. **Copy links** always gives plain URLs.

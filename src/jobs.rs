@@ -59,6 +59,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "FileUpload",
         "FolderUpload",
         "DragDropUpload",
+        "UploadURL",
         "StopUploads",
         "ClipboardUpload",
         "ClipboardUploadWithContentViewer",
@@ -73,7 +74,10 @@ pub const GROUPS: [&[&str]; 5] = [
 ];
 
 pub fn file_upload(job: &str) -> bool {
-    matches!(job, "FileUpload" | "FolderUpload" | "DragDropUpload")
+    matches!(
+        job,
+        "FileUpload" | "FolderUpload" | "DragDropUpload" | "UploadURL"
+    )
 }
 
 pub fn imported(name: &str) -> Option<&'static str> {
@@ -149,6 +153,7 @@ mod tests {
     fn shortcut_names_match_sharex() {
         for (alias, job) in [
             ("ActiveMonitor", "Monitor"),
+            ("UploadURL", "UploadURL"),
             ("ScreenColorPicker", "ColorPicker"),
             ("PinToScreenFromScreen", "PinToScreen"),
             ("PinToScreen", "PinToScreenMenu"),

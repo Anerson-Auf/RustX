@@ -363,6 +363,12 @@ impl Shell {
                 }
             }
         }
+        if matches!(
+            key.job.as_str(),
+            "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+        ) {
+            body = body.child(self.clipboard_url_options(cx, Some(i)));
+        }
         if !editor && !sequence {
             body = body.child(title(tr!("After upload", "После загрузки")).mt_3());
             toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));

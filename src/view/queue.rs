@@ -114,6 +114,17 @@ impl Queue {
                                         s.pick_with("send-folder", q.plan.clone(), cx)
                                     }
                                 },
+                            ))
+                            .child(btn(
+                                cx,
+                                "batch-url",
+                                tr!("From URL", "По ссылке"),
+                                I::Link2,
+                                |s, cx| {
+                                    if let Some(q) = s.batch.take() {
+                                        s.open_download(q.plan, None, cx)
+                                    }
+                                },
                             )),
                     ),
             );
@@ -219,7 +230,10 @@ impl Queue {
             .unwrap_or_default()
             .to_string_lossy()
             .to_string();
-        let full = f.path.display().to_string();
+        let source = f.download.as_ref().map(|d| d.origin.clone());
+        let full = source
+            .clone()
+            .unwrap_or_else(|| f.path.display().to_string());
         let server = f
             .server
             .and_then(|n| self.plan.profiles.get(n))
@@ -247,7 +261,7 @@ impl Queue {
                     ""
                 },
                 size_label(f.stamp.size),
-                f.path.parent().unwrap_or(&f.path).display()
+                source.unwrap_or_else(|| f.path.parent().unwrap_or(&f.path).display().to_string())
             ),
         };
         let glyph = match &f.state {

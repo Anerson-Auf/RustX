@@ -146,6 +146,14 @@ RustX sends one file at a time. **Stop** finishes the current transfer and keeps
 
 **Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
 
+**Upload from a URL.** Open **Capture → Files → From URL** and paste one direct file link per line. **Download** fetches temporary copies. Check their sizes and destinations in the queue, then click **Upload**. Closing the queue removes the temporary copies. You can also bind **Upload from URL** under **Settings → Add shortcut → App**.
+
+<details><summary>View the URL importer</summary>
+
+<img src="docs/readme/url-input.png" width="100%" alt="Two direct links ready for download and review">
+
+</details>
+
 **Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
 **Copy a link as Markdown, HTML, BBCode or wiki markup.** Click **…** beside an uploaded item in History or the queue. Pick a format, check the preview and press Ctrl + C. Choose **Tools → Format clipboard URL** to format an existing link locally. Both **Format clipboard URL** and **Last upload** can be bound under **Settings → Add shortcut → App**.

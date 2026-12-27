@@ -85,6 +85,7 @@ pub enum State {
     Failed(String),
 }
 pub struct Item {
+    pub download: Option<crate::download::Download>,
     pub path: PathBuf,
     pub stamp: Stamp,
     pub server: Option<usize>,
@@ -153,6 +154,48 @@ impl Queue {
             page: 0,
         }
     }
+    pub fn downloaded(plan: Arc<Config>, files: Vec<crate::download::Download>) -> Result<Self> {
+        let mut q = Self::new(plan);
+        for file in files {
+            let path = file.file.to_path_buf();
+            ensure!(
+                local(&path),
+                tr!(
+                    "Choose a local Windows temp folder",
+                    "Нужна локальная временная папка Windows"
+                )
+            );
+            let meta = accessible(&path)?;
+            q.push_file(path, &meta, Some(file));
+        }
+        Ok(q)
+    }
+    fn push_file(
+        &mut self,
+        path: PathBuf,
+        meta: &Metadata,
+        download: Option<crate::download::Download>,
+    ) {
+        let mut item = Item {
+            download,
+            path,
+            stamp: Stamp::from(meta),
+            server: None,
+            state: State::Ready,
+        };
+        let route = match item.kind() {
+            "img" => self.plan.image,
+            "text" => self.plan.text,
+            _ => None,
+        };
+        item.server = route.or(self.plan.file).filter(|&i| {
+            self.plan
+                .profiles
+                .get(i)
+                .is_some_and(|p| item.compatible(p))
+        });
+        self.items.push(item)
+    }
     fn scan(plan: Arc<Config>, paths: Vec<PathBuf>) -> Result<Self> {
         let mut queue = Self::new(plan);
         let mut seen = HashSet::new();
@@ -213,25 +256,7 @@ impl Queue {
                 }
             } else if meta.is_file() {
                 ensure!(queue.items.len() < LIMIT, too_many);
-                let mut item = Item {
-                    path,
-                    stamp: Stamp::from(&meta),
-                    server: None,
-                    state: State::Ready,
-                };
-                let route = match item.kind() {
-                    "img" => queue.plan.image,
-                    "text" => queue.plan.text,
-                    _ => None,
-                };
-                item.server = route.or(queue.plan.file).filter(|&i| {
-                    queue
-                        .plan
-                        .profiles
-                        .get(i)
-                        .is_some_and(|p| item.compatible(p))
-                });
-                queue.items.push(item);
+                queue.push_file(path, &meta, None);
             } else {
                 queue.skipped += 1
             }
@@ -576,6 +601,7 @@ impl Queue {
                 State::Failed(tr!("Server did not respond", "Сервер не ответил").into())
             };
             q.items.push(Item {
+                download: None,
                 path: path.into(),
                 stamp: Stamp {
                     size: [253987, 35000100, 1500020, 781650, 15388432]
