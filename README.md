@@ -60,11 +60,17 @@ Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the ef
 
 **Browse images.** Click a screenshot filename in History or choose **Tools → Image viewer**. Open a single picture to browse its folder, or select several files to keep that selection together. Use ← and → to switch images, scroll to zoom at the pointer and drag to pan. Press 1 for actual pixels, 0 to fit, P to pin or E to edit a copy.
 
+**Remove a background.** Choose **Tools → Remove background**. For flat colors, click **Remove** or use the eyedropper to select a patch. For photos, open a [compatible ONNX model](docs/sharex.md#background-removal). Both run locally. Compare the cutout with the original and press Ctrl + S to save a transparent PNG.
+
+**Ask about an image.** Choose **Tools → Analyze image**. Enter a vision model, a question and your API key. You can also use a local Chat Completions server. Review the destination before sending. The provider receives the entire frame, including areas outside the current zoom. [Providers and import settings](docs/sharex.md#image-analysis).
+
 **Check what a file reveals.** Open **Tools → Metadata** or press I in the viewer. Filter by tag or value with Ctrl + F. Click a row to copy its value, or click the copy icon to copy the filtered list. **Clean PNG** saves a new image in the capture folder. For recordings, **Clean AV copy** keeps audio and video and drops subtitles, chapters and attachments. [Formats and limits](docs/sharex.md#viewer-and-metadata).
 
-<details><summary>Image viewer and metadata filter</summary>
+<details><summary>Image viewer, background removal, analysis and metadata</summary>
 
 <img src="docs/readme/viewer.png" width="100%" alt="Image viewer with navigation, zoom, pin and edit controls">
+<img src="docs/readme/cutout.png" width="100%" alt="Background removal with color tolerance, ONNX model selection and PNG export">
+<img src="docs/readme/analysis-review.png" width="100%" alt="Reviewing the complete frame and prompt before a request to a local vision server">
 <img src="docs/readme/metadata.png" width="100%" alt="File properties and embedded PNG tags with a button to save a clean copy">
 
 </details>
