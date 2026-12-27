@@ -7,6 +7,7 @@ mod watermark;
 pub(crate) use preset::color;
 pub use preset::selected;
 use std::sync::{Arc, OnceLock};
+pub(crate) use watermark::font;
 #[cfg(test)]
 mod tests;
 pub use preset::load;

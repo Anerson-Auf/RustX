@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 type Paint = [u8; 4];
-pub(super) fn font() -> Option<fontdue::Font> {
+pub(crate) fn font() -> Option<fontdue::Font> {
     let dir = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
     ["arial.ttf", "segoeui.ttf"].into_iter().find_map(|name| {
         fontdue::Font::from_bytes(

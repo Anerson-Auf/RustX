@@ -34,7 +34,7 @@ impl Operation {
     }
 }
 
-fn dimensions(path: &Path) -> Result<(u32, u32)> {
+pub(crate) fn dimensions(path: &Path) -> Result<(u32, u32)> {
     let (w, h) = image::image_dimensions(path).context(tr!(
         "Could not read image",
         "Не удалось прочитать изображение"
