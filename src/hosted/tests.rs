@@ -2,7 +2,7 @@ use super::*;
 use crate::upload::{self, Source};
 use std::{
     io::Write,
-    net::TcpListener,
+    net::{TcpListener, TcpStream},
     thread,
     time::{Duration, Instant},
 };
@@ -10,14 +10,21 @@ use std::{
 fn mock(socket: TcpListener, replies: Vec<String>) -> thread::JoinHandle<Vec<String>> {
     socket.set_nonblocking(true).unwrap();
     thread::spawn(move || {
-        let start = Instant::now();
         replies.into_iter().map(|reply|{
+            let start = Instant::now();
             let mut socket=loop{
-                if let Ok((conn,_))=socket.accept(){break conn;}
+                match socket.accept(){
+                    Ok((conn,_))=>break conn,
+                    Err(e) if e.kind()==std::io::ErrorKind::WouldBlock => {},
+                    Err(e)=>panic!("Local accept failed: {e}"),
+                }
                 assert!(start.elapsed()<Duration::from_secs(8),"No local request");
                 thread::sleep(Duration::from_millis(10));
             };
+            // Windows can inherit nonblocking mode from the listener.
+            socket.set_nonblocking(false).unwrap();
             socket.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(4))).unwrap();
             let mut bytes=Vec::new();
             let mut chunk=[0;4096];
             loop{
@@ -40,6 +47,29 @@ fn local() -> (TcpListener, String) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", socket.local_addr().unwrap());
     (socket, base)
+}
+
+#[test]
+fn mock_waits_for_a_split_request_body() {
+    let (listener, _) = local();
+    let address = listener.local_addr().unwrap();
+    let server = mock(listener, vec!["ok".into()]);
+    let mut client = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    client
+        .write_all(b"POST /documents HTTP/1.1\r\nContent-Length: 5\r\n\r\npl")
+        .unwrap();
+    thread::sleep(Duration::from_millis(60));
+    client.write_all(b"ain").unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).unwrap();
+    assert!(reply.ends_with("\r\n\r\nok"));
+    assert!(server.join().unwrap()[0].ends_with("\r\n\r\nplain"));
 }
 
 #[test]
