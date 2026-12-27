@@ -24,6 +24,7 @@ mod recognize;
 mod recording;
 mod region;
 mod sequence;
+mod shorteners;
 mod storage;
 mod transfer;
 mod updates;

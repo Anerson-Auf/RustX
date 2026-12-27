@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 pub(crate) enum Template {
     Custom,
     Shortener,
+    Links(crate::shorteners::Shortener),
     Nextcloud,
     OwnCloud,
     Seafile,
@@ -22,18 +23,29 @@ pub(crate) enum Template {
     Gist,
 }
 
+use crate::shorteners::Shortener as Link;
 use Template::*;
-const GROUPS: [&[Template]; 4] = [
+const GROUPS: [&[Template]; 5] = [
     &[Custom, Shortener],
     &[Nextcloud, OwnCloud, Seafile, Chevereto, Pomf, Hastebin],
     &[Sftp, Ftps, Ftp, S3],
     &[Dropbox, GoogleDrive, OneDrive, Imgur, Gist],
+    &[
+        Links(Link::Yourls),
+        Links(Link::Kutt),
+        Links(Link::Polr),
+        Links(Link::Bitly),
+        Links(Link::IsGd),
+        Links(Link::Vgd),
+        Links(Link::TinyUrl),
+    ],
 ];
 
 impl Template {
     fn title(self) -> &'static str {
         match self {
             Custom => tr!("Custom HTTP", "Свой HTTP"),
+            Links(provider) => provider.title(),
             Shortener => tr!("URL shortener", "Короткие ссылки"),
             Nextcloud => "Nextcloud",
             OwnCloud => "ownCloud",
@@ -59,6 +71,7 @@ impl Template {
                 json!({"RequestMethod":"POST","RequestURL":"https://","Body":"MultipartFormData",
                "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"})
             }
+            Links(provider) => return provider.profile(&Value::Null).0,
             Shortener => {
                 json!({"RequestURL":"https://","RequestMethod":"POST","Body":"FormUrlEncoded","DestinationType":"URLShortener","Arguments":{"url":"{input}"},"URL":"{json:url}"})
             }
@@ -114,6 +127,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
         tr!("Self-hosted", "Свой сервер"),
         tr!("Storage", "Хранилища"),
         tr!("Cloud accounts", "Облачные сервисы"),
+        tr!("Short links", "Короткие ссылки"),
     ];
     let mut list = col()
         .id("new-provider")
@@ -125,7 +139,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
         for &template in items {
             let name = template.title();
             let symbol = match template {
-                Shortener => I::Link2,
+                Shortener | Links(_) => I::Link2,
                 Chevereto | Imgur => I::Image,
                 Hastebin | Gist => I::Type,
                 Sftp | Ftps | Ftp | S3 => I::FolderOpen,

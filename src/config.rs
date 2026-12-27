@@ -1,6 +1,8 @@
 use crate::cloud::Service;
 use crate::hosted::Hosted;
+use crate::shorteners::{self, Shortener};
 use crate::storage::Storage;
+use crate::workflow::LinkRoute;
 use crate::workflow::{Output, Workflow};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -49,6 +51,16 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     Ok(p)
 }
 impl Profile {
+    pub fn text_attachment(&self) -> bool {
+        if !matches!(
+            self.field("Body").to_ascii_lowercase().as_str(),
+            "" | "formdata" | "multipartformdata" | "binary"
+        ) {
+            return false;
+        }
+        let mut kinds = self.field("DestinationType").split(',').map(str::trim);
+        kinds.clone().any(|v| v == "FileUploader") && !kinds.any(|v| v == "TextUploader")
+    }
     pub fn supports(&self, kind: &str) -> bool {
         if kind == "shorten" {
             return self.shortens_urls();
@@ -62,26 +74,42 @@ impl Profile {
             _ => {}
         }
         if self.0.get("RequestURL").is_some() {
+            let dest = self.field("DestinationType").trim();
+            if !matches!(dest, "" | "None") {
+                let kinds = dest.split(',').map(str::trim);
+                let has = |expected: &str| kinds.clone().any(|item| item == expected);
+                let usable = match kind {
+                    "img" => has("ImageUploader") || has("FileUploader"),
+                    "file" => has("FileUploader"),
+                    "text" => has("TextUploader") || self.text_attachment(),
+                    _ => false,
+                };
+                if !usable {
+                    return false;
+                }
+            }
             let body = self.field("Body").to_ascii_lowercase();
             if matches!(body.as_str(), "json" | "xml" | "none" | "formurlencoded") && kind != "text"
             {
                 return false;
             }
             if kind == "text" && body == "binary" {
-                return false;
+                return self.text_attachment();
             }
         }
         !self.only_shortens()
     }
     pub fn shortens_urls(&self) -> bool {
-        self.0.get("RequestURL").is_some()
-            && self
-                .field("DestinationType")
-                .split(',')
-                .any(|item| item.trim() == "URLShortener")
+        Shortener::of(self).is_some()
+            || self.0.get("RequestURL").is_some()
+                && self
+                    .field("DestinationType")
+                    .split(',')
+                    .any(|item| item.trim() == "URLShortener")
     }
     pub fn only_shortens(&self) -> bool {
-        self.shortens_urls() && self.field("DestinationType").trim() == "URLShortener"
+        Shortener::of(self).is_some()
+            || (self.shortens_urls() && self.field("DestinationType").trim() == "URLShortener")
     }
     fn validate(&self) -> Result<()> {
         self.endpoint()?;
@@ -149,6 +177,9 @@ impl Profile {
         self.0[key].as_str().unwrap_or_default()
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
+        if let Some(service) = Shortener::of(self) {
+            return service.endpoint(self);
+        }
         if let Some(provider) = Hosted::of(self) {
             return provider.endpoint(self);
         }
@@ -187,6 +218,9 @@ impl Profile {
             .unwrap_or_default()
     }
     pub fn label(&self) -> &str {
+        if let Some(service) = Shortener::of(self) {
+            return service.label(self);
+        }
         if let Some(provider) = Hosted::of(self) {
             return provider.label(self);
         }
@@ -379,12 +413,38 @@ fn protect(bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
 }
 #[derive(Default)]
 struct Destinations {
+    links: std::collections::HashMap<Shortener, usize>,
     cloud: std::collections::HashMap<&'static str, usize>,
     custom: Vec<Option<usize>>,
     ftp: Vec<Option<usize>>,
     s3: Option<usize>,
 }
 impl Destinations {
+    fn shortener(
+        &self,
+        accounts: &Value,
+        settings: &Value,
+        task: &Value,
+        profiles: &[std::sync::Arc<Profile>],
+    ) -> Option<usize> {
+        let kind = settings["URLShortenerDestination"]
+            .as_str()
+            .unwrap_or_default();
+        if !matches!(kind, "" | "CustomURLShortener") {
+            let provider = shorteners::ALL.into_iter().find(|s| s.key() == kind)?;
+            return self.links.get(&provider).copied();
+        }
+        let index = if task["OverrideCustomUploader"] == true {
+            &task["CustomUploaderIndex"]
+        } else if kind == "CustomURLShortener"
+            && accounts.get("CustomURLShortenerSelected").is_none()
+        {
+            &Value::from(0)
+        } else {
+            &accounts["CustomURLShortenerSelected"]
+        };
+        Self::override_index(&self.custom, index).filter(|&i| profiles[i].shortens_urls())
+    }
     fn resolve(&self, v: &Value, t: &Value, overrides: &Value, kind: &str) -> Option<usize> {
         let pick = |list: &[Option<usize>], key: &str| {
             let index = match v.get(key) {
@@ -577,12 +637,15 @@ impl Config {
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
                 ensure!(
-                    Service::of(&profile).is_some() || Hosted::of(&profile).is_some(),
+                    Service::of(&profile).is_some()
+                        || Hosted::of(&profile).is_some()
+                        || Shortener::of(&profile).is_some(),
                     tr!("Unsupported cloud service", "Сервис не поддерживается")
                 );
                 self.add(profile)?;
             } else if Service::config(v)
                 || Hosted::config(v)
+                || Shortener::config(v)
                 || v.get("CustomUploadersList").is_some()
                 || v.get("CustomUploaders").is_some()
                 || v.get("FTPAccountList").is_some()
@@ -661,15 +724,13 @@ impl Config {
                 self.image = destinations.resolve(v, defaults, defaults, "Image");
                 self.file = destinations.resolve(v, defaults, defaults, "File");
                 self.text = destinations.resolve(v, defaults, defaults, "Text");
-                self.shortener = v
-                    .get("CustomURLShortenerSelected")
-                    .and_then(Value::as_u64)
-                    .and_then(|n| destinations.custom.get(n as usize))
-                    .copied()
-                    .flatten()
-                    .filter(|&i| self.profiles[i].shortens_urls());
-                for route in [&mut self.image, &mut self.file, &mut self.text] {
-                    if route.is_some_and(|i| self.profiles[i].only_shortens()) {
+                self.shortener = None;
+                for (route, kind) in [
+                    (&mut self.image, "img"),
+                    (&mut self.file, "file"),
+                    (&mut self.text, "text"),
+                ] {
+                    if route.is_some_and(|i| !self.profiles[i].supports(kind)) {
                         *route = None;
                     }
                 }
@@ -691,6 +752,7 @@ impl Config {
                 && v.get("RustXService").is_none()
                 && (Service::config(v)
                     || Hosted::config(v)
+                    || Shortener::config(v)
                     || [
                         "FTPAccountList",
                         "CustomUploadersList",
@@ -700,6 +762,40 @@ impl Config {
                     .iter()
                     .any(|k| v.get(k).is_some()))
         });
+        let raw = accounts.unwrap_or(&Value::Null);
+        for provider in shorteners::ALL {
+            let selected = |task: &Value| task["URLShortenerDestination"] == provider.key();
+            let used = selected(defaults)
+                || docs
+                    .iter()
+                    .filter(|doc| {
+                        doc.get("RequestURL").is_none() && doc.get("RustXService").is_none()
+                    })
+                    .filter_map(|doc| doc["Hotkeys"].as_array())
+                    .flatten()
+                    .map(|v| &v["TaskSettings"])
+                    .any(|t| t["UseDefaultDestinations"] == false && selected(t));
+            if provider.configured(raw) || used {
+                if matches!(
+                    provider,
+                    Shortener::Yourls | Shortener::Polr | Shortener::Bitly | Shortener::Kutt
+                ) && !provider.configured(raw)
+                {
+                    continue;
+                }
+                if let Ok(i) = self.add(provider.profile(raw)) {
+                    destinations.links.insert(provider, i);
+                } else {
+                    skipped += 1;
+                }
+            }
+        }
+        if accounts.is_some() || defaults.get("URLShortenerDestination").is_some() {
+            self.shortener = destinations.shortener(raw, defaults, defaults, &self.profiles);
+            if self.shortener.is_none() && defaults.get("URLShortenerDestination").is_some() {
+                skipped += 1;
+            }
+        }
         for v in &docs {
             // A standalone uploader may contain extension fields named like app settings.
             if v.get("RequestURL").is_some() || v.get("RustXService").is_some() {
@@ -766,22 +862,38 @@ impl Config {
                         continue;
                     }
                     let mut profile = None;
-                    if job == "ShortenURL" {
-                        if t["OverrideCustomUploader"] == true {
-                            profile = Destinations::override_index(
-                                &destinations.custom,
-                                &t["CustomUploaderIndex"],
-                            )
-                            .filter(|&n| self.profiles[n].shortens_urls());
+                    let own = t["UseDefaultDestinations"] == false
+                        && t.get("URLShortenerDestination").is_some();
+                    let link_settings = if own { t } else { defaults };
+                    let link_override = own
+                        || (t["OverrideCustomUploader"] == true
+                            && (job == "ShortenURL"
+                                || link_settings["URLShortenerDestination"]
+                                    == "CustomURLShortener"));
+                    if link_override {
+                        let short = destinations.shortener(raw, link_settings, t, &self.profiles);
+                        if job == "ShortenURL" {
+                            if short.is_none() {
+                                skipped += 1;
+                                continue;
+                            }
+                            profile = short;
+                        } else {
+                            workflow.shortener =
+                                short.map_or(LinkRoute::Missing, LinkRoute::Profile);
+                        }
+                    }
+                    if job != "ShortenURL"
+                        && job != "StopUploads"
+                        && let Some(routes) = routes
+                    {
+                        if job == "UploadText" {
+                            profile = routes[2].filter(|&i| self.profiles[i].supports("text"));
                             if profile.is_none() {
                                 skipped += 1;
                                 continue;
                             }
-                        }
-                    } else if job != "StopUploads"
-                        && let Some(routes) = routes
-                    {
-                        if crate::jobs::file_upload(job)
+                        } else if crate::jobs::file_upload(job)
                             || matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
                         {
                             if crate::jobs::file_upload(job) && routes.iter().all(Option::is_none) {
@@ -895,6 +1007,56 @@ mod tests {
         assert_eq!(clip.after.template(), "[img]$url[/img]");
         assert_eq!(clip.after.panel, Some(true));
         assert_eq!(clip.after.close, Some(true));
+    }
+    #[test]
+    fn typed_destination_does_not_cross_content_boundaries() {
+        let mut p = Profile(
+            json!({"RequestURL":"https://example.invalid","DestinationType":"ImageUploader"}),
+        );
+        assert!(p.supports("img") && !p.supports("text") && !p.supports("file"));
+        assert!(crate::upload::send(&p, crate::upload::Source::Text("private", None)).is_err());
+        p.0["DestinationType"] = "TextUploader, ImageUploader".into();
+        assert!(p.supports("img") && p.supports("text") && !p.supports("file"));
+        p.0["DestinationType"] = "TextUploader, FileUploader".into();
+        assert!(p.supports("file") && p.supports("text") && !p.text_attachment());
+        let raw = json!({"CustomUploadersList":[{"RequestURL":"https://img.invalid","DestinationType":"ImageUploader"},{"RequestURL":"https://upload.invalid","DestinationType":"FileUploader","Body":"Binary"}],"CustomFileUploaderSelected":1});
+        let app = json!({"DefaultTaskSettings":{"ImageDestination":"CustomImageUploader","TextDestination":"CustomTextUploader"}});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F1"},"TaskSettings":{"Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"FileUploader","TextFileDestination":"CustomFileUploader"}}]});
+        let (cfg, _) = Config::default().merge(vec![app, hot, raw]).unwrap();
+        assert_eq!(cfg.text, None);
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).text, Some(1));
+    }
+    #[test]
+    fn shortener_and_upload_text_choices_follow_the_task() {
+        let app = json!({"DefaultTaskSettings":{"URLShortenerDestination":"YOURLS","ImageDestination":"CustomImageUploader","TextDestination":"CustomTextUploader"}});
+        let accounts = json!({"CustomUploadersList":[{"RequestURL":"https://img.invalid","DestinationType":"ImageUploader"},{"RequestURL":"https://paste.invalid","DestinationType":"TextUploader","Body":"Json"},{"RequestURL":"https://go.invalid","DestinationType":"URLShortener"}],
+        "YourlsAPIURL":"https://links.invalid/api","YourlsSignature":"secret","CustomTextUploaderSelected":1,"CustomURLShortenerSelected":2,
+        "KuttSettings":{"Host":"https://sub.invalid/link","APIKey":"secret"}});
+        let keys = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"Control, F1"},"TaskSettings":{"Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"CustomTextUploader","URLShortenerDestination":"Kutt"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{"Job":"ShortenURL","UseDefaultDestinations":false,"URLShortenerDestination":"VGD"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F3"},"TaskSettings":{"Job":"ShortenURL","UseDefaultDestinations":false,"URLShortenerDestination":"CustomURLShortener"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F4"},"TaskSettings":{"Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"CustomTextUploader","URLShortenerDestination":"Unsupported"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F5"},"TaskSettings":{"Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"Unsupported"}}
+        ]});
+        let (cfg, _) = Config::default().merge(vec![app, accounts, keys]).unwrap();
+        assert_eq!(cfg.keys.len(), 4);
+        assert!(!cfg.trust_shortener);
+        let plan = |i: usize| cfg.snapshot(Some(&cfg.keys[i]));
+        assert_eq!(cfg.profiles[cfg.shortener.unwrap()].host(), "links.invalid");
+        assert_eq!(plan(0).text, Some(1));
+        assert_eq!(plan(0).image, Some(0));
+        assert_eq!(
+            cfg.profiles[plan(0).shortener.unwrap()].host(),
+            "sub.invalid"
+        );
+        assert_eq!(cfg.profiles[plan(1).shortener.unwrap()].host(), "v.gd");
+        assert_eq!(plan(2).shortener, Some(2));
+        assert_eq!(plan(3).shortener, None);
+        for p in cfg.profiles.iter().filter(|p| Shortener::of(p).is_some()) {
+            let (again, _) = Config::default().merge(vec![p.0.clone()]).unwrap();
+            assert_eq!(again.profiles[0].0, p.0);
+        }
     }
     #[test]
     fn shorteners_never_default_to_a_file_server() {

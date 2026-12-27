@@ -86,6 +86,26 @@ pub struct Workflow {
     pub preset: Option<Vec<crate::effects::Effect>>,
     pub upload: Option<bool>,
     pub clipboard_routes: Option<[Option<usize>; 3]>,
+    pub shortener: LinkRoute,
+}
+#[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkRoute {
+    #[default]
+    Inherit,
+    Profile(usize),
+    Missing,
+}
+impl LinkRoute {
+    pub fn remove(&mut self, i: usize) {
+        if let Self::Profile(n) = *self {
+            *self = if n == i {
+                Self::Missing
+            } else {
+                Self::Profile(n - usize::from(n > i))
+            };
+        }
+    }
 }
 pub(crate) fn rectangle(value: &Value) -> Option<Remembered> {
     let [x, y, w, h] = if let Some(raw) = value.as_str() {
@@ -433,13 +453,21 @@ impl Config {
                 cfg.file = file;
                 cfg.text = text;
             }
+            match key.workflow.shortener {
+                LinkRoute::Inherit => {}
+                LinkRoute::Missing => cfg.shortener = None,
+                LinkRoute::Profile(slot) => cfg.shortener = Some(slot),
+            }
             if key.profile.is_some() {
-                if key.job == "ShortenURL" {
-                    cfg.shortener = key.profile;
+                match key.job.as_str() {
+                    "ShortenURL" => cfg.shortener = key.profile,
+                    "UploadText" => cfg.text = key.profile,
+                    _ => {
+                        cfg.image = key.profile;
+                        cfg.file = key.profile;
+                        cfg.text = key.profile;
+                    }
                 }
-                cfg.image = key.profile;
-                cfg.file = key.profile;
-                cfg.text = key.profile;
             }
         }
         Arc::new(cfg)

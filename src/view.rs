@@ -889,6 +889,7 @@ impl Shell {
                         s.config.keys.retain(|b| b.profile != Some(i));
                         for key in &mut s.config.keys {
                             shift(&mut key.profile);
+                            key.workflow.shortener.remove(i);
                             if let Some(routes) = &mut key.workflow.clipboard_routes {
                                 for slot in routes {
                                     shift(slot)

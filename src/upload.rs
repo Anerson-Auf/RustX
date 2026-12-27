@@ -305,7 +305,13 @@ impl Session {
             !p.only_shortens(),
             tr!("Choose an upload server", "Выберите сервер для загрузки")
         );
-        let mut uploaded = request(p, source, self)?;
+        if matches!(source, Source::Text(..)) {
+            ensure!(
+                p.supports("text"),
+                tr!("Choose a text server", "Выберите сервер для текста")
+            );
+        }
+        let mut uploaded = request(p, source, self, false)?;
         let (Source::File(_, alias) | Source::Text(_, alias)) = source;
         uploaded.related.remote = alias.map(str::to_owned);
         Ok(uploaded)
@@ -319,7 +325,10 @@ impl Session {
                 "Выберите сервис сокращения ссылок"
             )
         );
-        Ok(request(p, Source::Text(input, None), self)?.url)
+        if let Some(service) = crate::shorteners::Shortener::of(p) {
+            return service.send(p, input);
+        }
+        Ok(request(p, Source::Text(input, None), self, true)?.url)
     }
 }
 #[cfg(test)]
@@ -351,7 +360,7 @@ pub fn check_url(input: &str) -> Result<()> {
     );
     Ok(())
 }
-fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploaded> {
+fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) -> Result<Uploaded> {
     if let Some(kind) = crate::storage::Storage::from(p)? {
         return Ok(Uploaded {
             url: crate::storage::send(kind, p, source)?,
@@ -388,9 +397,10 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
         input.len() <= LIMIT,
         tr!("Text exceeds 8 MB", "Текст больше 8 МБ")
     );
+    let attachment = !shorten && p.text_attachment() && matches!(source, Source::Text(..));
     let mut values = RequestValues {
         name,
-        input,
+        input: if attachment { "" } else { input },
         remaining: LIMIT,
         now: chrono::Local::now(),
         session,
@@ -437,19 +447,24 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
             for (k, v) in values.params(p, "Arguments")? {
                 form = form.text(k, v)
             }
-            if let Source::File(path, _) = source {
+            let part = match source {
+                Source::File(path, _) => Some(multipart::Part::file(path)?),
+                Source::Text(body, _) if attachment => Some(
+                    multipart::Part::bytes(body.as_bytes().to_vec())
+                        .mime_str("text/plain; charset=utf-8")?,
+                ),
+                _ => None,
+            };
+            if let Some(part) = part {
                 let key = p.field("FileFormName");
                 form = form.part(
-                    if key.is_empty() {
-                        "file".to_owned()
-                    } else {
-                        key.to_owned()
-                    },
-                    multipart::Part::file(path)?.file_name(name.to_string()),
+                    if key.is_empty() { "file" } else { key }.to_owned(),
+                    part.file_name(name.to_string()),
                 );
             }
             req.multipart(form)
         }
+        ("binary", Source::Text(text, _)) if attachment => req.body(text.to_owned()),
         ("binary", Source::File(path, _)) => req.body(std::fs::File::open(path)?),
         ("formurlencoded", Source::Text(..)) => req.form(&values.params(p, "Arguments")?),
         ("none", Source::Text(..)) => req,
