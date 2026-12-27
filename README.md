@@ -54,6 +54,8 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
+**Place another image.** Press <kbd>Shift</kbd> + <kbd>I</kbd> and click inside the capture or draw a box before choosing a file. Ctrl + O places the file in the center of the first region. You can also drop a file onto the canvas or paste from the clipboard.
+
 <details><summary>View the region editor</summary>
 
 <img src="docs/readme/editor.png" alt="A region selected in the editor with an arrow annotation" width="100%">
@@ -61,6 +63,10 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 Press **M** and click an object. Drag a blue handle to resize it, or drag an endpoint to change an arrow. Use the palette to recolor a drawing. Double-click a label or speech balloon to edit the text. Press Esc to discard your text changes.
 
 <img src="docs/readme/layer.png" alt="Arrow endpoints and controls for the selected layer" width="100%">
+
+Drag a corner to resize a picture. Hold Shift to change its proportions, or use Shift + wheel over the picture to zoom it. Ctrl + Shift + O fits a replacement into the selected layer without changing the order. Ctrl + Z restores the previous picture.
+
+<img src="docs/readme/picture-layer.png" alt="An inserted picture with corner handles and layer controls" width="100%">
 
 </details>
 
