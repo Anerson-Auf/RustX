@@ -110,7 +110,13 @@ The same section supplies the following [region capture](https://getsharex.com/d
 | `RegionCaptureActionRightClick`, `RegionCaptureActionMiddleClick`, `RegionCaptureActionX1Click`, `RegionCaptureActionX2Click` | Right, middle, back and forward buttons in frozen region capture. Each button inherits separately. Explicit `None` disables the button |
 | `MagnifierScrollAction` | Resize the lens or adjust its zoom. Ctrl switches between the two while the lens is visible. Shift + wheel still resizes pasted pictures |
 
-Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. ShareX region toolbar layouts are skipped.
+Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair, active monitor and compact toolbar. Region screenshot shortcuts also offer a multi-region override.
+
+**Toolbar.** RustX reads `ToolbarItems`, `CompactToolbar`, `UseCustomToolbarButtonSize` and `ToolbarButtonSize` from the default capture settings and individual shortcuts. A missing list inherits the default. An empty list restores the built-in order for that shortcut. Button size ranges from 16 to 96 physical pixels with a minimum of 16 logical pixels at high DPI. The compact strip shows up to ten tools. Click the ellipsis or press F5 to show all 28.
+
+The first 64 entries are considered. RustX keeps the first occurrence of each supported tool, including hidden ones. It reads `Id`, `IsVisible`, `BeginGroup`, `SpacerWidth` (up to 24) and `HideSpacerLine`. Unlisted tools follow in RustX order. `RegionEllipse` and `RegionFreehand` select pixels. `Ellipse` and `Freehand` draw over them. Emoji, Image and saved toolbar coordinates are skipped. Inserting a clipboard image remains available via Ctrl + V.
+
+**Tool shortcuts.** Under **Options → Toolbar**, enable **ShareX tool keys** to use explicit `Hotkey` and `SecondaryHotkey` values during frozen region capture. RustX accepts A–Z with optional Shift, Tab and NumPad0–9. The first binding wins. Other keys keep their RustX actions. A hidden tool can still have a key. F6 toggles these bindings for the current capture. Typing labels, dragging, editing an existing file and live region capture keep their own controls.
 
 **ShareX pixel format** uses your imported template or the default three-line layout. Try `$x, $y$n#$HEX $name` in ShareX for coordinates, a line break, the color code and the closest named color. RustX reads RGB channels (`$r`, `$r255`, `$r1{3}`, `$rhex`, `$rHEX` and their green and blue equivalents), `$hex`, `$HEX` and CMYK percentages (`$c100`, `$m100`, `$y100`, `$k100`). Decimal values use a period. While a redaction is rendering, unavailable colors display as a dash.
 

@@ -22,6 +22,18 @@
 
 **Use the side buttons.** In **Settings → Region capture → Options → Mouse**, assign X1 to **Switch tools** and X2 to **Capture selection**. Draw an ellipse, press X1 to switch to the arrow tool, mark a detail and press X2 to finish. RustX also imports mouse assignments from ShareX.
 
+**Keep your favorite tools together.** Open **Settings → Region capture → Options → Toolbar**. Select a tool and use the arrows to move it. Hide tools you rarely use, or turn on **Compact toolbar** to keep a single row. Press F5 during capture to reveal everything.
+
+<details><summary>Customize the region toolbar</summary>
+
+<img src="docs/readme/tool-order.png" width="100%" alt="Toolbar settings with the arrow tool selected and its imported shortcuts">
+
+ShareX layouts carry over on import. Enable **ShareX tool keys** to use their shortcuts too. For example, an imported V can select the Move tool. Press F6 to switch back to the RustX keys for this capture.
+
+<img src="docs/readme/region-toolbar.png" width="100%" alt="Compact selection toolbar with groups for region shapes and annotations">
+
+</details>
+
 <details><summary>View the magnifier and region settings</summary>
 
 <img src="docs/readme/lens.png" width="100%" alt="Pixel grid beside the capture pointer with screen coordinates and the current color">
@@ -382,6 +394,7 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 | Tab, E, L | Rectangle, ellipse, lasso |
 | Space, ~ in rectangle mode | Capture the frozen desktop or the monitor under the pointer. In recording mode, confirm with Enter |
 | F3, F4 | Toggle the magnifier or crosshair for this capture |
+| F5, F6 | Show all tools or restore the layout, switch imported tool keys on or off |
 | Ctrl + wheel, Ctrl + Shift + wheel | Resize the magnifier or adjust its zoom |
 | Delete in region capture | Clear a rectangle or combined selection while keeping annotations. A selected object takes priority |
 | U, Shift + L | Rounded rectangle, polygon. Backspace removes the last vertex |
