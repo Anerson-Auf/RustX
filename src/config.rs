@@ -861,6 +861,17 @@ impl Config {
                         skipped += 1;
                         continue;
                     }
+                    // A local export must survive a missing ShareX uploader override.
+                    if crate::photos::Kind::from_job(job).is_some() {
+                        workflow.upload = Some(false);
+                        keys.push(Binding {
+                            workflow,
+                            keys: combo,
+                            job: job.into(),
+                            profile: None,
+                        });
+                        continue;
+                    }
                     let mut profile = None;
                     let own = t["UseDefaultDestinations"] == false
                         && t.get("URLShortenerDestination").is_some();
@@ -1007,6 +1018,30 @@ mod tests {
         assert_eq!(clip.after.template(), "[img]$url[/img]");
         assert_eq!(clip.after.panel, Some(true));
         assert_eq!(clip.after.close, Some(true));
+    }
+    #[test]
+    fn image_tools_import_independently_of_upload_accounts() {
+        let names = [
+            "ImageResizer",
+            "ImageSplitter",
+            "ImageWatermark",
+            "IconConverter",
+            "ImageConverter",
+        ];
+        let hotkeys=names.iter().enumerate().map(|(i,name)|json!({
+            "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
+            "TaskSettings":{"Job":name,"OverrideCustomUploader":true,"CustomUploaderIndex":99,"UseDefaultDestinations":false,"ImageDestination":"CustomImageUploader"}
+        })).collect::<Vec<_>>();
+        let (cfg, _) = Config::default()
+            .merge(vec![json!({"Hotkeys":hotkeys})])
+            .unwrap();
+        assert_eq!(cfg.keys.len(), names.len());
+        for (binding, name) in cfg.keys.iter().zip(names) {
+            assert_eq!(binding.job, name);
+            assert_eq!(crate::photos::Kind::from_job(name).unwrap().job(), name);
+            assert_eq!(binding.profile, None);
+            assert_eq!(binding.workflow.upload, Some(false));
+        }
     }
     #[test]
     fn typed_destination_does_not_cross_content_boundaries() {

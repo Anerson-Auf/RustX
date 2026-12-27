@@ -14,10 +14,19 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
+                if s.photos.is_some(){s.close_photos(cx);}
+                if let Some(kind)=match name{
+                    "resize"=>Some(photos::Kind::Resize),
+                    "watermark"=>Some(photos::Kind::Mark),
+                    "ico"=>Some(photos::Kind::Icon),
+                    "split"=>Some(photos::Kind::Split),
+                    "convert"=>Some(photos::Kind::Convert),
+                    _=>None,
+                }{s.photos=Some(view::Photos::demo(kind,&s.config));}
                 if s.trim.is_some(){s.close_trim(cx);}
                 if matches!(name,"trim"|"contact"){s.trim=Some(view::Trim::demo(s.config.snapshot(None),name=="contact"));}
                 if name=="folders"{
@@ -120,6 +129,14 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 cx.notify()
             });
+            if shell.update(cx,|s,_|s.photos.is_some()){
+                window.update(cx,|_,w,cx|w.draw(cx).clear(cx)).unwrap();
+                for _ in 0..100{
+                    if shell.update(cx,|s,_|s.photos.as_ref().unwrap().ready()){break}
+                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                }
+                shell.update(cx,|s,_|assert!(s.photos.as_ref().unwrap().ready(),"{name} {}",s.status));
+            }
             if name=="response"{
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
@@ -146,6 +163,12 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 w.draw(cx).clear(cx);
                 let image=w.render_to_image().unwrap();
                 image.save(format!("target/{name}.png")).unwrap();
+                if name=="watermark"{
+                    shell.update(cx,|s,_|s.photos.as_mut().unwrap().exercise_drag());
+                }
+                if name=="split"{
+                    shell.update(cx,|s,cx|s.photos.as_ref().unwrap().exercise(w,cx));
+                }
                 if name=="text-draft"{
                     shell.update(cx,|s,cx|s.text_draft.as_mut().unwrap().exercise(w,cx));
                 }
@@ -191,6 +214,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
             folder_transfer(&shell,cx).await;
             view::exercise_export(&shell,cx).await;
             view::exercise_draft(&window,&shell,cx).await;
+            view::exercise_photos(&window,&shell,cx).await;
         }
         cx.update(highlight::preview).await.unwrap();
         cx.update(region::preview_live).await.unwrap();

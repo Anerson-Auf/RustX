@@ -17,6 +17,7 @@ mod jobs;
 mod links;
 mod media;
 mod native;
+mod photos;
 mod post;
 #[cfg(feature = "visual-tests")]
 mod preview;
@@ -118,6 +119,7 @@ struct Shell {
     new_template: Option<view::Template>,
     text_draft: Option<view::Draft>,
     trim: Option<view::Trim>,
+    photos: Option<view::Photos>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
 impl Shell {
@@ -847,6 +849,21 @@ impl Shell {
             }
             return;
         }
+        if self.photos.is_some() {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            if !matches!(job, "Restore" | "OpenMainWindow") && !self.busy {
+                self.message(
+                    tr!(
+                        "Finish editing the images or press Esc",
+                        "Завершите обработку изображений или нажмите Esc"
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
         if self.trim.is_some() && !matches!(job, "Restore" | "OpenMainWindow") {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
@@ -917,6 +934,12 @@ impl Shell {
                 cx,
             );
             return;
+        }
+        if let Some(kind) = photos::Kind::from_job(job) {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.pick_photos(kind, plan, cx);
         }
         if let Some(action) = clips::timeline::Action::parse(job) {
             if !cfg!(feature = "visual-tests") {
@@ -1725,6 +1748,7 @@ fn main() {
                         new_template: None,
                         text_draft: None,
                         trim: None,
+                        photos: None,
                         clip_inputs: None,
                     };
                     if !cfg!(feature = "visual-tests") {

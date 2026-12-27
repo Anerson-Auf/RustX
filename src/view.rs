@@ -5,7 +5,11 @@ pub(crate) use file_form::FileForm;
 mod guide_settings;
 pub(crate) use download_form::DownloadForm;
 mod click_settings;
+mod photo_tools;
 mod trim;
+pub(crate) use photo_tools::Photos;
+#[cfg(feature = "visual-tests")]
+pub(crate) use photo_tools::exercise_photos;
 pub(crate) use trim::Trim;
 #[cfg(feature = "visual-tests")]
 pub(crate) use trim::exercise_export;
@@ -169,7 +173,11 @@ fn label(job: &str) -> &'static str {
         "PinToScreenCloseAll" => tr!("Close all pins", "Закрыть закреплённые"),
         "ImageComparer" => tr!("Compare images", "Сравнить изображения"),
         "ImageCombiner" => tr!("Stack images", "Склеить вертикально"),
-        "ImageConverter" => tr!("Convert image", "Конвертировать фото"),
+        "ImageConverter" => tr!("Convert", "Конвертация"),
+        "ImageResizer" => tr!("Resize", "Размер"),
+        "ImageSplitter" => tr!("Split grid", "Нарезка"),
+        "ImageWatermark" => tr!("Watermark", "Водяной знак"),
+        "IconConverter" => tr!("Create ICO", "Создать ICO"),
         "ImageThumbnailer" => tr!("Create thumbnail", "Создать миниатюру"),
         "VideoThumbnailer" => tr!("Contact sheet", "Лист кадров"),
         "VideoTrimmer" => tr!("Trim video", "Обрезать видео"),
@@ -1017,6 +1025,28 @@ impl Shell {
                 "Effects open a preview. The tools below save local copies.",
                 "Эффекты открываются в редакторе. Инструменты ниже сохраняют локальные копии."
             )));
+        let mut photos = row().flex_wrap().gap_1();
+        for (job, i) in [
+            ("ImageResizer", I::Maximize2),
+            ("ImageSplitter", I::Grid2x2),
+            ("ImageWatermark", I::Type),
+            ("IconConverter", I::AppWindow),
+            ("ImageConverter", I::Image),
+        ] {
+            photos = photos.child(
+                btn(cx, job, label(job), i, move |s, cx| {
+                    s.capture(job, None, cx)
+                })
+                .bg(rgb(PANEL))
+                .text_color(rgb(TEXT)),
+            );
+        }
+        content = content.child(
+            col()
+                .gap_1()
+                .child(muted(tr!("Batch images", "Пакетная обработка")))
+                .child(photos),
+        );
         let mut tools = row().flex_wrap().gap_1();
         for (job, icon) in [
             ("VideoTrimmer", I::Scissors),
@@ -2083,6 +2113,11 @@ impl Render for Shell {
         if let Some(form) = &mut self.download {
             form.prepare(w, cx)
         }
+        if let Some(p) = &mut self.photos
+            && p.prepare(w, cx)
+        {
+            self.preview_photo(cx);
+        }
         if let Some(t) = &mut self.text_draft {
             t.prepare(w, cx);
         }
@@ -2322,7 +2357,10 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = if let Some(t) = &self.trim {
+        let body = if let Some(p) = &self.photos {
+            nav = p.header(cx);
+            p.body(w, cx, self.busy)
+        } else if let Some(t) = &self.trim {
             nav = t.header(cx);
             t.body(w, cx)
         } else if let Some(prompt) = &mut self.prompt {
@@ -2350,7 +2388,13 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if let Some(d) = &self.text_draft {
+            if self.photos.is_some() {
+                tr!(
+                    "Drop images to add · Ctrl + S saves local copies",
+                    "Добавить перетаскиванием · Ctrl + S для сохранения копий"
+                )
+                .into()
+            } else if let Some(d) = &self.text_draft {
                 d.hint().into()
             } else if let Some(t) = &self.trim {
                 t.hint().into()
@@ -2389,6 +2433,9 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if s.photos.is_some() {
+                    return s.add_photos(files.paths(), cx);
+                }
                 if s.text_draft.is_some()
                     || s.trim.is_some()
                     || s.prompt.is_some()
@@ -2473,6 +2520,19 @@ impl Render for Shell {
                 }
             }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.photos.is_some() {
+                    match e.keystroke.key.as_str() {
+                        "escape" => {
+                            s.close_photos(cx);
+                            if s.photos.is_none() {
+                                w.focus(&s.focus, cx);
+                            }
+                        }
+                        "s" if e.keystroke.modifiers.control => s.export_photos(cx),
+                        _ => return,
+                    }
+                    return cx.stop_propagation();
+                }
                 if s.text_draft.is_none() || s.prompt.is_some() {
                     return;
                 }
@@ -2491,6 +2551,7 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    _ if s.photos.is_some() && e.keystroke.key != "tab" => {}
                     _ if s.text_draft.is_some()
                         && s.prompt.is_none()
                         && e.keystroke.key != "tab" => {}
@@ -2613,6 +2674,7 @@ impl Render for Shell {
                     )
                     .when(
                         self.text_draft.is_none()
+                            && self.photos.is_none()
                             && self.trim.is_none()
                             && !self.inbox.page
                             && self.sheet.is_none()

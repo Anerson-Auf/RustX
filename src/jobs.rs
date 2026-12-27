@@ -50,6 +50,10 @@ pub const GROUPS: [&[&str]; 5] = [
         "ImageCombiner",
         "ImageComparer",
         "ImageConverter",
+        "ImageResizer",
+        "ImageSplitter",
+        "ImageWatermark",
+        "IconConverter",
         "ImageThumbnailer",
         "StripMetadata",
         "HashCheck",
@@ -140,7 +144,6 @@ pub fn utility(name: &str) -> Option<Operation> {
     Some(match name {
         "ImageCombiner" => Operation::JoinV,
         "ImageComparer" => Operation::Diff,
-        "ImageConverter" => Operation::Convert,
         "ImageThumbnailer" => Operation::Small,
         "StripMetadata" => Operation::Strip,
         "HashCheck" => Operation::Digest,
@@ -183,7 +186,9 @@ mod tests {
         }
         for &name in GROUPS[3] {
             assert!(
-                utility(name).is_some() || crate::clips::timeline::Action::parse(name).is_some()
+                utility(name).is_some()
+                    || crate::photos::Kind::from_job(name).is_some()
+                    || crate::clips::timeline::Action::parse(name).is_some()
             );
             assert_eq!(imported(name), Some(name))
         }
