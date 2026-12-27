@@ -199,6 +199,15 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 </details>
 
+**Check a connection.** Open **Tools → Network monitor** in its own window. Choose an ICMP target and click **Start**, or select **Traffic only** for local adapter speeds without sending requests. Click the chart and use ← and → to inspect individual readings. Ctrl + S saves the selected range as CSV. [How RustX counts missed replies](docs/sharex.md#network-monitor).
+
+<details><summary>Latency and traffic charts</summary>
+
+<img src="docs/readme/network.png" alt="Example latency history with a short outage and a recovery" width="100%">
+<img src="docs/readme/traffic.png" alt="Example receive and send rates with an individual sample selected" width="100%">
+
+</details>
+
 **Check a display.** Open **Tools → Monitor test**. Keys 1–5 switch between grayscale, RGB, gradient, pixel patterns and motion. Adjust the selected value with ↑ and ↓. Hold Shift for larger steps. Space pauses motion, H hides the controls, M switches displays and Esc exits.
 
 <details><summary>Gradient controls</summary>

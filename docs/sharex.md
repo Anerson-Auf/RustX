@@ -24,16 +24,29 @@ A single `.sxcu` must contain a valid uploader. RustX preserves extra fields suc
 | `InspectWindow`, `BorderlessWindow` | Open the window list with details for the active window when available. Choose the target before applying a change. |
 | `ActiveWindowBorderless`, `ActiveWindowTopMost` | Toggle the frame or topmost state of the foreground window. Windows may block changes to elevated apps. |
 | `MonitorTest` | Open five test patterns on the display under the pointer. Esc or switching away closes the test. |
+| `NetworkMonitor` | Open the connection chart in a separate window. Press Start to measure. A second shortcut press brings the same window forward. |
 | `ToggleActionsToolbar`, `ToggleTrayMenu` | Toggle the floating toolbar or open the RustX tray menu. |
 | `DisableHotkeys`, `ExitShareX` | Toggle global shortcuts or ask to quit RustX. |
 
-**Toolbar.** RustX reads up to 32 entries from `ActionsToolbarList` in order. `None` adds a separator. Unknown actions and extra entries count as skipped. If no usable actions remain, RustX keeps the current toolbar. It reads `ActionsToolbarPosition`, `ActionsToolbarLockPosition`, `ActionsToolbarStayTopMost` and `ActionsToolbarRunAtStartup`. The startup flag opens the toolbar when RustX starts. Windows may still include the toolbar in captures on some systems.
+**Toolbar.** RustX reads up to 32 entries from `ActionsToolbarList` in order, even in a settings file without `DefaultTaskSettings`. `None` adds a separator. Unknown actions and extra entries count as skipped. If no usable actions remain, RustX keeps the current toolbar. It reads `ActionsToolbarPosition`, `ActionsToolbarLockPosition`, `ActionsToolbarStayTopMost` and `ActionsToolbarRunAtStartup`. The startup flag opens the toolbar when RustX starts. Windows may still include the toolbar in captures on some systems.
 
 **Window settings.** RustX reads `ExcludeTaskbarArea` and `AutoCloseWindow` from `ToolsSettings.BorderlessWindowSettings`. Shortcuts with `UseDefaultToolsSettings` set to false can override these defaults. RustX ignores stored window titles. Frame changes are temporary. Apps can redraw their own borders or refuse a restore.
 
 **Shortcut settings.** `DisableHotkeys` releases all shortcuts except the pause toggle. `DisableHotkeysOnFullscreen` leaves keys registered and suppresses most actions. Pause, stop and abort recording, stop timed captures, stop uploads, toggle shortcuts and toggle the active window frame remain available.
 
-**Unsupported shortcuts.** RustX skips `PhotoEditor`, `PixelEditor` and `NetworkMonitor`.
+**Unsupported shortcuts.** RustX skips `PhotoEditor` and `PixelEditor`.
+
+## Network monitor
+
+Choose **Tools → Network monitor**. Automatic sends IPv4 ICMP echo requests to Cloudflare (1.1.1.1), Google DNS (8.8.8.8) and Quad9 (9.9.9.9) in parallel. RustX charts the quickest successful reply. Choose a single provider to follow one route. A missing reply can also mean ICMP is blocked or rate-limited.
+
+The timeout is two seconds. If the target stops replying, RustX retries after one second before logging a disconnect. Every failed attempt still counts toward the chart and availability. Availability is the percentage of successful samples. Average and P95 use successful round trips. Jitter is the average absolute difference between consecutive successful measurements. The outage count uses the selected target's disconnects in the event list.
+
+Choose a delay of 1, 2, 5, 10 or 30 seconds between rounds. The chart and CSV cover the last 5 minutes, 15 minutes, hour, 6 hours or the session, up to 24 hours and 86,400 samples. Switching targets resets the chart. Stop pauses sampling. Click the graph to select a sample and use ← or → to step through the measurements. Esc clears the selection or closes the window and ends the session. A pending request can finish within its timeout.
+
+**Traffic only** reads Windows byte counters for active hardware adapters without sending requests. The first reading establishes a baseline. No packet contents, application names or browsing history are collected. **Traffic** on a running ICMP session changes the chart and keeps the selected probes active.
+
+Ctrl + S exports the selected range to a new CSV. Ctrl + C copies the current session's connection events, up to 1,000 entries. The event log under `%LOCALAPPDATA%\RustX\NetworkMonitor.log` records timestamps, target addresses and status changes. It starts over on the next entry after 2 MiB. Stop monitoring before clearing the log.
 
 ## Region capture and pins
 
@@ -316,6 +329,9 @@ RustX evaluates expressions in the profile once. A filename, clipboard value or 
 | Expression | Result |
 | --- | --- |
 | `{json:$.files[0]['public.url']}` | Reads a key containing a dot |
+| `{json:files[?(@.type=='full')].url}` | Reads the URL of the only file with type full |
+| `{json:$..publicUrl}` | Finds a unique publicUrl at any depth within the search limits |
+| `{outputbox:Receipt\|{json:message}}{json:url}` | Shows a message and then uses the returned URL |
 | `{json:{json:result}\|url}` | Decodes a JSON string inside the response and returns its URL |
 | `{xml:{json:xml}\|/file/@url}` | Extracts an attribute from an embedded XML document |
 | `{random:a\|b}` | Picks one value |
@@ -335,7 +351,11 @@ Set `ThumbnailURL` and `DeletionURL` to separate link templates. After a new fil
 
 Use the play icon in the profile editor to try response templates locally. Paste a response body up to 1 MiB, or include an HTTP status line and headers. The tester uses `sample.png`, the text `sample` and the server origin for `{responseurl}`. It tests the response only and cannot answer interactive prompts. For HTTP failures or a missing main URL, RustX tries `ErrorMessage`, for example `{json:error.message}`. Keep private fields out of that template.
 
-The tester and live uploader support single JSON values reached through keys and array indices. Filters, recursive JSONPath, `{outputbox}` and HTTP DELETE are unsupported.
+**URL substitutions.** In `RequestURL` and returned link templates, RustX percent-encodes the UTF-8 bytes of `{input}` and `{filename}` except letters A–Z, a–z, digits and `-._~`. For example, an ampersand in a filename becomes `%26`. Separate query parameters and form fields use their own encoding once.
+
+**JSON paths.** The tester and uploader accept keys, array indices, wildcards, recursive key lookup and a single filter condition. Test for a field with `[?(@.url)]`, compare a scalar with `==` or `!=`, or compare numbers with `<`, `<=`, `>` or `>=`. The path must yield exactly one string, number or boolean. Search limits are 64 steps, 4,096 intermediate results per step and 100,000 visits per path. Slices, compound predicates, regular expressions in filters and HTTP DELETE are unsupported.
+
+**Output dialogs.** Use `{outputbox:text}` or `{outputbox:title|text}` in an interactive profile. The message is plain text. Continue inserts an empty string, so include a separate link expression when formatting a URL. Each argument can contain up to 64 KiB. No response text is executed. The offline tester and unattended jobs cannot answer dialogs.
 
 ## URL shortener profiles
 
