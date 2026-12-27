@@ -1,4 +1,5 @@
 use super::*;
+use crate::hosted::PublicHost;
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -6,6 +7,7 @@ pub(crate) enum Template {
     Custom,
     Shortener,
     Links(crate::shorteners::Shortener),
+    Public(PublicHost),
     Nextcloud,
     OwnCloud,
     Seafile,
@@ -30,8 +32,14 @@ pub(crate) enum Template {
 
 use crate::shorteners::Shortener as Link;
 use Template::*;
-const GROUPS: [&[Template]; 5] = [
+const GROUPS: [&[Template]; 6] = [
     &[Custom, Shortener],
+    &[
+        Public(PublicHost::ImgFish),
+        Public(PublicHost::Vgyme),
+        Public(PublicHost::Uguu),
+        Public(PublicHost::Transfersh),
+    ],
     &[
         Nextcloud, OwnCloud, Seafile, Immich, Plik, Chevereto, Pomf, Hastebin,
     ],
@@ -61,6 +69,7 @@ impl Template {
         match self {
             Custom => tr!("Custom HTTP", "Свой HTTP"),
             Links(provider) => provider.title(),
+            Public(host) => host.title(),
             Shortener => tr!("URL shortener", "Короткие ссылки"),
             Nextcloud => "Nextcloud",
             OwnCloud => "ownCloud",
@@ -92,6 +101,7 @@ impl Template {
                "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"})
             }
             Links(provider) => return provider.profile(&Value::Null).0,
+            Public(host) => return host.profile(&Value::Null).0,
             Shortener => {
                 json!({"RequestURL":"https://","RequestMethod":"POST","Body":"FormUrlEncoded","DestinationType":"URLShortener","Arguments":{"url":"{input}"},"URL":"{json:url}"})
             }
@@ -159,6 +169,7 @@ impl Template {
 pub(super) fn picker(cx: &Cx) -> Div {
     let labels = [
         tr!("HTTP profiles", "HTTP-профили"),
+        tr!("Public links", "Публичные ссылки"),
         tr!("Self-hosted", "Свой сервер"),
         tr!("Storage", "Хранилища"),
         tr!("Cloud accounts", "Облачные сервисы"),
@@ -175,6 +186,8 @@ pub(super) fn picker(cx: &Cx) -> Div {
             let name = template.title();
             let symbol = match template {
                 Shortener | Links(_) => I::Link2,
+                Public(PublicHost::Vgyme) => I::Image,
+                Public(_) => I::FileUp,
                 Chevereto | Imgur | Immich => I::Image,
                 Hastebin | Gist => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,

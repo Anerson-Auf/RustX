@@ -253,10 +253,13 @@ impl Shell {
             Err(e) => return self.fail(e, cx),
         };
         let profile = if template {
-            let Some(provider) = cloud::Service::of(&profile) else {
+            if let Some(provider) = cloud::Service::of(&profile) {
+                provider.template(&profile)
+            } else if let Some(provider) = hosted::PublicHost::of(&profile) {
+                provider.template(&profile)
+            } else {
                 return;
-            };
-            provider.template(&profile)
+            }
         } else {
             profile
         };

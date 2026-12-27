@@ -50,6 +50,7 @@ mod folder_profile;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
+mod public_profile;
 pub(crate) use folder_profile::ProfileFields;
 mod prompt;
 mod response_test;
@@ -838,6 +839,9 @@ impl Shell {
             return form.panel(cx);
         }
         if let Some((_, ProfileFields::Cloud(form))) = &self.draft {
+            return form.panel(cx);
+        }
+        if let Some((_, ProfileFields::Public(form))) = &self.draft {
             return form.panel(cx);
         }
         if let Some((index, ProfileFields::Json(state))) = &self.draft {
