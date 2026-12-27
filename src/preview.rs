@@ -222,6 +222,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         view::exercise_monitor(cx).await;
         view::exercise_network(cx).await;
         view::pixels::exercise(cx).await;
+        view::darkroom::exercise(cx).await;
         view::exercise_viewer(&window,&shell,cx).await;
         view::exercise_index(&window,&shell,cx).await;
         cx.update(highlight::preview).await.unwrap();

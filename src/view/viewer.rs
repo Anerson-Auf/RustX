@@ -9,14 +9,14 @@ use std::{cell::Cell, rc::Rc};
 use studio::{Mode, Studio};
 
 #[derive(Default, Clone, Copy)]
-struct Camera {
+pub(super) struct Camera {
     // Ratio of logical screen pixels to source pixels. None follows the viewport.
-    zoom: Option<f32>,
-    offset: [f32; 2],
-    grab: Option<Point<Pixels>>,
+    pub(super) zoom: Option<f32>,
+    pub(super) offset: [f32; 2],
+    pub(super) grab: Option<Point<Pixels>>,
 }
 impl Camera {
-    fn scale(&self, b: Bounds<Pixels>, size: [f32; 2], dpi: f32) -> f32 {
+    pub(super) fn scale(&self, b: Bounds<Pixels>, size: [f32; 2], dpi: f32) -> f32 {
         self.zoom.unwrap_or_else(|| {
             (f32::from(b.size.width) / size[0])
                 .min(f32::from(b.size.height) / size[1])
@@ -24,14 +24,14 @@ impl Camera {
                 .max(0.0001)
         })
     }
-    fn clamp(&mut self, b: Bounds<Pixels>, size: [f32; 2], zoom: f32) {
+    pub(super) fn clamp(&mut self, b: Bounds<Pixels>, size: [f32; 2], zoom: f32) {
         let area = [f32::from(b.size.width), f32::from(b.size.height)];
         for i in 0..2 {
             let limit = ((zoom * size[i] - area[i]) * 0.5).max(0.);
             self.offset[i] = self.offset[i].clamp(-limit, limit);
         }
     }
-    fn image(mut self, b: Bounds<Pixels>, size: [f32; 2], dpi: f32) -> Bounds<Pixels> {
+    pub(super) fn image(mut self, b: Bounds<Pixels>, size: [f32; 2], dpi: f32) -> Bounds<Pixels> {
         let zoom = self.scale(b, size, dpi);
         self.clamp(b, size, zoom);
         let center = b.center();
@@ -44,7 +44,7 @@ impl Camera {
             gpui_kit::size(w, h),
         )
     }
-    fn adjust(
+    pub(super) fn adjust(
         &mut self,
         b: Bounds<Pixels>,
         size: [f32; 2],

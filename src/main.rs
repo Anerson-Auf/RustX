@@ -7,6 +7,7 @@ mod cloud;
 mod config;
 mod connectivity;
 mod cutout;
+mod darkroom;
 mod download;
 mod editor;
 mod effects;
@@ -813,6 +814,9 @@ impl Shell {
             "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
         ) {
             return self.popup(job, cx);
+        }
+        if job == "PhotoEditor" {
+            return self.photo_editor(cx);
         }
         if job == "PixelEditor" {
             return self.pixel_editor(cx);
@@ -1683,11 +1687,11 @@ impl Shell {
                     .map_err(anyhow::Error::msg)
             },
             |s, apply, cx| {
-                if !view::pixels::close_for_exit(cx) {
+                if !view::pixels::close_for_exit(cx) || !view::darkroom::close_for_exit(cx) {
                     return s.message(
                         tr!(
-                            "Finish pixel editing before updating",
-                            "Завершите работу с пикселями перед обновлением"
+                            "Finish editing before updating",
+                            "Закончите редактирование перед обновлением"
                         ),
                         cx,
                     );
@@ -1707,6 +1711,14 @@ gpui_kit::assets::icon_assets!(
         FlipHorizontal2,
         FlipVertical2,
         Pencil,
+        Blend,
+        Contrast,
+        FolderPlus,
+        FolderMinus,
+        SlidersHorizontal,
+        Stamp,
+        CircleOff,
+        Sun,
         Slash,
         Lock,
         PaintBucket,
@@ -1970,7 +1982,9 @@ fn main() {
                                 );
                                 return false;
                             }
-                            if !view::pixels::close_for_exit(cx) {
+                            if !view::pixels::close_for_exit(cx)
+                                || !view::darkroom::close_for_exit(cx)
+                            {
                                 return false;
                             }
                             view::dismiss_all(cx);

@@ -8,6 +8,7 @@ mod viewer;
 pub(crate) use viewer::Viewer;
 #[cfg(feature = "visual-tests")]
 pub(crate) use viewer::exercise_viewer;
+pub(crate) mod darkroom;
 mod launcher;
 mod monitor;
 mod network;
@@ -209,6 +210,7 @@ fn label(job: &str) -> &'static str {
         "Metadata" => tr!("Metadata", "Метаданные"),
         "BackgroundRemover" => tr!("Remove background", "Удалить фон"),
         "AnalyzeImage" => tr!("Analyze image", "Анализ изображения"),
+        "PhotoEditor" => tr!("Photo editor", "Фоторедактор"),
         "PixelEditor" => tr!("Pixel editor", "Пиксельный редактор"),
         "ImageViewer" => tr!("Image viewer", "Просмотр изображений"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
@@ -1092,6 +1094,16 @@ impl Shell {
                 row()
                     .gap_1()
                     .flex_wrap()
+                    .child(
+                        btn(
+                            cx,
+                            "photo-editor",
+                            label("PhotoEditor"),
+                            I::Layers,
+                            |s, cx| s.capture("PhotoEditor", None, cx),
+                        )
+                        .bg(rgb(PANEL)),
+                    )
                     .child(
                         btn(
                             cx,
