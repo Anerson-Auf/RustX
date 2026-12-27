@@ -31,6 +31,7 @@ pub const GROUPS: [&[&str]; 5] = [
     ],
     &[
         "ImageEditor",
+        "ImageViewer",
         "ImageEffects",
         "ImageBeautifier",
         "ImageEditorFromClipboard",
@@ -56,6 +57,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "IconConverter",
         "ImageThumbnailer",
         "StripMetadata",
+        "Metadata",
         "HashCheck",
         "VideoTrimmer",
         "AnimatedGifTrimmer",
@@ -99,7 +101,7 @@ pub fn window_tool(job: &str) -> bool {
 }
 pub fn local_tool(job: &str) -> bool {
     crate::photos::Kind::from_job(job).is_some()
-        || job == "MonitorTest"
+        || matches!(job, "MonitorTest" | "ImageViewer" | "Metadata")
         || window_tool(job)
         || matches!(
             job,
@@ -211,7 +213,7 @@ mod tests {
         for &name in GROUPS[3] {
             assert!(
                 window_tool(name)
-                    || name == "MonitorTest"
+                    || matches!(name, "MonitorTest" | "Metadata")
                     || utility(name).is_some()
                     || crate::photos::Kind::from_job(name).is_some()
                     || crate::clips::timeline::Action::parse(name).is_some()

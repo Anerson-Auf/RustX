@@ -14,6 +14,7 @@ mod frames;
 mod highlight;
 mod history;
 mod hosted;
+mod inspector;
 mod jobs;
 mod launcher;
 mod links;
@@ -122,6 +123,7 @@ struct Shell {
     text_draft: Option<view::Draft>,
     trim: Option<view::Trim>,
     photos: Option<view::Photos>,
+    viewer: Option<view::Viewer>,
     frames: Arc<std::sync::Mutex<frames::Session>>,
     window_panel: Option<view::WindowPanel>,
     bar_editor: bool,
@@ -897,6 +899,24 @@ impl Shell {
             }
             return;
         }
+        if self.viewer.is_some() {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            if matches!(job, "Metadata" | "ImageViewer") {
+                return self.pick_viewer(job == "Metadata", self.config.snapshot(binding), cx);
+            }
+            if !matches!(job, "Restore" | "OpenMainWindow") && !self.busy {
+                self.message(
+                    tr!(
+                        "Close the viewer with Esc first",
+                        "Сначала закройте просмотр клавишей Esc"
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
         if self.photos.is_some() {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
@@ -987,6 +1007,12 @@ impl Shell {
                 cx,
             );
             return;
+        }
+        if matches!(job, "Metadata" | "ImageViewer") {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.pick_viewer(job == "Metadata", plan, cx);
         }
         if let Some(kind) = photos::Kind::from_job(job) {
             if !cfg!(feature = "visual-tests") {
@@ -1685,6 +1711,11 @@ gpui_kit::assets::icon_assets!(
         Grid2x2,
         Minus,
         ZoomIn,
+        ZoomOut,
+        Eye,
+        Info,
+        ChevronLeft,
+        ChevronRight,
         Focus,
         EyeOff,
         Crop,
@@ -1802,6 +1833,7 @@ fn main() {
                         text_draft: None,
                         trim: None,
                         photos: None,
+                        viewer: None,
                         frames: Default::default(),
                         window_panel: None,
                         bar_editor: false,
@@ -1861,7 +1893,11 @@ fn main() {
                                 );
                                 return false;
                             }
-                            if s.busy && (s.window_panel.is_some() || s.photos.is_some()) {
+                            if s.busy
+                                && (s.window_panel.is_some()
+                                    || s.photos.is_some()
+                                    || s.viewer.is_some())
+                            {
                                 s.message(
                                     tr!(
                                         "Finish the current operation first",

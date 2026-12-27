@@ -42,6 +42,8 @@ fn glyph(job: &str) -> I {
         "OpenHistory" | "OpenImageHistory" => I::Clock,
         "OpenScreenshotsFolder" => I::FolderOpen,
         "ImageEditor" | "ImageEditorFromClipboard" => I::Pen,
+        "ImageViewer" => I::Eye,
+        "Metadata" => I::Info,
         "ImageEffects" | "ImageBeautifier" => I::Image,
         "OCR" => I::ScanText,
         "ScanQR" | "QRCode" => I::QrCode,

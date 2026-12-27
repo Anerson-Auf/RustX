@@ -1,5 +1,9 @@
 use super::*;
 mod desktop;
+mod viewer;
+pub(crate) use viewer::Viewer;
+#[cfg(feature = "visual-tests")]
+pub(crate) use viewer::exercise_viewer;
 mod launcher;
 mod monitor;
 pub(crate) use launcher::dismiss_all;
@@ -194,6 +198,8 @@ fn label(job: &str) -> &'static str {
         "VideoConverter" => tr!("Convert to MP4", "Конвертировать в MP4"),
         "GifConverter" => tr!("Convert to GIF", "Конвертировать в GIF"),
         "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
+        "Metadata" => tr!("Metadata", "Метаданные"),
+        "ImageViewer" => tr!("Image viewer", "Просмотр изображений"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
         "FileUpload" => tr!("Upload files", "Отправить файлы"),
         "FolderUpload" => tr!("Upload folder", "Отправить папку"),
@@ -516,7 +522,37 @@ impl Shell {
                 .child(
                     col()
                         .flex_1()
-                        .child(div().truncate().child(file))
+                        .child(
+                            div()
+                                .truncate()
+                                .id(("history-name", i))
+                                .aria_label(if video {
+                                    label("Metadata")
+                                } else {
+                                    label("ImageViewer")
+                                })
+                                .cursor_pointer()
+                                .tab_index(0)
+                                .hover(|n| n.text_color(rgb(ORANGE)))
+                                .active(|n| n.opacity(0.7))
+                                .focus(|n| n.text_color(rgb(ORANGE)))
+                                .tooltip(move |w, cx| {
+                                    Tooltip::new(if video {
+                                        label("Metadata")
+                                    } else {
+                                        label("ImageViewer")
+                                    })
+                                    .build(w, cx)
+                                })
+                                .on_click(cx.listener(move |s, _, _, cx| s.view_history(i, cx)))
+                                .on_key_down(cx.listener(move |s, e: &KeyDownEvent, _, cx| {
+                                    if e.keystroke.key == "enter" {
+                                        cx.stop_propagation();
+                                        s.view_history(i, cx);
+                                    }
+                                }))
+                                .child(file),
+                        )
                         .child(muted(item.when.clone())),
                 );
             if let Some(url) = item.url.clone() {
@@ -1039,10 +1075,23 @@ impl Shell {
                         |s, cx| s.pick("beautify", cx),
                     )),
             )
-            .child(muted(tr!(
-                "Preview effects before saving a copy.",
-                "Проверьте эффект перед сохранением копии."
-            )));
+            .child(
+                row()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        btn(cx, "viewer", label("ImageViewer"), I::Eye, |s, cx| {
+                            s.capture("ImageViewer", None, cx)
+                        })
+                        .bg(rgb(PANEL)),
+                    )
+                    .child(
+                        btn(cx, "metadata", label("Metadata"), I::Info, |s, cx| {
+                            s.capture("Metadata", None, cx)
+                        })
+                        .bg(rgb(PANEL)),
+                    ),
+            );
         content = content.child(
             row()
                 .gap_1()
@@ -2212,6 +2261,9 @@ impl Render for Shell {
         if let Some(form) = &mut self.download {
             form.prepare(w, cx)
         }
+        if let Some(v) = &mut self.viewer {
+            v.prepare(w, cx);
+        }
         if let Some(p) = &mut self.photos
             && p.prepare(w, cx)
         {
@@ -2456,7 +2508,10 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = if self.bar_editor {
+        let body = if let Some(v) = &self.viewer {
+            nav = v.header(cx);
+            v.body(cx, self.busy)
+        } else if self.bar_editor {
             nav = self.bar_header(cx);
             self.bar_body(cx)
         } else if let Some(p) = &self.window_panel {
@@ -2493,7 +2548,9 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if self.window_panel.is_some() {
+            if let Some(v) = &self.viewer {
+                v.hint()
+            } else if self.window_panel.is_some() {
                 tr!(
                     "Changes last until RustX closes",
                     "Изменения действуют до выхода из RustX"
@@ -2554,6 +2611,9 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if let Some(v) = &s.viewer {
+                    return s.open_viewer(files.paths().to_vec(), v.meta, v.plan.clone(), cx);
+                }
                 if s.photos.is_some() {
                     return s.add_photos(files.paths(), cx);
                 }
@@ -2643,6 +2703,9 @@ impl Render for Shell {
                 }
             }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.viewer.is_some() && e.keystroke.key == "escape" {
+                    return s.viewer_key(e, w, cx);
+                }
                 if s.photos.is_some() {
                     match e.keystroke.key.as_str() {
                         "escape" => {
@@ -2674,6 +2737,7 @@ impl Render for Shell {
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    _ if s.viewer.is_some() && e.keystroke.key != "tab" => s.viewer_key(e, w, cx),
                     "escape" if s.bar_editor => {
                         s.bar_editor = false;
                         s.message("", cx);
@@ -2810,6 +2874,7 @@ impl Render for Shell {
                         self.text_draft.is_none()
                             && !self.bar_editor
                             && self.window_panel.is_none()
+                            && self.viewer.is_none()
                             && self.photos.is_none()
                             && self.trim.is_none()
                             && !self.inbox.page

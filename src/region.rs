@@ -211,6 +211,7 @@ pub(crate) fn transparent_window<V: Render>(
 pub enum Input {
     Preset(Rect),
     Frame(image::RgbImage),
+    Viewed(Arc<RenderImage>),
     File(std::path::PathBuf),
     Effects(std::path::PathBuf, bool),
     Clipboard(Vec<u8>),
@@ -243,6 +244,7 @@ impl Input {
                 "Выберите файл или изображение"
             )),
             Self::Frame(frame) => image::DynamicImage::ImageRgb8(frame),
+            Self::Viewed(frame) => return crate::inspector::rgba(&frame),
             Self::Review {
                 rect,
                 cursor,
@@ -313,6 +315,9 @@ pub fn select(
     let capture = cx.background_spawn(async move {
         if let Some(rect) = preset {
             rect.validate()?
+        }
+        if let Some(Input::Viewed(frame)) = input {
+            return Ok((frame, targets::Targets::default()));
         }
         if let Some(input) = input {
             return Ok::<_, anyhow::Error>((

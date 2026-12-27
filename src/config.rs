@@ -1074,6 +1074,23 @@ mod tests {
         );
     }
     #[test]
+    fn image_viewer_and_metadata_ignore_expired_server_settings() {
+        let names = ["ImageViewer", "Metadata"];
+        let hotkeys=names.iter().enumerate().map(|(i,name)|json!({
+            "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
+            "TaskSettings":{"Job":name,"OverrideCustomUploader":true,"CustomUploaderIndex":99,"AfterCaptureJob":"UploadImageToHost"}
+        })).collect::<Vec<_>>();
+        let (cfg, _) = Config::default()
+            .merge(vec![json!({"Hotkeys":hotkeys})])
+            .unwrap();
+        assert_eq!(cfg.keys.len(), names.len());
+        for (binding, name) in cfg.keys.iter().zip(names) {
+            assert_eq!(binding.job, name);
+            assert_eq!(binding.profile, None);
+            assert_eq!(binding.workflow.upload, Some(false));
+        }
+    }
+    #[test]
     fn image_tools_import_independently_of_upload_accounts() {
         let names = [
             "ImageResizer",

@@ -356,3 +356,177 @@ pub fn export(edit: &Edit, cfg: &Config, stop: &Control) -> Result<PathBuf> {
     tempfile::TempPath::try_from_path(path)?.persist_noclobber(&output)?;
     Ok(output)
 }
+
+// Read local containers only. Never let a media file select a network protocol or playlist demuxer.
+const INSPECT_FORMATS: &str = "mov,matroska,webm,avi,mpegts,mpeg,asf,mp3,flac,wav,aac,ogg";
+pub fn metadata(path: &Path) -> Result<serde_json::Value> {
+    let mut cmd = Command::new("ffprobe.exe");
+    cmd.args(["-v","error","-protocol_whitelist","file","-format_whitelist",INSPECT_FORMATS,
+        "-threads","1","-show_entries",
+        "format=format_name,duration,bit_rate,nb_streams:format_tags:stream=index,codec_type,codec_name,width,height,avg_frame_rate,duration,sample_rate,channels,pix_fmt,color_space,bit_rate:stream_tags",
+        "-of","json","-i"]).arg(path);
+    run(cmd, &Control::default(), 12, |out| {
+        let mut bytes = Vec::new();
+        out.take((1 << 20) + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= 1 << 20,
+            tr!("Tag list too large", "Список тегов слишком велик")
+        );
+        serde_json::from_slice(&bytes)
+            .context(tr!("Cannot read media tags", "Не удалось прочитать теги"))
+    })
+}
+pub fn clean_extension(source: &Path) -> Option<&'static str> {
+    let ext = source.extension()?.to_str()?;
+    ["mp4", "mov", "m4a", "mkv", "webm", "mp3", "flac", "wav"]
+        .into_iter()
+        .find(|e| ext.eq_ignore_ascii_case(e))
+}
+pub fn clean_copy(source: &Path, cfg: &Config, stop: &Control) -> Result<PathBuf> {
+    let ext = clean_extension(source).context(tr!(
+        "Unsupported container",
+        "Этот контейнер не поддерживается"
+    ))?;
+    let output = media::output(cfg, ext, None)?;
+    let dir = tempfile::tempdir_in(&cfg.folder)?;
+    let path = dir.path().join(format!("clean.{ext}"));
+    let mut cmd = Command::new("ffmpeg.exe");
+    cmd.args([
+        "-v",
+        "error",
+        "-nostdin",
+        "-n",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        INSPECT_FORMATS,
+        "-threads",
+        "1",
+        "-i",
+    ])
+    .arg(source)
+    .args([
+        "-map",
+        "0:V?",
+        "-map",
+        "0:a?",
+        "-map_metadata",
+        "-1",
+        "-map_metadata:s",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-c",
+        "copy",
+        "-fflags",
+        "+bitexact",
+    ]);
+    if matches!(ext, "mov" | "mp4" | "m4a") {
+        cmd.args(["-write_tmcd", "0"]);
+    }
+    cmd.arg(&path);
+    run(cmd, stop, 120, |mut out| {
+        std::io::copy(&mut out, &mut std::io::sink())?;
+        Ok(())
+    })?;
+    stop.check()?;
+    let info = metadata(&path)?;
+    let streams = info["streams"]
+        .as_array()
+        .context(tr!("No streams", "Нет потоков"))?;
+    ensure!(!streams.is_empty());
+    for block in streams.iter().chain([&info["format"]]) {
+        if let Some(fields) = block["tags"].as_object() {
+            for name in fields.keys() {
+                ensure!(
+                    matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "major_brand"
+                            | "minor_version"
+                            | "compatible_brands"
+                            | "language"
+                            | "handler_name"
+                            | "vendor_id"
+                            | "duration"
+                            | "encoder"
+                            | "creation_time"
+                            | "time_base"
+                    ),
+                    tr!(
+                        "Some tags remain. Copy discarded",
+                        "Остались теги. Копия не сохранена"
+                    )
+                );
+            }
+        }
+    }
+    stop.check()?;
+    tempfile::TempPath::try_from_path(path)?.persist_noclobber(&output)?;
+    Ok(output)
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    #[test]
+    fn remux_clears_user_tags_and_keeps_source() {
+        if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ролик.mp4");
+        let cfg = Config {
+            folder: dir.path().into(),
+            ..Default::default()
+        };
+        let mut command = Command::new("ffmpeg.exe");
+        command
+            .args([
+                "-v",
+                "error",
+                "-nostdin",
+                "-filter_threads",
+                "1",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=size=48x32:rate=5",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=300",
+                "-t",
+                "0.4",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "1",
+                "-c:a",
+                "aac",
+                "-metadata",
+                "title=Example test",
+                "-metadata",
+                "artist=Sample",
+                "-metadata:s:a:0",
+                "handler_name=Confidential",
+            ])
+            .arg(&file);
+        let stop = Control::default();
+        run(command, &stop, 15, |_| Ok(())).unwrap();
+        let original = std::fs::read(&file).unwrap();
+        let doc = crate::inspector::Document::open(&file).unwrap();
+        assert!(doc.video && doc.frame.is_none());
+        assert!(doc.report("example").contains("title"));
+        assert!(doc.report("handler").contains("Confidential"));
+        let target = clean_copy(&file, &cfg, &stop).unwrap();
+        let copied = metadata(&target).unwrap();
+        for tag in ["Example test", "Sample", "Confidential"] {
+            assert!(!copied.to_string().contains(tag));
+        }
+        assert_eq!(copied["streams"].as_array().unwrap().len(), 2);
+        assert_eq!(std::fs::read(&file).unwrap(), original);
+        stop.stop();
+        assert!(clean_copy(&file, &cfg, &stop).is_err());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    }
+}

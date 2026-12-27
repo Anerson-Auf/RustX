@@ -220,6 +220,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         }
         view::exercise_popups(&shell,cx).await;
         view::exercise_monitor(cx).await;
+        view::exercise_viewer(&window,&shell,cx).await;
         cx.update(highlight::preview).await.unwrap();
         cx.update(region::preview_live).await.unwrap();
         cx.update(region::preview_pins).await.unwrap();
