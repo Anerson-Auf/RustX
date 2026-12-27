@@ -34,7 +34,32 @@ A single `.sxcu` must contain a valid uploader. RustX preserves extra fields suc
 
 **Shortcut settings.** `DisableHotkeys` releases all shortcuts except the pause toggle. `DisableHotkeysOnFullscreen` leaves keys registered and suppresses most actions. Pause, stop and abort recording, stop timed captures, stop uploads, toggle shortcuts and toggle the active window frame remain available.
 
-**Unsupported shortcut.** RustX skips `PhotoEditor`.
+The shortcut importer recognizes all 85 non-empty action names in the [ShareX HotkeyType list used for testing](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX/Enums.cs). Some actions share a RustX tool. Import tests check the binding for each action. They do not execute the commands or validate every task option.
+
+## Photo editor
+
+`PhotoEditor` opens a separate window. Press Ctrl + O for an image or [ShareX .sxpe project](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.PhotoEditor/Core/ProjectSerializer.cs). Press Ctrl + S to write a new layered project. Reusing an existing file name fails without changing the file. Nothing uploads automatically.
+
+| Keys | Action |
+| --- | --- |
+| V, arrows, Shift + arrows | Move an image or group by dragging, one pixel or ten pixels |
+| H, middle button, wheel, 0 | Pan, zoom at the pointer or fit the image |
+| M, Enter, Esc | Select a rectangle, crop to it or clear the selection |
+| B, E, I, Alt + click | Brush, eraser or color sampler |
+| D, R | Paint a mask to hide or reveal pixels |
+| Ctrl + C, Ctrl + V | Copy the visible composite or insert a clipboard image as a layer |
+| Ctrl + J, Ctrl + G, Ctrl + E | Duplicate, group with the layer below or merge visible content into a new layer |
+| Ctrl + Z, Ctrl + Y | Undo or redo |
+
+**Adjustments.** Select an area before adding an adjustment to mask it to that rectangle. Click a value between the minus and plus buttons to reset it. Brightness and contrast, exposure, vibrance, hue and saturation, black and white, grayscale, inversion, posterization and threshold are editable layers. Filters, including [supported .sxie presets](#image-effects), change the active pixel layer. Duplicate it first to keep the original.
+
+**Layer size.** In Filters, **Fit layer** centers the selected image on the canvas. The minus and plus buttons scale it around its center. The image becomes a smart object and retains its source pixels. **Rasterize** makes the visible part editable at canvas resolution. Save as a project before rasterizing if you need to keep the source pixels.
+
+**Sharing.** The project can contain hidden layers, original smart object sources and pixels beyond the cropped canvas. Share a flattened PNG or WebP to include only the visible result. JPEG requires an opaque background. Solo affects the preview only.
+
+**Project compatibility.** RustX reads and writes version 1 with raster layers, solid fills, the adjustments above, groups, layer masks, clipping and affine smart objects without active smart filters. Select a group to move it as a unit. Ctrl + G ungroups a visible, unlocked Pass Through group at full opacity without a mask or clipping. RustX selects the enclosing top-level group for a nested active layer. Saved selections and channels, guides, notes, counts, samplers, slices and paths pass through. Remove these in ShareX before cropping. Rendering can differ at edges and in color blend modes. Unsupported layer types, artboards, active layer styles, filters and blend modes stop import. Rasterize unsupported layers in a copy in ShareX first.
+
+**Limits.** Images up to 16 megapixels and 16,384 pixels per side. Projects up to 128 MiB with 64 layers, eight levels of nesting and 96 MiB of decoded layer and mask data. The editor renders the visible region at up to 1.5 megapixels for preview and the full canvas for export. History shares unchanged pixel buffers and keeps up to 48 edits.
 
 ## Pixel editor
 

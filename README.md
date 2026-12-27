@@ -58,6 +58,16 @@ Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the ef
 
 </details>
 
+**Edit a photo in layers.** Choose **Tools → Photo editor**. Open an image with Ctrl + O, paste another as a layer and drag it into position. Select an area with M and add an adjustment to change just that part. Press D to hide pixels on the mask or R to bring them back.
+
+<details><summary>Photo editor, adjustments and masks</summary>
+
+<img src="docs/readme/photo.png" width="100%" alt="Editing vibrance on a separate layer above two landscape layers">
+
+Ctrl + S saves a [layered .sxpe project](docs/sharex.md#photo-editor), including hidden content. To share the visible result, export PNG, WebP or JPEG. Press Ctrl + C to copy the composite.
+
+</details>
+
 **Draw pixel art.** Choose **Tools → Pixel editor**. Start with a blank grid or open a small image, GIF or [ShareX pixel project](docs/sharex.md#pixel-editor). Press M to select, V to move and Esc to clear the selection. Ctrl + D duplicates the current frame. Press Space to preview the animation.
 
 <details><summary>Pixel editor, layers and animation</summary>
