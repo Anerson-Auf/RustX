@@ -3,6 +3,9 @@ mod effects_panel;
 mod guides;
 pub use guides::Guides;
 mod interaction;
+mod mouse;
+mod pixel_info;
+pub use mouse::Click;
 mod live;
 #[cfg(feature = "visual-tests")]
 pub(crate) use live::preview as preview_live;
@@ -10,7 +13,9 @@ mod pins;
 mod targets;
 #[derive(Default)]
 pub struct EditorOptions {
+    pub last: Option<Remembered>,
     pub guides: Guides,
+    pub pixel_template: Option<Arc<str>>,
     pub windows: bool,
     pub controls: bool,
     pub effects: bool,
@@ -126,7 +131,11 @@ fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
 }
 
 struct Selection {
+    last: Option<Remembered>,
+    selection_tool: Tool,
+    annotation_tool: Tool,
     guides: Guides,
+    pixel_template: Option<Arc<str>>,
     pointer: Pt,
     toolbar_hidden: bool,
     cleared: bool,
@@ -381,7 +390,9 @@ pub fn select(
                         let (x,y) = native::cursor();
                         let hovered = targets.at((x-d.x, y-d.y), w.modifiers().alt);
                         let mut selection=Selection {
+                            last:options.last,selection_tool:Tool::Crop,annotation_tool:Tool::Arrow,
                             guides:options.guides,pointer:(x,y),toolbar_hidden:false,cleared:false,
+                            pixel_template:options.pixel_template,
                             auto_panel:options.effects,
                             preset:options.preset,
                             panel:None,panel_version:0,panel_rendering:false,
@@ -488,6 +499,7 @@ pub fn select(
                 w.render_to_image().unwrap().save("target/lens.png").unwrap();
                 _selection.update(cx,|s,cx|{
                     s.guides.square=Some(true);
+                    s.guides.custom_info=Some(true);
                     s.guides.crosshair=Some(false);
                     s.toolbar_hidden=true;
                     s.hovered=None;
@@ -497,6 +509,7 @@ pub fn select(
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/lens-edge.png").unwrap();
                 _selection.update(cx,|s,cx|{
+                    s.guides.custom_info=None;
                     let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
                     s.key(&press("ctrl-h"),w,cx);
                     assert!(!s.toolbar_hidden);
@@ -505,6 +518,31 @@ pub fn select(
                     assert!(!s.guides.lens() && s.guides.lines());
                     let old=s.default;
                     s.default=Finish::Video;
+                    let back=mouse::BUTTONS[2];
+                    let forward=mouse::BUTTONS[3];
+                    s.guides.buttons=[Click::RemoveShape,Click::SwapToolType,Click::CaptureLastRegion,Click::CaptureSelection].map(Some);
+                    s.mouse_action(forward,w,cx);
+                    assert!(!s.active && s.done.is_empty());
+                    s.key(&press("e"),w,cx);
+                    s.mouse_action(MouseButton::Middle,w,cx);
+                    assert!(s.tool==Tool::Arrow);
+                    s.key(&press("b"),w,cx);
+                    s.mouse_action(MouseButton::Middle,w,cx);
+                    assert!(s.tool==Tool::Oval);
+                    s.mouse_action(MouseButton::Middle,w,cx);
+                    assert!(s.tool==Tool::Blur);
+                    s.last=Some(Remembered::imported(highlighted));
+                    s.default=Finish::Copy;
+                    s.mouse_action(back,w,cx);
+                    assert!(s.active && s.done.is_empty());
+                    assert_eq!(s.scene.bounds(),highlighted);
+                    s.default=Finish::Video;
+                    s.mouse_action(forward,w,cx);
+                    assert!(s.active && s.done.is_empty());
+                    assert!(s.remove_shape((30,100),cx));
+                    s.last=None;
+                    s.mouse_action(back,w,cx);
+                    assert!(!s.active && s.done.is_empty());
                     s.key(&press("space"),w,cx);
                     assert!(s.active && s.done.is_empty());
                     assert_eq!(s.scene.bounds(),Rect{x:0,y:0,..s.desktop});
@@ -524,6 +562,9 @@ pub fn select(
                     }
                     assert_eq!(s.scene.regions().count(),1);
                     assert_eq!(s.scene.bounds(),Rect{x:20,y:30,w:100,h:30});
+                    assert!(s.remove_shape((22,40),cx));
+                    assert_eq!(s.scene.bounds(),Rect{x:80,y:30,w:40,h:30});
+                    assert!(!s.remove_shape((22,40),cx));
                     s.key(&press("delete"),w,cx);
                     assert!(!s.active && s.scene.marks.is_empty());
                     s.quick=false;
@@ -629,6 +670,11 @@ pub fn select(
             })?;
             _selection.update(cx, |s, cx| {
                 let before=s.scene.flatten();
+                let center=(210,143);
+                assert!(s.remove_shape(center,cx));
+                assert_eq!(s.scene.marks.len(),2);
+                s.undo(false,cx);
+                assert_eq!(s.scene.flatten(),before);
                 let label=s.scene.marks[1].text.clone();
                 s.selected=Some(1);
                 assert!(s.layer_key("f2",false,false,cx));
@@ -931,6 +977,7 @@ impl Selection {
             return;
         }
         self.end_text(false, cx);
+        self.remember_tool();
         self.ctrl_anchor = None;
         let p = self.point();
         if let Some(Drag::Draw(m)) = &mut self.drag
@@ -1579,10 +1626,7 @@ impl Selection {
             (Move, tr!("Move · M", "Перемещение · M"), I::Move),
             (
                 Pan,
-                tr!(
-                    "Pan · J or middle drag · 0 to reset zoom",
-                    "Сдвиг · J или средняя кнопка · 0 для сброса"
-                ),
+                tr!("Pan · J · 0 to reset zoom", "Сдвиг · J · 0 для сброса"),
                 I::Hand,
             ),
             (Crop, tr!("Region · Tab", "Выделение · Tab"), I::Crop),
@@ -2171,12 +2215,16 @@ impl Render for Selection {
             .relative()
             .bg(rgb(0x0c0d10))
             .overflow_hidden()
-            .on_mouse_down(MouseButton::Right, |_, w, _| w.remove_window())
+            .map(|mut view| {
+                for button in mouse::BUTTONS {
+                    view = view.on_mouse_down(
+                        button,
+                        cx.listener(move |s, _, w, cx| s.mouse_action(button, w, cx)),
+                    );
+                }
+                view
+            })
             .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| s.wheel(e, cx)))
-            .on_mouse_down(
-                MouseButton::Middle,
-                cx.listener(|s, _, _, cx| s.start_pan(cx)),
-            )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| s.motion(e.modifiers, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|s, _, w, cx| s.end(w, cx)))
             .on_mouse_up(

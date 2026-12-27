@@ -85,12 +85,26 @@ pub(super) struct History {
 }
 impl History {
     pub(super) fn clear_regions(&mut self, marks: &mut Vec<Mark>) {
+        self.forget_regions(marks);
+        marks.retain(|m| !m.tool.selects());
+    }
+    pub(super) fn promote_region(&mut self, marks: &mut Vec<Mark>) -> Option<Mark> {
+        if !marks.iter().any(|m| m.tool.selects()) {
+            return None;
+        }
+        self.forget_regions(marks);
+        // Keep all annotations at the indices used by the filtered undo log.
+        let mut regions: Vec<_> = marks.extract_if(.., |m| m.tool.selects()).collect();
+        let primary = regions.pop();
+        marks.extend(regions);
+        primary
+    }
+    fn forget_regions(&mut self, marks: &[Mark]) {
         let mut flags: Vec<bool> = marks.iter().map(|m| m.tool.selects()).collect();
         self.undo.reverse();
         self.undo
             .retain_mut(|change| change.without_regions(&mut flags));
         self.undo.reverse();
-        marks.retain(|m| !m.tool.selects());
         self.redo.clear();
     }
     pub(super) fn record(&mut self, change: Change) {

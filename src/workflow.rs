@@ -71,6 +71,7 @@ pub struct Workflow {
     pub detect_windows: Option<bool>,
     pub detect_controls: Option<bool>,
     pub guides: crate::region::Guides,
+    pub pixel_template: Option<Arc<str>>,
     pub video_fps: Option<u8>,
     pub gif_fps: Option<u8>,
     pub record_ms: Option<u32>,
@@ -215,6 +216,14 @@ impl Workflow {
             flow.detect_windows = options["DetectWindows"].as_bool();
             flow.detect_controls = options["DetectControls"].as_bool();
             flow.guides = crate::region::Guides::from_sharex(options);
+            if let Some(text) = options["CustomInfoText"].as_str() {
+                if text.len() <= 256 {
+                    flow.pixel_template = Some(Arc::from(text));
+                } else {
+                    flow.guides.custom_info = Some(false);
+                    *skipped += 1;
+                }
+            }
             flow.delay = c["ScreenshotDelay"]
                 .as_f64()
                 .map(|n| n.clamp(0., 60.) as u32);
@@ -362,6 +371,9 @@ impl Workflow {
             cfg.vision.clone_from(opt);
         }
         self.guides.apply(&mut cfg.guides);
+        if self.pixel_template.is_some() {
+            cfg.pixel_template.clone_from(&self.pixel_template);
+        }
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
         }
@@ -447,6 +459,7 @@ impl Config {
             detect_windows: self.detect_windows,
             detect_controls: self.detect_controls,
             guides: self.guides,
+            pixel_template: self.pixel_template.clone(),
             sheet: self.sheet,
             cutout: self.cutout.clone(),
             vision: self.vision.clone(),

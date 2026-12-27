@@ -5,8 +5,11 @@ use serde_json::Value;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guides {
+    pub buttons: [Option<mouse::Click>; 4],
+    pub wheel_zoom: Option<bool>,
     pub magnifier: Option<bool>,
     pub info: Option<bool>,
+    pub custom_info: Option<bool>,
     pub square: Option<bool>,
     pub center: Option<bool>,
     pub crosshair: Option<bool>,
@@ -21,8 +24,16 @@ impl Guides {
     pub fn from_sharex(v: &Value) -> Self {
         let number = |k: &str, lo: i64, hi: i64| v[k].as_i64().map(|n| n.clamp(lo, hi) as i32);
         Self {
+            buttons: ["Right", "Middle", "X1", "X2"]
+                .map(|name| mouse::Click::parse(&v[format!("RegionCaptureAction{name}Click")])),
+            wheel_zoom: match &v["MagnifierScrollAction"] {
+                Value::String(s) if s.eq_ignore_ascii_case("Resize") || s == "0" => Some(false),
+                Value::String(s) if s.eq_ignore_ascii_case("Zoom") || s == "1" => Some(true),
+                n => n.as_u64().filter(|n| *n <= 1).map(|n| n == 1),
+            },
             magnifier: v["ShowMagnifier"].as_bool(),
             info: v["ShowInfo"].as_bool(),
+            custom_info: v["UseCustomInfoText"].as_bool(),
             square: v["UseSquareMagnifier"].as_bool(),
             center: v["ShowCenterCrosshair"].as_bool(),
             crosshair: v["ShowScreenCrosshair"].as_bool(),
@@ -35,10 +46,17 @@ impl Guides {
         }
     }
     pub fn apply(self, to: &mut Self) {
+        for (src, dst) in self.buttons.into_iter().zip(&mut to.buttons) {
+            if src.is_some() {
+                *dst = src;
+            }
+        }
         macro_rules! assign { ($($field:ident),*)=>{$(if self.$field.is_some(){to.$field=self.$field;})*}; }
         assign!(
+            wheel_zoom,
             magnifier,
             info,
+            custom_info,
             square,
             center,
             crosshair,
@@ -191,12 +209,16 @@ impl Selection {
         };
         self.set_area(r, true, cx);
         self.viewport = None;
+        self.complete_area(w, cx)
+    }
+    pub(super) fn complete_area(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.default.live() {
             self.hint = tr!(
                 "Enter to start · Esc to cancel",
                 "Enter для запуска · Esc для отмены"
             )
             .into();
+            cx.notify();
         } else if self.auto_panel {
             self.open_panel(false, cx)
         } else {
@@ -288,12 +310,33 @@ impl Selection {
             }
             _ => None,
         };
-        let info_height = if info { (54. * scale).ceil() as i32 } else { 0 }
-            + if measure.is_some() {
-                (28. * scale).ceil() as i32
-            } else {
-                0
-            };
+        let sample = self.scene.sampler(if self.repainting {
+            None
+        } else {
+            self.preview.as_deref()
+        });
+        let center = sample(p);
+        let (a, b) = if self.file { p } else { (p.0 + d.x, p.1 + d.y) };
+        let custom = (info && g.custom_info.unwrap_or(false)).then(|| {
+            let format = self
+                .pixel_template
+                .as_deref()
+                .filter(|s| !s.is_empty() && s.len() <= 256)
+                .unwrap_or(pixel_info::DEFAULT);
+            pixel_info::render(format, (a, b), center)
+        });
+        let rows = custom
+            .as_ref()
+            .map_or(2, |text| text.lines().count().clamp(1, 6));
+        let info_height = if info {
+            ((18. * rows as f32 + 18.) * scale).ceil() as i32
+        } else {
+            0
+        } + if measure.is_some() {
+            (28. * scale).ceil() as i32
+        } else {
+            0
+        };
         let side = if g.lens() {
             g.side()
                 .min(bounds.w - 8)
@@ -302,31 +345,38 @@ impl Selection {
         } else {
             0
         };
-        let width = side.max(if measure.is_some() && self.tool == Tool::Ruler {
-            (300. * scale).ceil() as i32
-        } else if info || measure.is_some() {
-            (146. * scale).ceil() as i32
-        } else {
-            0
+        let custom_width = custom.as_ref().map_or(0, |text| {
+            let columns = text
+                .lines()
+                .take(rows)
+                .map(|s| s.chars().count())
+                .max()
+                .unwrap_or(0)
+                .min(42);
+            ((columns as f32 * 8. + 20.) * scale).ceil() as i32
         });
+        let width = side
+            .max(custom_width)
+            .max(if measure.is_some() && self.tool == Tool::Ruler {
+                (300. * scale).ceil() as i32
+            } else if info || measure.is_some() {
+                (146. * scale).ceil() as i32
+            } else {
+                0
+            })
+            .min(bounds.w);
         let gap = (21. * scale).ceil() as i32;
-        let a = place(x, bounds.x, bounds.w, width, gap);
-        let b = place(y, bounds.y, bounds.h, side + info_height, gap);
+        let left = place(x, bounds.x, bounds.w, width, gap);
+        let top = place(y, bounds.y, bounds.h, side + info_height, gap);
         let mut lens = div()
             .absolute()
-            .left(dip(a))
-            .top(dip(b))
+            .left(dip(left))
+            .top(dip(top))
             .w(dip(width))
             .flex()
             .flex_col()
             .items_center()
             .gap_1();
-        let sample = self.scene.sampler(if self.repainting {
-            None
-        } else {
-            self.preview.as_deref()
-        });
-        let center = sample(p);
         if side >= 12 {
             let count = g.grid(side);
             let half = count / 2;
@@ -415,8 +465,28 @@ impl Selection {
             .size(dip(side));
             lens = lens.child(image);
         }
-        if info {
-            let (a, b) = if self.file { p } else { (p.0 + d.x, p.1 + d.y) };
+        if let Some(text) = custom {
+            lens = lens.child(
+                div()
+                    .rounded_md()
+                    .bg(rgb(0x15161a))
+                    .text_color(rgb(0xffffff))
+                    .text_size(px(12.))
+                    .line_height(px(18.))
+                    .px_2()
+                    .py_1()
+                    .max_w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .children(
+                        text.lines()
+                            .take(rows)
+                            .map(|line| div().max_w_full().truncate().child(line.to_owned())),
+                    ),
+            );
+        } else if info {
             let color = center.map_or_else(|| "—".into(), |c| format!("#{c:06X}"));
             lens = lens.child(
                 div()
@@ -465,7 +535,7 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
-    use super::{Guides, Rect, local_area, nudge, place};
+    use super::{Click, Guides, Rect, local_area, nudge, place};
     use crate::{
         config::{Binding, Config},
         workflow::Workflow,
@@ -476,13 +546,19 @@ mod tests {
         let mut cfg = Config::default();
         let global = json!({"CaptureSettings":{"RegionCaptureOptions":{
             "ShowMagnifier":false,"ShowInfo":false,"UseSquareMagnifier":true,
+            "UseCustomInfoText":true,"CustomInfoText":"$hex",
             "MagnifierSize":100000,"MagnifierPixelCount":22,"ShowScreenCrosshair":true,
-            "ActiveMonitorMode":true,"DimAllExceptSelection":true,"BackgroundDimStrength":-5
+            "ActiveMonitorMode":true,"DimAllExceptSelection":true,"BackgroundDimStrength":-5,
+            "RegionCaptureActionRightClick":"RemoveShapeCancelCapture", "RegionCaptureActionMiddleClick":4,
+            "RegionCaptureActionX1Click":5,"RegionCaptureActionX2Click":"6","MagnifierScrollAction":"Zoom"
         }}});
         Workflow::import(&global, true, &mut 0).apply(&mut cfg);
         let mut task = json!({"UseDefaultCaptureSettings":false,"CaptureSettings":{"RegionCaptureOptions":{
             "ShowMagnifier":true,"ShowCenterCrosshair":false,"MultiRegionMode":true,"MagnifierPixelCount":100,
-            "MagnifierSize":48,"BackgroundDimStrength":77
+            "MagnifierSize":48,"BackgroundDimStrength":77,
+            "CustomInfoText":"$r255",
+            "RegionCaptureActionMiddleClick":"None","RegionCaptureActionX1Click":"CaptureLastRegion",
+            "RegionCaptureActionX2Click":"FutureAction","MagnifierScrollAction":0
         }}});
         let key = Binding {
             keys: String::new(),
@@ -491,6 +567,36 @@ mod tests {
             workflow: Workflow::import(&task, false, &mut 0),
         };
         let g = cfg.snapshot(Some(&key)).guides;
+        assert_eq!(
+            cfg.snapshot(Some(&key)).pixel_template.as_deref(),
+            Some("$r255")
+        );
+        assert_eq!(cfg.pixel_template.as_deref(), Some("$hex"));
+        assert_eq!(g.custom_info, Some(true));
+        assert_eq!(
+            cfg.guides.buttons,
+            [
+                Click::RemoveShapeCancelCapture,
+                Click::SwapToolType,
+                Click::CaptureFullscreen,
+                Click::CaptureActiveMonitor
+            ]
+            .map(Some)
+        );
+        assert_eq!(
+            g.buttons,
+            [
+                Click::RemoveShapeCancelCapture,
+                Click::None,
+                Click::CaptureLastRegion,
+                Click::CaptureActiveMonitor
+            ]
+            .map(Some)
+        );
+        assert_eq!(
+            (cfg.guides.wheel_zoom, g.wheel_zoom),
+            (Some(true), Some(false))
+        );
         assert!(g.multiple() && g.lines() && g.lens());
         assert_eq!(
             (g.info, g.center, g.square),

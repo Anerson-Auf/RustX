@@ -91,9 +91,14 @@ impl Selection {
         if delta == px(0.) {
             return;
         }
-        if e.modifiers.control && self.show_guides() && self.guides.lens() {
+        if self.show_guides()
+            && self.guides.lens()
+            && let Some(zoom) = self
+                .guides
+                .lens_zoom(e.modifiers.control, e.modifiers.shift)
+        {
             let direction = if delta > px(0.) { 1 } else { -1 };
-            if e.modifiers.shift {
+            if zoom {
                 self.guides.cells = Some((self.guides.count() - 2 * direction).clamp(3, 35));
             } else {
                 self.guides.size = Some((self.guides.side() + 10 * direction).clamp(50, 500));
@@ -143,8 +148,8 @@ impl Selection {
         let (z, l, t) = zoom_at(self.layout(), (x - d.x, y - d.y), factor, d);
         self.pan_to(z, l, t);
         self.hint = tr_format!(
-            "{:.0}% · Middle drag to pan · 0 to reset",
-            "{:.0}% · Средняя кнопка — сдвиг · 0 — сброс",
+            "{:.0}% · J to pan · 0 to reset",
+            "{:.0}% · J для сдвига · 0 для сброса",
             z * 100.
         );
         cx.notify()

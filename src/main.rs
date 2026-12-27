@@ -117,6 +117,7 @@ struct Shell {
     click_settings: bool,
     highlights: highlight::State,
     guide_settings: bool,
+    guide_button: Option<usize>,
     sheet: Option<links::Sheet>,
     last_link: Option<Arc<links::Link>>,
     link_settings: bool,
@@ -704,6 +705,7 @@ impl Shell {
             Some(path),
             region::EditorOptions {
                 guides: plan.guides,
+                pixel_template: plan.pixel_template.clone(),
                 effects: plan.effects,
                 preset: if plan.effects || direct_effects {
                     plan.preset.clone()
@@ -1264,9 +1266,11 @@ impl Shell {
                 plan.delay,
                 review,
                 region::EditorOptions {
+                    last: self.last,
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
                     guides: plan.guides,
+                    pixel_template: plan.pixel_template.clone(),
                     effects: plan.effects
                         && matches!(job, "RectangleRegion" | "LastRegion" | "CustomRegion"),
                     preset: if plan.effects {
@@ -1894,6 +1898,7 @@ fn main() {
                         click_settings: false,
                         highlights: Default::default(),
                         guide_settings: false,
+                        guide_button: None,
                         sheet: None,
                         last_link: None,
                         link_settings: false,

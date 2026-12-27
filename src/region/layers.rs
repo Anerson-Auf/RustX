@@ -32,7 +32,7 @@ pub(super) fn handles(m: &Mark) -> Vec<Pt> {
     }
 }
 
-fn hit(m: &Mark, r: Rect, p: Pt, radius: i32) -> bool {
+pub(super) fn hit(m: &Mark, r: Rect, p: Pt, radius: i32) -> bool {
     let pad = radius + m.width / 2;
     if !(r.x - pad..=r.x + r.w + pad).contains(&p.0)
         || !(r.y - pad..=r.y + r.h + pad).contains(&p.1)
