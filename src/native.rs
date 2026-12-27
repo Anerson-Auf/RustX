@@ -187,7 +187,9 @@ pub fn position_cursor((x, y): (i32, i32)) {
     }
 }
 pub fn monitor() -> Rect {
-    let (x, y) = cursor();
+    monitor_at(cursor())
+}
+pub fn monitor_at((x, y): (i32, i32)) -> Rect {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()

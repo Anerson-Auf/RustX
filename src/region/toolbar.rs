@@ -174,9 +174,51 @@ impl ToolLayout {
 }
 
 impl Guides {
+    pub(super) fn saved_screen(&self, desktop: Rect) -> Option<Rect> {
+        let p = self
+            .toolbar_position
+            .filter(|p| *p != (0, 0) && self.use_position != Some(false))?;
+        let screen = native::monitor_at(p);
+        valid_screen(p, screen, desktop).then_some(screen)
+    }
+
     pub fn tool_size(self) -> i32 {
         self.button_size.unwrap_or(32).clamp(16, 96)
     }
+}
+
+fn valid_screen((x, y): Pt, m: Rect, d: Rect) -> bool {
+    m.x >= d.x
+        && m.y >= d.y
+        && m.x + m.w <= d.x + d.w
+        && m.y + m.h <= d.y + d.h
+        && (m.x..m.x + m.w).contains(&x)
+        && (m.y..m.y + m.h).contains(&y)
+}
+
+// Keep the anchor in physical desktop pixels until the overlay's DPI is known.
+// Near a side edge, wrap the strips before moving the anchor.
+pub(super) fn floating_bounds(
+    (x, y): Pt,
+    screen: Rect,
+    desktop: Rect,
+    scale: f32,
+) -> (Point<Pixels>, Pixels, Pixels) {
+    let width = screen.w as f32 / scale;
+    let height = screen.h as f32 / scale;
+    let pad = 8.;
+    let min_half = (width / 2.).min(280.);
+    let center = ((x - screen.x) as f32 / scale).clamp(min_half, width - min_half);
+    let top = ((y - screen.y) as f32 / scale).clamp(0., (height - 220.).max(0.));
+    let at = point(
+        px((screen.x - desktop.x) as f32 / scale + center),
+        px((screen.y - desktop.y) as f32 / scale + top),
+    );
+    (
+        at,
+        px((center.min(width - center) * 2. - pad * 2.).max(60.)),
+        px((height - top - pad).max(60.)),
+    )
 }
 
 impl Selection {
@@ -501,6 +543,44 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saved_anchor_handles_left_monitor_dpi_missing_monitors_and_explicit_reset() {
+        use super::{Guides, Rect, floating_bounds, valid_screen};
+        let screen = Rect {
+            x: -1920,
+            y: -240,
+            w: 1920,
+            h: 1080,
+        };
+        let desktop = Rect {
+            w: 3840,
+            h: 1320,
+            ..screen
+        };
+        let mut g = Guides::from_sharex(&json!({"ToolbarPosition":"-960, -120"}));
+        let p = g.toolbar_position.unwrap();
+        assert!(valid_screen(p, screen, desktop));
+        assert!(!valid_screen((0, 0), screen, desktop));
+        assert!(!valid_screen(
+            p,
+            screen,
+            Rect {
+                x: 0,
+                w: 1920,
+                ..desktop
+            }
+        ));
+        let (origin, w, h) = floating_bounds(p, screen, desktop, 1.5);
+        assert_eq!((f32::from(origin.x), f32::from(origin.y)), (640., 80.));
+        assert!(f32::from(w) <= 1280. && f32::from(h) <= 640.);
+        let (origin, w, h) = floating_bounds((-1, 839), screen, desktop, 1.5);
+        assert!(f32::from(origin.x + w / 2.) <= 1280. && f32::from(origin.y + h) <= 720.);
+        Guides::from_sharex(&json!({"ToolbarPosition":"invalid"})).apply(&mut g);
+        assert_eq!(g.toolbar_position, Some(p));
+        Guides::from_sharex(&json!({"ToolbarPosition":{"X":0,"Y":0}})).apply(&mut g);
+        assert_eq!(g.toolbar_position, Some((0, 0)));
+        assert!(g.saved_screen(desktop).is_none());
+    }
     use super::{Arc, Key, Keystroke, Tool, ToolLayout, Value};
     use crate::{
         config::{Binding, Config},

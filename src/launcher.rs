@@ -35,7 +35,7 @@ impl Default for Bar {
         }
     }
 }
-fn point(value: &Value) -> Option<(i32, i32)> {
+pub(crate) fn desktop_point(value: &Value) -> Option<(i32, i32)> {
     let (x, y) = if let Some(s) = value.as_str() {
         let (x, y) = s.split_once(',')?;
         (x.trim().parse::<i32>().ok()?, y.trim().parse::<i32>().ok()?)
@@ -45,7 +45,7 @@ fn point(value: &Value) -> Option<(i32, i32)> {
             i32::try_from(value["Y"].as_i64()?).ok()?,
         )
     };
-    (x != 0 || y != 0).then_some((x.clamp(-100000, 100000), y.clamp(-100000, 100000)))
+    Some((x.clamp(-100000, 100000), y.clamp(-100000, 100000)))
 }
 impl Bar {
     pub fn import(&mut self, app: &Value, skipped: &mut usize) {
@@ -73,7 +73,7 @@ impl Bar {
             }
         }
         if let Some(v) = app.get("ActionsToolbarPosition") {
-            self.position = point(v);
+            self.position = desktop_point(v).filter(|p| *p != (0, 0));
         }
         if let Some(v) = app["ActionsToolbarStayTopMost"].as_bool() {
             self.top = v;
@@ -128,10 +128,13 @@ mod tests {
         assert_eq!(bar.position, Some((-300, 240)));
         assert_eq!(skipped, 1);
         assert_eq!(
-            point(&serde_json::json!({"X":620,"Y":230})),
+            desktop_point(&serde_json::json!({"X":620,"Y":230})),
             Some((620, 230))
         );
-        assert_eq!(point(&serde_json::json!("0,0")), None);
+        assert_eq!(desktop_point(&serde_json::json!("0,0")), Some((0, 0)));
+        let mut bar = Bar::default();
+        bar.import(&serde_json::json!({"ActionsToolbarPosition":"0,0"}), &mut 0);
+        assert_eq!(bar.position, None);
     }
     #[test]
     fn keeps_menu_inside_work_area_and_wraps_long_bars() {

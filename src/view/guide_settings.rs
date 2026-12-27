@@ -374,6 +374,13 @@ impl Shell {
         if let Some(i) = self.guide_tool {
             body = col().gap_1().child(self.tool_order(cx, i));
             setting!(tr!("Compact toolbar", "Компактная панель"), compact, false);
+            if g.toolbar_position.is_some_and(|p| p != (0, 0)) {
+                setting!(
+                    tr!("Use ShareX position", "Позиция из ShareX"),
+                    use_position,
+                    true
+                );
+            }
             setting!(
                 tr!("Custom button size", "Размер кнопок вручную"),
                 custom_size,

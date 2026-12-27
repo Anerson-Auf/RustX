@@ -5,6 +5,8 @@ use serde_json::Value;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guides {
+    pub toolbar_position: Option<Pt>,
+    pub use_position: Option<bool>,
     pub compact: Option<bool>,
     pub custom_size: Option<bool>,
     pub button_size: Option<i32>,
@@ -29,6 +31,8 @@ impl Guides {
     pub fn from_sharex(v: &Value) -> Self {
         let number = |k: &str, lo: i64, hi: i64| v[k].as_i64().map(|n| n.clamp(lo, hi) as i32);
         Self {
+            toolbar_position: crate::launcher::desktop_point(&v["ToolbarPosition"]),
+            use_position: None,
             compact: v["CompactToolbar"].as_bool(),
             custom_size: v["UseCustomToolbarButtonSize"].as_bool(),
             button_size: number("ToolbarButtonSize", 16, 96),
@@ -63,6 +67,8 @@ impl Guides {
         }
         macro_rules! assign { ($($field:ident),*)=>{$(if self.$field.is_some(){to.$field=self.$field;})*}; }
         assign!(
+            toolbar_position,
+            use_position,
             compact,
             custom_size,
             button_size,

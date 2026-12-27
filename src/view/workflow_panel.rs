@@ -297,6 +297,12 @@ impl Shell {
                     toggle_flow!(guides.multi, tr!("Multiple regions", "Несколько областей"));
                 }
                 toggle_flow!(guides.compact, tr!("Compact toolbar", "Компактная панель"));
+                if applied.guides.toolbar_position.is_some_and(|p| p != (0, 0)) {
+                    toggle_flow!(
+                        guides.use_position,
+                        tr!("Use ShareX position", "Позиция из ShareX")
+                    );
+                }
                 if applied
                     .tool_layout
                     .as_ref()

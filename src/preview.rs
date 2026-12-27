@@ -48,6 +48,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 s.pin_settings=name=="pinsettings";s.click_settings=name=="clicks";
                 s.guide_settings=matches!(name,"guides"|"mouse"|"tool-order");
                 s.guide_tool=(name=="tool-order").then_some(2);
+                s.config.guides.toolbar_position=(name=="tool-order").then_some((480,80));
                 s.config.tool_layout=if name=="tool-order"{
                     region::ToolLayout::import(&serde_json::json!({"ToolbarItems":[{"Id":"RegionRectangle","Hotkey":"Tab"},{"Id":"RegionFreehand"},{"Id":"Arrow","Hotkey":"A","BeginGroup":true,"SecondaryHotkey":"NumPad5"},{"Id":"Highlight","IsVisible":false}]}),&mut 0)
                 }else{None};

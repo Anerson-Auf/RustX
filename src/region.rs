@@ -145,6 +145,7 @@ struct Selection {
     all_tools: bool,
     pointer: Pt,
     toolbar_hidden: bool,
+    toolbar_screen: Option<Rect>,
     cleared: bool,
     auto_panel: bool,
     preset: Vec<crate::effects::Effect>,
@@ -421,6 +422,7 @@ pub fn select(
                         let mut selection=Selection {
                             last:options.last,selection_tool:Tool::Crop,annotation_tool:Tool::Arrow,
                             guides:options.guides,pointer:(x,y),toolbar_hidden:false,cleared:false,
+                            toolbar_screen:if file {None} else {options.guides.saved_screen(d)},
                             pixel_template:options.pixel_template,
                             tool_layout:options.tool_layout,all_tools:false,
                             auto_panel:options.effects,
@@ -562,6 +564,20 @@ pub fn select(
                 });
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/region-toolbar.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.toolbar_screen=Some(s.monitor);
+                    s.guides.toolbar_position=Some((s.monitor.w-4,s.monitor.h-4));
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/floating-bar.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.move_bar();
+                    assert!(s.toolbar_screen.is_none());
+                    s.guides.toolbar_position=None;
+                    s.bottom=true;
+                    cx.notify()
+                });
                 _selection.update(cx,|s,cx|{
                     s.tool_layout=None;
                     s.tool=Tool::Crop;
@@ -1697,7 +1713,7 @@ impl Selection {
             "i" => self.finish(Finish::Interval, w),
             "g" => self.finish(Finish::Gif, w),
             "v" => self.finish(Finish::Video, w),
-            "h" => self.bottom = !self.bottom,
+            "h" => self.move_bar(),
             "x" if e.keystroke.modifiers.shift => self.tool = Tool::Clone(None),
             "x" => self.tool = Tool::Lift(None),
             "a" => self.tool = Tool::Arrow,
@@ -1817,9 +1833,21 @@ impl Selection {
             self.hint = tr!("Drag to measure a distance", "Протяните линию для замера").into();
         }
     }
-    fn bar(&self, cx: &Cx, scale: f32) -> Div {
+    fn move_bar(&mut self) {
+        self.toolbar_screen = None;
+        self.bottom = !self.bottom;
+    }
+    fn bar(&self, cx: &Cx, scale: f32) -> AnyElement {
         use Tool::*;
-        let limit = px((self.monitor.w as f32 / scale - 16.).max(60.));
+        let floating = self
+            .guides
+            .toolbar_position
+            .zip(self.toolbar_screen)
+            .map(|(p, screen)| toolbar::floating_bounds(p, screen, self.desktop, scale));
+        let limit = floating.map_or_else(
+            || px((self.monitor.w as f32 / scale - 16.).max(60.)),
+            |(_, width, _)| width,
+        );
         let tools = self.tool_strip(cx, scale, limit);
         let mut actions = strip().max_w(limit);
         for (i, c) in [0xff512d, 0xffdb46, 0x33d595, 0x569bff, 0xffffff, 0x111016]
@@ -1981,7 +2009,7 @@ impl Selection {
                 self.move_label(),
                 I::ChevronDown,
                 false,
-                |s, _, _| s.bottom = !s.bottom,
+                |s, _, _| s.move_bar(),
             ))
             .child(button(
                 cx,
@@ -2062,20 +2090,7 @@ impl Selection {
         };
         let m = self.monitor;
         let d = self.desktop;
-        div()
-            .absolute()
-            .left(px((m.x - d.x) as f32 / scale))
-            .w(px(m.w as f32 / scale))
-            .when(!self.bottom, |b| {
-                b.top(px((m.y - d.y) as f32 / scale + 14.))
-            })
-            .when(self.bottom, |b| {
-                b.bottom(px(if self.file {
-                    14.
-                } else {
-                    (d.y + d.h - m.y - m.h) as f32 / scale + 14.
-                }))
-            })
+        let bar = div()
             .flex()
             .flex_col()
             .items_center()
@@ -2103,7 +2118,35 @@ impl Selection {
                             .child(hint),
                     )
                 },
-            )
+            );
+        if let Some((at, width, height)) = floating {
+            return anchored()
+                .position(at)
+                .anchor(Anchor::TopCenter)
+                .snap_to_window()
+                .child(
+                    bar.id("floating-tools")
+                        .w(width)
+                        .max_h(height)
+                        .overflow_y_scroll()
+                        .on_scroll(|_, _, cx| cx.stop_propagation()),
+                )
+                .into_any_element();
+        }
+        bar.absolute()
+            .left(px((m.x - d.x) as f32 / scale))
+            .w(px(m.w as f32 / scale))
+            .when(!self.bottom, |b| {
+                b.top(px((m.y - d.y) as f32 / scale + 14.))
+            })
+            .when(self.bottom, |b| {
+                b.bottom(px(if self.file {
+                    14.
+                } else {
+                    (d.y + d.h - m.y - m.h) as f32 / scale + 14.
+                }))
+            })
+            .into_any_element()
     }
 }
 impl Render for Selection {
