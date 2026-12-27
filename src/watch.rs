@@ -127,6 +127,7 @@ pub fn import(
     }
 }
 fn ignored(path: &Path) -> bool {
+    use crate::recording::PARTS_PREFIX;
     let name = path
         .file_name()
         .unwrap_or_default()
@@ -140,6 +141,15 @@ fn ignored(path: &Path) -> bool {
     name.starts_with('~')
         || name.starts_with('.')
         || name.starts_with("rustx-")
+        || path
+            .ancestors()
+            .skip(1)
+            .filter_map(Path::file_name)
+            .any(|dir| {
+                dir.to_string_lossy()
+                    .get(..PARTS_PREFIX.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(PARTS_PREFIX))
+            })
         || matches!(
             name.as_str(),
             "applicationconfig.json"
@@ -463,6 +473,9 @@ mod tests {
             "a.dpapi",
             "private.sxcu",
             "RustX-abcd.png",
+            "D:/Inbox/RuStX-parts-abcdef/palette.png",
+            "D:/Inbox/RustX-parts-123/part-0.mkv",
+            "D:/Inbox/RustX-parts-123/joined.gif",
         ] {
             assert!(ignored(Path::new(n)));
         }
@@ -478,7 +491,7 @@ mod tests {
         let mut rule = Rule::new(root.to_owned());
         rule.recursive = true;
         rule.enabled = true;
-        rule.mask = "*.png;*.json;*.pem".into();
+        rule.mask = "*.png;*.json;*.pem;*.mkv;*.gif".into();
         let (tx, rx) = async_channel::bounded(10);
         let worker = Worker::start(vec![rule], tx).unwrap();
         let recv = || {
@@ -500,6 +513,11 @@ mod tests {
         fs::write(root.join("unrelated.zip"), b"ignored").unwrap();
         fs::write(root.join("UploadersConfig.json"), b"ignored").unwrap();
         fs::write(sub.join("private.pem"), b"ignored").unwrap();
+        let parts = sub.join("RustX-parts-example");
+        fs::create_dir(&parts).unwrap();
+        for name in ["part-0.mkv", "palette.png", "joined.gif"] {
+            fs::write(parts.join(name), b"local only").unwrap();
+        }
         let selected = sub.join("new.PNG");
         let mut writer = fs::File::create(&selected).unwrap();
         writer.write_all(b"first").unwrap();
