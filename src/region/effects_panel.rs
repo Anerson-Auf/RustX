@@ -86,6 +86,15 @@ impl Selection {
         }
     }
     pub(super) fn open_panel(&mut self, framed: bool, cx: &mut Cx) {
+        if self.cleared {
+            self.hint = tr!(
+                "Select an area before applying effects",
+                "Выделите область перед применением эффектов"
+            )
+            .into();
+            cx.notify();
+            return;
+        }
         self.commit_highlight();
         // The effect view owns a scaled preview. Release large annotation textures
         // while it is open and rebuild them only when returning to the canvas.

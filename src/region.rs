@@ -1,10 +1,13 @@
 mod choices;
 mod effects_panel;
+mod guides;
+pub use guides::Guides;
 mod interaction;
 mod pins;
 mod targets;
 #[derive(Default)]
 pub struct EditorOptions {
+    pub guides: Guides,
     pub windows: bool,
     pub controls: bool,
     pub effects: bool,
@@ -114,6 +117,10 @@ fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
 }
 
 struct Selection {
+    guides: Guides,
+    pointer: Pt,
+    toolbar_hidden: bool,
+    cleared: bool,
     auto_panel: bool,
     preset: Vec<crate::effects::Effect>,
     panel: Option<effects_panel::Panel>,
@@ -249,8 +256,12 @@ pub fn select(
     input: Option<Input>,
     options: EditorOptions,
 ) -> Task<anyhow::Result<Option<Choice>>> {
-    let d = native::desktop();
     let m = native::monitor();
+    let d = if input.is_none() && options.guides.monitor_only.unwrap_or(false) {
+        m
+    } else {
+        native::desktop()
+    };
     let (input, preset) = match input {
         Some(Input::Preset(rect)) => (None, Some(rect)),
         input => (input, None),
@@ -331,6 +342,7 @@ pub fn select(
                         let (x,y) = native::cursor();
                         let hovered = targets.at((x-d.x, y-d.y), w.modifiers().alt);
                         let mut selection=Selection {
+                            guides:options.guides,pointer:(x,y),toolbar_hidden:false,cleared:false,
                             auto_panel:options.effects,
                             preset:options.preset,
                             panel:None,panel_version:0,panel_rendering:false,
@@ -426,6 +438,61 @@ pub fn select(
                 });
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/detected.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.file=false;
+                    s.monitor=s.desktop;
+                    s.guides.crosshair=Some(true);
+                    s.pointer=(210,128);
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/lens.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.guides.square=Some(true);
+                    s.guides.crosshair=Some(false);
+                    s.toolbar_hidden=true;
+                    s.hovered=None;
+                    s.pointer=(s.desktop.w-2,s.desktop.h-1);
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/lens-edge.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+                    s.key(&press("ctrl-h"),w,cx);
+                    assert!(!s.toolbar_hidden);
+                    s.key(&press("f3"),w,cx);
+                    s.key(&press("f4"),w,cx);
+                    assert!(!s.guides.lens() && s.guides.lines());
+                    let old=s.default;
+                    s.default=Finish::Video;
+                    s.key(&press("space"),w,cx);
+                    assert!(s.active && s.done.is_empty());
+                    assert_eq!(s.scene.bounds(),Rect{x:0,y:0,..s.desktop});
+                    s.key(&press("delete"),w,cx);
+                    assert!(!s.active && s.tool==Tool::Crop);
+                    s.hovered=Some(highlighted);
+                    s.key(&press("enter"),w,cx);
+                    assert!(s.done.is_empty() && !s.active);
+                    s.default=old;
+                    s.quick=true;
+                    s.extend=true;
+                    s.guides.multi=Some(true);
+                    for x in [20,80]{
+                        let area=Mark{points:vec![(x,30),(x+40,60)],..s.scene.crop.clone()};
+                        s.accept_region(area,w,cx);
+                        assert!(s.active && !s.cleared && s.tool==Tool::Crop && s.done.is_empty());
+                    }
+                    assert_eq!(s.scene.regions().count(),1);
+                    assert_eq!(s.scene.bounds(),Rect{x:20,y:30,w:100,h:30});
+                    s.key(&press("delete"),w,cx);
+                    assert!(!s.active && s.scene.marks.is_empty());
+                    s.quick=false;
+                    s.hovered=Some(highlighted);
+                    s.guides=Guides::default();
+                    s.file=true;
+                    s.hint.clear();
+                });
                 _selection.update(cx, |s, _| {
                     let saved=s.scene.crop.clone();
                     s.commit_highlight();
@@ -662,6 +729,12 @@ impl Selection {
         let d = self.desktop;
         let (x, y) = native::cursor();
         let (z, l, t) = self.layout();
+        if self.tool == Tool::Pick {
+            return (
+                (((x - d.x - l) as f32 / z).floor() as i32).clamp(0, d.w - 1),
+                (((y - d.y - t) as f32 / z).floor() as i32).clamp(0, d.h - 1),
+            );
+        }
         let boundary = self.tool.selects()
             || matches!(
                 self.tool,
@@ -682,11 +755,21 @@ impl Selection {
             self.scene.crop.points = vec![(r.x, r.y), (r.x + r.w, r.y + r.h)];
             self.hovered = None;
             self.active = true;
+            self.cleared = false;
             self.tool = Tool::Move;
         }
     }
     fn finish(&mut self, action: Finish, w: &mut Window) {
         if self.loading {
+            return;
+        }
+        if self.cleared && !matches!(action, Finish::Measure | Finish::Pick) {
+            self.hint = tr!(
+                "Draw a new region or press Space for the desktop",
+                "Выделите область или нажмите Пробел для всего экрана"
+            )
+            .into();
+            w.refresh();
             return;
         }
         self.commit_highlight();
@@ -823,7 +906,11 @@ impl Selection {
             }
             return;
         }
-        self.extend = e.modifiers.control;
+        self.extend = e.modifiers.control
+            || (self.guides.multiple()
+                && !self.file
+                && !self.default.live()
+                && self.tool.selects());
         if self.extend && self.tool == Tool::Move {
             self.tool = Tool::Crop
         }
@@ -919,6 +1006,13 @@ impl Selection {
         cx.notify()
     }
     fn motion(&mut self, mods: Modifiers, cx: &mut Cx) {
+        let pointer = native::cursor();
+        if self.pointer != pointer {
+            self.pointer = pointer;
+            if self.show_guides() {
+                cx.notify()
+            }
+        }
         if let Some(Drag::Pan(start, origin)) = self.drag {
             self.pan(start, origin);
             cx.notify();
@@ -1027,7 +1121,12 @@ impl Selection {
             self.scene.crop = m;
         }
         self.active = true;
-        self.tool = Tool::Move;
+        self.cleared = false;
+        self.tool = if self.extend && self.guides.multiple() && !self.file && !self.default.live() {
+            Tool::Crop
+        } else {
+            Tool::Move
+        };
         self.hint.clear();
         if self.auto_panel && !self.extend {
             self.open_panel(false, cx)
@@ -1205,6 +1304,28 @@ impl Selection {
             self.refresh(cx);
             return;
         }
+        if self.move_pointer(key, e.keystroke.modifiers, cx) {
+            return;
+        }
+        if ctrl && key == "h" {
+            if !e.is_held {
+                self.toolbar_hidden = !self.toolbar_hidden;
+                cx.notify()
+            }
+            return;
+        }
+        if matches!(key, "f3" | "f4") && !ctrl {
+            if !e.is_held {
+                if key == "f3" {
+                    self.guides.magnifier = Some(!self.guides.lens())
+                } else {
+                    self.guides.crosshair = Some(!self.guides.lines())
+                }
+                self.pointer = native::cursor();
+                cx.notify()
+            }
+            return;
+        }
         if let Some(Drag::Draw(m)) = &mut self.drag
             && m.tool == Tool::Polygon
         {
@@ -1233,6 +1354,19 @@ impl Selection {
             return;
         }
         if self.layer_key(key, ctrl, e.keystroke.modifiers.shift, cx) {
+            return;
+        }
+        if self.tool == Tool::Crop
+            && !self.file
+            && !ctrl
+            && !e.keystroke.modifiers.alt
+            && !e.keystroke.modifiers.platform
+            && !matches!(self.default, Finish::Measure | Finish::Pick)
+            && matches!(key, "space" | "`" | "~" | "ё" | "Ё" | "backquote")
+        {
+            if !e.is_held {
+                self.capture_display(key != "space", w, cx)
+            }
             return;
         }
         match key {
@@ -1267,6 +1401,22 @@ impl Selection {
             "c" if ctrl => self.finish(Finish::Copy, w),
             "s" if ctrl && e.keystroke.modifiers.shift => self.finish(Finish::SaveAs, w),
             "s" if ctrl => self.finish(Finish::Save, w),
+            "delete" if matches!(self.tool, Tool::Crop | Tool::Move) && !self.file => {
+                self.set_area(
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        ..self.desktop
+                    },
+                    false,
+                    cx,
+                );
+                self.hint = tr!(
+                    "Draw a new region · Space for the full screen",
+                    "Выделите область · Пробел для всего экрана"
+                )
+                .into();
+            }
             "delete" | "backspace" => self.undo(false, cx),
             "tab" => self.tool = Tool::Crop,
             "o" => self.finish(Finish::Ocr, w),
@@ -1621,7 +1771,10 @@ impl Selection {
         actions = actions
             .child(button(
                 cx,
-                tr!("Move toolbar · H", "Переместить панель · H"),
+                tr!(
+                    "Move toolbar · H   Hide · Ctrl+H",
+                    "Перенести панель · H   Скрыть · Ctrl+H"
+                ),
                 I::ChevronDown,
                 false,
                 |s, _, _| s.bottom = !s.bottom,
@@ -1676,6 +1829,13 @@ impl Selection {
                 "После Enter начнётся серия снимков · Esc останавливает"
             )
             .into()
+        } else if self.guides.multiple() && self.tool == Crop && !self.file && !self.default.live()
+        {
+            tr!(
+                "Draw regions · M to move · Enter to finish",
+                "Выделяйте области · M для перемещения · Enter для завершения"
+            )
+            .into()
         } else if self.active || self.drag.is_some() {
             tr_format!(
                 "{} × {}   ·   Ctrl + drag to add a region    Enter to finish    H for toolbar",
@@ -1685,8 +1845,8 @@ impl Selection {
             )
         } else {
             tr!(
-                "Select a region   ·   Tab for rectangle    H for toolbar    Esc to cancel",
-                "Выделите область   ·   Tab — рамка    H — панель    Esc — отмена"
+                "Drag to select · Space for desktop · ~ for monitor · F3 magnifier · F4 crosshair",
+                "Выделите область · Пробел — экран · ~ — монитор · F3 — лупа · F4 — прицел"
             )
             .into()
         };
@@ -1790,6 +1950,7 @@ impl Render for Selection {
             w: sw,
             h: sh,
         } = self.preview_bounds.unwrap_or(selected);
+        let shade = rgba(0x05070a00 | (self.guides.dim_percent() * 255 / 100) as u32);
         if self.active || detected.is_some() || draft.is_some_and(|m| m.tool.selects()) {
             let Rect { x, y, w: width, h } = coverage;
 
@@ -1799,8 +1960,10 @@ impl Render for Selection {
                 (x + width, y, d.w - x - width, h),
                 (0, y + h, d.w, d.h - y - h),
             ] {
-                layer = layer.child(rect(a, b, c, e).bg(rgba(0x05070a88)));
+                layer = layer.child(rect(a, b, c, e).bg(shade));
             }
+        } else if self.guides.dim_all.unwrap_or(false) && !self.file {
+            layer = layer.child(rect(0, 0, d.w, d.h).bg(shade));
         }
         if let Some(r) = detected {
             layer = layer.child(
@@ -1918,7 +2081,10 @@ impl Render for Selection {
                 );
             }
         }
-        if self.drag.is_some() && !matches!(self.drag, Some(Drag::Pan(..))) {
+        if self.drag.is_some()
+            && !matches!(self.drag, Some(Drag::Pan(..)))
+            && !(self.show_guides() && (self.guides.lens() || self.guides.info.unwrap_or(true)))
+        {
             let polygon = draft.is_some_and(|m| m.tool == Tool::Polygon);
             let ruler = draft.filter(|m| m.tool == Tool::Ruler);
             let (a, b) = self.point();
@@ -1983,9 +2149,11 @@ impl Render for Selection {
                 }),
             )
             .child(layer)
-            .when(self.drag.is_none() && !self.asking, |b| {
-                b.child(self.bar(cx, scale))
-            })
+            .when(self.show_guides(), |b| b.child(self.guide_view(scale)))
+            .when(
+                self.drag.is_none() && !self.asking && !self.toolbar_hidden,
+                |b| b.child(self.bar(cx, scale)),
+            )
             .when(self.asking, |b| b.child(self.choices(cx, scale)))
     }
 }

@@ -62,6 +62,7 @@ pub struct Workflow {
     pub pin_options: Option<crate::region::PinOptions>,
     pub detect_windows: Option<bool>,
     pub detect_controls: Option<bool>,
+    pub guides: crate::region::Guides,
     pub video_fps: Option<u8>,
     pub gif_fps: Option<u8>,
     pub record_ms: Option<u32>,
@@ -160,6 +161,7 @@ impl Workflow {
             flow.quick = options["QuickCapture"].as_bool();
             flow.detect_windows = options["DetectWindows"].as_bool();
             flow.detect_controls = options["DetectControls"].as_bool();
+            flow.guides = crate::region::Guides::from_sharex(options);
             flow.delay = c["ScreenshotDelay"]
                 .as_f64()
                 .map(|n| n.clamp(0., 60.) as u32);
@@ -269,6 +271,7 @@ impl Workflow {
         flow
     }
     pub fn apply(&self, cfg: &mut Config) {
+        self.guides.apply(&mut cfg.guides);
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
         }
@@ -340,6 +343,7 @@ impl Config {
             quick: self.quick,
             detect_windows: self.detect_windows,
             detect_controls: self.detect_controls,
+            guides: self.guides,
             pin_options: self.pin_options,
             video_fps: self.video_fps,
             gif_fps: self.gif_fps,

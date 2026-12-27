@@ -96,6 +96,7 @@ struct Shell {
     prompt: Option<view::Prompt>,
     pin_menu: Option<config::Binding>,
     pin_settings: bool,
+    guide_settings: bool,
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
@@ -649,6 +650,7 @@ impl Shell {
             0,
             Some(path),
             region::EditorOptions {
+                guides: plan.guides,
                 effects: plan.effects,
                 preset: if plan.effects || direct_effects {
                     plan.preset.clone()
@@ -985,6 +987,7 @@ impl Shell {
                 region::EditorOptions {
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
+                    guides: plan.guides,
                     effects: plan.effects
                         && matches!(job, "RectangleRegion" | "LastRegion" | "CustomRegion"),
                     preset: if plan.effects {
@@ -1612,6 +1615,7 @@ fn main() {
                         prompt: None,
                         pin_menu: None,
                         pin_settings: false,
+                        guide_settings: false,
                         open_profile: None,
                         new_server: false,
                         review: None,

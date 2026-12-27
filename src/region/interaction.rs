@@ -91,6 +91,16 @@ impl Selection {
         if delta == px(0.) {
             return;
         }
+        if e.modifiers.control && self.show_guides() && self.guides.lens() {
+            let direction = if delta > px(0.) { 1 } else { -1 };
+            if e.modifiers.shift {
+                self.guides.cells = Some((self.guides.count() - 2 * direction).clamp(3, 35));
+            } else {
+                self.guides.size = Some((self.guides.side() + 10 * direction).clamp(50, 500));
+            }
+            cx.notify();
+            return;
+        }
         let factor = if delta > px(0.) { 1.15 } else { 1. / 1.15 };
         if e.modifiers.shift && !self.typing {
             let p = self.point();

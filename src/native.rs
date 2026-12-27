@@ -144,6 +144,11 @@ pub fn cursor() -> (i32, i32) {
     }
     (p.x, p.y)
 }
+pub fn position_cursor((x, y): (i32, i32)) {
+    unsafe {
+        SetCursorPos(x, y);
+    }
+}
 pub fn monitor() -> Rect {
     let (x, y) = cursor();
     let mut info = MONITORINFO {
