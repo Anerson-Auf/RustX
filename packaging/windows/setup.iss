@@ -29,6 +29,7 @@ Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 [Files]
+Source: "..\..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Binary}"; DestDir: "{app}"; DestName: "rustx.exe"; Flags: ignoreversion
 Source: "update-key.der"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
