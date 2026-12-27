@@ -17,6 +17,8 @@ A single `.sxcu` must contain a valid uploader. RustX preserves extra fields suc
 
 ## Region capture and pins
 
+The `RectangleTransparent` shortcut starts **Live region**. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
+
 RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
 
 The same section supplies the following [region capture](https://getsharex.com/docs/region-capture) preferences. Missing values on a shortcut inherit the global settings.
@@ -72,6 +74,10 @@ A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and 
 **Action menus.** `ShowQuickTaskMenu`, `ShowAfterCaptureWindow` and an upload with `ShowBeforeUploadWindow` map to **Ask each time** for screenshots. RustX waits for your choice before sending a screenshot. `SaveImageToFileWithDialog` maps to **Save as…**. Use a new name and choose PNG or WebP for transparency. `CopyFileToClipboard` places the saved file on the Windows clipboard, while `CopyFilePathToClipboard` copies the path as text. `DoOCR` uses installed Windows OCR languages.
 
 **Shortcut names.** RustX recognizes ShareX names such as `ActiveMonitor`, `ScreenColorPicker`, `QRCodeScanRegion` and `PinToScreenFromScreen`. Shortcuts can pin a local file or a clipboard image, close all pins, compare or join images, strip metadata, compute SHA-256, convert media or open the capture history. The combiner stacks images vertically and the video thumbnail action extracts the first frame.
+
+**Pointer and clicks.** RustX imports `CaptureSettings.ScreenRecordShowCursor` and `ScreenRecordMouseHighlighter` for recordings. When the recording cursor preference is missing, it inherits `ShowCursor`. The `MouseHighlighter` shortcut toggles highlights independently. A manual highlight session survives recording pauses.
+
+The importer reads `ToolsSettings.MouseHighlighterOptions` for default and per-shortcut settings. It accepts Circle and Ripple, button switches, release crosshairs, colors, radius, fade delay and duration, ripple size, intensity and duration, and cursor following. Use RGB or ARGB comma-separated values, `#RRGGBB` or `#AARRGGBB`. Import never activates the overlay. While enabled, RustX samples button state every 14 ms and keeps one mark per button near the latest press. Very short taps can be missed and distant marks can be clipped.
 
 **Recording shortcuts.** `ScreenRecorderActiveWindow`, `ScreenRecorderGIFActiveWindow` and their `CustomRegion` counterparts show the proposed recording area for review. Press Enter to record the fixed screen rectangle. `StartScreenRecorder` and `StartScreenRecorderGIF` leave an ongoing recording running. `StopScreenRecording` only stops an active recording.
 

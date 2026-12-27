@@ -14,6 +14,8 @@
 
 **Capture a region.** Press <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>F8</kbd> to freeze the screen. Draw a rectangle, ellipse or freehand selection. Drag the selection to move it or pull a corner to resize it. Press Enter to save. Enable **Save selection on release** for a single-drag capture.
 
+**Capture without freezing the screen.** Choose the first icon under **Region**, or assign **Live region** to a shortcut. Drag and release to capture the current frame. Hold Shift as you release to adjust the box. Use arrows to move, Ctrl + arrows to resize and Enter to capture. For a local result, press E to edit, C to copy, P to pin, G for GIF or V for MP4.
+
 **Select a window in one click.** Point at a window or a native control. Click the highlighted area to select it, or hold Alt to highlight the whole window. Drag to draw your own rectangle. The result includes any other windows covering that area. Turn detection off in Settings or for an individual shortcut.
 
 **Line up the edges.** In region capture, the magnifier shows the pixel under the pointer, its screen coordinates and its HEX color. Use the arrow keys to move one pixel at a time. Hold Shift to move ten. F3 toggles the magnifier and F4 toggles the screen crosshair.
@@ -103,6 +105,14 @@ Use **Settings → Pinned images** to adjust how new pins open. To dismiss all p
 If you marked up the original or used a shaped or combined selection, RustX opens the new bounding rectangle for review before saving or uploading. Redact it again or press Esc to cancel. A plain rectangle still captures immediately.
 
 **Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
+
+**Show clicks in a tutorial.** Open **Settings → Recording → Click highlights**. Choose a ripple or circle, set a color for each mouse button and enable automatic highlighting during recordings. You can hide the pointer independently. For a live demo, switch highlights on and off from **Tools** or assign a shortcut.
+
+<details><summary>View click settings</summary>
+
+<img src="docs/readme/clicks.png" width="100%" alt="Click highlights with timing, intensity and mouse button colors">
+
+</details>
 
 **Pause and resume.** Use the top bar or assign a shortcut in **Settings → Shortcuts → Record**. Pausing releases the screen and audio inputs. Resume uses the same coordinates. Choose **Save** or press the original toggle shortcut to finish. The trash button pauses the recording and asks for confirmation. **Keep** leaves it paused.
 
