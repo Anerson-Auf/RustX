@@ -177,7 +177,13 @@ RustX sends one file at a time. **Stop** finishes the current transfer and keeps
 
 </details>
 
-**Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
+**Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. For text, click the pen to edit the draft. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
+
+<details><summary>View a clipboard review</summary>
+
+<img src='docs/readme/clipboard.png' width='100%' alt='Clipboard text preview with an edit button and destination switcher'>
+
+</details>
 
 **Choose servers by extension.** Under **Settings → File rules**, list image and text extensions. Other files go to the file server. A shortcut or a watched folder can use different lists. To keep local names private, enable **Rename files on upload** and use a pattern such as `%ra{12}`. The queue shows the outgoing name before you send. For a single batch, click **Random names** (the crossed-out eye in a compact window). Click again to restore the previous names.
 
@@ -207,7 +213,15 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 
 </details>
 
-**Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
+**Edit text before sending.** On the Capture page, click the **T** icon or assign **Upload text** under **Settings → Add shortcut → App**. The editor starts with the clipboard text selected. Type to replace it or edit the current text. Click the server name to switch destinations for this upload. Ctrl + Enter sends the reviewed text. Ctrl + S saves a local `.txt` copy. An unsuccessful upload leaves your draft open.
+
+<details><summary>View the text editor</summary>
+
+<img src="docs/readme/text-draft.png" width="100%" alt="Text draft with character and byte counts, optional remote filename and server selection">
+
+</details>
+
+**Shorten a link.** Import your ShareX settings or select a template under **Servers → New → Short links**. Choose **Links** for that profile, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
 **Copy a link as Markdown, HTML, BBCode or wiki markup.** Click **…** beside an uploaded item in History or the queue. Pick a format, check the preview and press Ctrl + C. Choose **Tools → Format clipboard URL** to format an existing link locally. Both **Format clipboard URL** and **Last upload** can be bound under **Settings → Add shortcut → App**.
 
@@ -225,7 +239,7 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 
 **After capture.** Choose what to copy in Settings. Options include the image, a file you can paste into Explorer, its file or folder path, OCR text and QR contents. You can also pin the screenshot, save a 512 px thumbnail, reveal the file in Explorer or show a QR code for an uploaded link. An uploaded link can replace the clipboard contents if **Copy link after upload** is enabled.
 
-**Trim a clip.** Under **Tools**, enter a start time and length in seconds. Click MP4 or GIF and choose the source file. Leave the length empty to encode to the end or choose **Frame** to export a PNG at the selected time. Esc stops conversion. The original stays untouched.
+**Convert without preview.** Under **Tools**, enter a start time and length in seconds. Click MP4 or GIF and choose the source file. Leave the length empty to encode to the end or choose **Frame** to export a PNG at the selected time. Esc stops conversion. The original stays untouched.
 
 **Choose a language.** RustX follows Windows by default. Russian language variants use Russian. Other languages fall back to English. Override the setting at **Settings → Language** or **Настройки → Язык**. Changes apply immediately.
 

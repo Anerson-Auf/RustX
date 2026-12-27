@@ -6,7 +6,7 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
 | `.sxie`, standalone effect JSON | Open in the effects panel or under **Settings → After capture**, separately from server profiles |
-| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and custom URL shorteners |
+| `UploadersConfig.json` | Custom HTTP, FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and [URL shorteners](#url-shortener-profiles) |
 | `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
@@ -139,6 +139,10 @@ RustX reads `WatchFolderList` from the default task and shortcut tasks, includin
 
 `UploadURL` opens a list of direct links, prefilled when the clipboard contains valid web addresses. Edit the list and click **Download**. RustX downloads files in order, discards duplicate URLs and uses the image, file and text destinations for the current shortcut. A separate **Upload** sends the reviewed files. Esc or `StopUploads` cancels the download. An error discards the entire temporary batch and leaves the list available for correction.
 
+**Upload text.** `UploadText` opens an editable copy of clipboard text. It uses `TextDestination` and the shortcut's `CustomUploaderIndex` or `FTPIndex` override. It never interprets a pasted URL as a request to download or shorten it. You can also edit a text-only clipboard review with the pen button. The 8 MiB limit applies to UTF-8 bytes. A provider may use a lower limit.
+
+An optional remote filename is passed to the uploader. A configured filename mask takes priority. Some paste services ignore filenames. A custom `FileUploader` using multipart or binary upload receives UTF-8 file data. A `TextUploader` uses its text expressions. Local saves follow the capture filename pattern and always use `.txt`.
+
 **Clipboard upload · URLs** controls how clipboard upload handles a link. The default sends it as text after review. A shortcut can follow the global setting or override it. In `UploadSettings`, `ClipboardUploadURLContents` opens the downloader, `ClipboardUploadShortenURL` opens the shortener and `ClipboardUploadShareURL` opens the local link formatter. The first enabled option in this order wins. Importing a shortcut never starts a download.
 
 RustX accepts up to 16 HTTP or HTTPS URLs without embedded credentials. Each transfer has a 120-second limit. Downloads are limited to 128 MiB per file and 256 MiB per batch. Provide a direct URL if the server responds with an HTML page, redirects to another origin or requires a browser login. RustX follows up to five redirects on the same origin. The source receives the request path and query string. The upload queue shows the origin and generates new filenames to keep signed URLs out of filenames. Extensions come from the response type or a supported URL suffix. Unknown formats use `.bin`.
@@ -258,6 +262,20 @@ Set `ThumbnailURL` and `DeletionURL` to separate link templates. After a new fil
 Use the play icon in the profile editor to try response templates locally. Paste a response body up to 1 MiB, or include an HTTP status line and headers. The tester uses `sample.png`, the text `sample` and the server origin for `{responseurl}`. It tests the response only and cannot answer interactive prompts. For HTTP failures or a missing main URL, RustX tries `ErrorMessage`, for example `{json:error.message}`. Keep private fields out of that template.
 
 The tester and live uploader support single JSON values reached through keys and array indices. Filters, recursive JSONPath, `{outputbox}` and HTTP DELETE are unsupported.
+
+## URL shortener profiles
+
+The importer reads `URLShortenerDestination` from default and per-shortcut settings. For `CustomURLShortener` it resolves `CustomURLShortenerSelected` or a shortcut's custom uploader override. A missing explicit destination cannot silently send links to the default service. Auto-shortening only runs when the shortcut uses the same profile that you approved in Settings.
+
+| ShareX destination | Imported settings |
+| --- | --- |
+| `YOURLS` | Full API URL and signature or username and password |
+| `Kutt` | Server base URL, API key, domain, reuse flag and optional link password |
+| `Polr` | API endpoint, key, v1 switch and secret link flag for v2 |
+| `BITLY` | Access token and domain. Refresh tokens and app secrets are omitted |
+| `ISGD`, `VGD`, `TINYURL` | HTTPS service endpoints, no account required |
+
+Use HTTPS for hosted shorteners. HTTP is accepted for local loopback testing. Re-enter protected credentials in the profile editor. An imported Kutt password marked as protected blocks requests until replaced. Polr sends its API key and long URL in the query string, which may appear in server logs. Built-in shortener profiles export as RustX JSON.
 
 For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. See [After upload](#after-upload) for automatic shortening.
 
