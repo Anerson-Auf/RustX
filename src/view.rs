@@ -4,6 +4,7 @@ mod file_form;
 pub(crate) use file_form::FileForm;
 mod guide_settings;
 pub(crate) use download_form::DownloadForm;
+mod click_settings;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
@@ -188,6 +189,7 @@ fn label(job: &str) -> &'static str {
         "WindowMenu" => tr!("Windows and displays", "Окна и мониторы"),
         "ScanQR" => tr!("Scan QR code", "Прочитать QR"),
         "ColorPicker" => tr!("Color picker", "Пипетка"),
+        "MouseHighlighter" => tr!("Click highlights", "Подсветка кликов"),
         "Ruler" => tr!("Ruler", "Линейка"),
         "QRCode" => tr!("Create QR code", "Создать QR"),
         "ImageEditor" => tr!("Editor", "Редактор"),
@@ -944,6 +946,16 @@ impl Shell {
                     .flex_wrap()
                     .child(title(tr!("Tools", "Инструменты")))
                     .child(div().flex_1())
+                    .child(
+                        btn(
+                            cx,
+                            "click-tool",
+                            label("MouseHighlighter"),
+                            I::Focus,
+                            |s, cx| s.capture("MouseHighlighter", None, cx),
+                        )
+                        .when(self.highlights.on(), primary),
+                    )
                     .child(btn(
                         cx,
                         "image-effects",
@@ -1393,6 +1405,9 @@ impl Shell {
         if self.guide_settings {
             return self.guide_settings_view(cx, narrow);
         }
+        if self.click_settings {
+            return self.click_settings_view(cx);
+        }
         if self.pin_settings {
             return self.pin_settings_view(cx);
         }
@@ -1631,6 +1646,31 @@ impl Shell {
                 |c| c.cursor = !c.cursor,
             ))
             .child(self.recording_settings(cx))
+            .child(toggle(
+                cx,
+                tr!("Show pointer in recordings", "Курсор при записи"),
+                c.record_cursor.unwrap_or(c.cursor),
+                |c| c.record_cursor = Some(!c.record_cursor.unwrap_or(c.cursor)),
+            ))
+            .child(
+                line()
+                    .flex_wrap()
+                    .child(label("MouseHighlighter"))
+                    .child(btn(
+                        cx,
+                        "click-options-btn",
+                        if c.record_highlight {
+                            tr!("On · Adjust", "Вкл. · Настроить")
+                        } else {
+                            tr!("Off · Adjust", "Выкл. · Настроить")
+                        },
+                        I::Settings2,
+                        |s, cx| {
+                            s.click_settings = true;
+                            cx.notify()
+                        },
+                    )),
+            )
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
             .child(self.clipboard_url_options(cx, None))
@@ -2029,6 +2069,7 @@ impl Render for Shell {
                         s.link_settings = false;
                         s.sheet = None;
                         s.pin_settings = false;
+                        s.click_settings = false;
                         s.pin_menu = None;
                         s.new_binding = None;
                         s.new_server = false;
@@ -2062,6 +2103,18 @@ impl Render for Shell {
             )
         }
         nav = nav.child(div().flex_1());
+        if self.highlights.on() && !self.recording.as_ref().is_some_and(|r| r.confirm) {
+            nav = nav.child(
+                tool(
+                    cx,
+                    "click-stop",
+                    tr!("Stop click highlights", "Отключить подсветку кликов"),
+                    I::Focus,
+                    |s, cx| s.capture("MouseHighlighter", None, cx),
+                )
+                .text_color(rgb(ORANGE)),
+            );
+        }
         if self.series.is_some() && self.recording.is_none() {
             nav = nav.child(
                 btn(
@@ -2388,6 +2441,7 @@ impl Render for Shell {
                         s.link_settings = false;
                         s.sheet = None;
                         s.pin_settings = false;
+                        s.click_settings = false;
                         s.response_test = None;
                         s.clear_review(cx);
                         s.new_server = false;

@@ -4,6 +4,7 @@ use image::{Pixel, Rgba, RgbaImage, imageops};
 
 mod preset;
 mod watermark;
+pub(crate) use preset::color;
 pub use preset::selected;
 use std::sync::{Arc, OnceLock};
 #[cfg(test)]

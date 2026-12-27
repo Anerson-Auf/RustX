@@ -242,6 +242,9 @@ pub struct Config {
     pub quality: u8,
     pub delay: u32,
     pub cursor: bool,
+    pub record_cursor: Option<bool>,
+    pub record_highlight: bool,
+    pub highlighter: crate::highlight::Options,
     pub audio: Option<String>,
     pub video_fps: u8,
     pub gif_fps: u8,
@@ -287,6 +290,9 @@ impl Default for Config {
             quality: 90,
             delay: 0,
             cursor: false,
+            record_cursor: None,
+            record_highlight: false,
+            highlighter: Default::default(),
             audio: None,
             video_fps: 30,
             gif_fps: 10,
@@ -1101,6 +1107,25 @@ mod tests {
         assert!(item.as_text(&c));
         assert_eq!(item.remote.as_deref(), Some("hidden.rs"));
         assert!(!c.watches[0].enabled);
+    }
+    #[test]
+    fn highlight_import_preserves_shortcut_defaults() {
+        let app = json!({"DefaultTaskSettings":{"CaptureSettings":{"ShowCursor":false,"ScreenRecordShowCursor":true,"ScreenRecordMouseHighlighter":true},
+            "ToolsSettings":{"MouseHighlighterOptions":{"Radius":25,"Mode":"Circle"}}}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F4"},"TaskSettings":{
+            "Job":"MouseHighlighter","UseDefaultToolsSettings":false,"ToolsSettings":{"MouseHighlighterOptions":{"Radius":40}}
+        }},{"HotkeyInfo":{"Hotkey":"Control, F5"},"TaskSettings":{
+            "Job":"ScreenRecorderGIF","UseDefaultCaptureSettings":false,"CaptureSettings":{"ShowCursor":true,"ScreenRecordShowCursor":false,"ScreenRecordMouseHighlighter":false}
+        }}]});
+        let (cfg, _) = Config::default().merge(vec![app, keys]).unwrap();
+        assert!(cfg.record_highlight && !cfg.cursor && cfg.record_cursor == Some(true));
+        assert_eq!(cfg.keys[0].job, "MouseHighlighter");
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(plan.highlighter.radius, 40);
+        assert!(plan.highlighter.ripple && plan.record_highlight);
+        let plan = cfg.snapshot(Some(&cfg.keys[1]));
+        assert!(!plan.record_highlight && plan.cursor && plan.record_cursor == Some(false));
+        assert!(!plan.highlighter.ripple && plan.highlighter.radius == 25);
     }
     #[test]
     fn live_region_import_keeps_its_own_capture_and_output_settings() {

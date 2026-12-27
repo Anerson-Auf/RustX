@@ -10,6 +10,7 @@ mod editor;
 mod effects;
 mod file_clipboard;
 mod file_rules;
+mod highlight;
 mod history;
 mod hosted;
 mod jobs;
@@ -102,6 +103,8 @@ struct Shell {
     prompt: Option<view::Prompt>,
     pin_menu: Option<config::Binding>,
     pin_settings: bool,
+    click_settings: bool,
+    highlights: highlight::State,
     guide_settings: bool,
     sheet: Option<links::Sheet>,
     last_link: Option<Arc<links::Link>>,
@@ -773,6 +776,9 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
+        if job == "MouseHighlighter" {
+            return self.toggle_highlights(self.config.snapshot(binding).highlighter, cx);
+        }
         if job == "StopUploads" {
             let folders = self.config.watches.iter().any(|r| r.automatic);
             if folders {
@@ -1662,6 +1668,8 @@ fn main() {
                         prompt: None,
                         pin_menu: None,
                         pin_settings: false,
+                        click_settings: false,
+                        highlights: Default::default(),
                         guide_settings: false,
                         sheet: None,
                         last_link: None,

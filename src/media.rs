@@ -253,7 +253,11 @@ impl Recording {
             }
             .to_string(),
             "-draw_mouse",
-            if cfg.cursor { "1" } else { "0" },
+            if cfg.record_cursor.unwrap_or(cfg.cursor) {
+                "1"
+            } else {
+                "0"
+            },
             "-offset_x",
             &rect.x.to_string(),
             "-offset_y",

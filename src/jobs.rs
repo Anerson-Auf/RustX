@@ -41,6 +41,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "PinToScreenCloseAll",
         "ColorPicker",
         "Ruler",
+        "MouseHighlighter",
         "OCR",
         "ScanQR",
         "QRCode",

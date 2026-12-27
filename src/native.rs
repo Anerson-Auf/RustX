@@ -35,6 +35,43 @@ pub fn icon(id: isize) {
         }
     }
 }
+pub fn mouse_buttons() -> [bool; 3] {
+    unsafe {
+        let mut down =
+            [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].map(|key| GetAsyncKeyState(key as i32) < 0);
+        if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            down.swap(0, 1);
+        }
+        down
+    }
+}
+
+// Keep the surface hidden unless Windows accepts all input pass-through flags.
+pub fn click_through(id: isize) -> bool {
+    unsafe {
+        let flags = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        let style = GetWindowLongW(id as _, GWL_EXSTYLE) as u32;
+        SetWindowLongW(id as _, GWL_EXSTYLE, (style | flags) as i32);
+        GetWindowLongW(id as _, GWL_EXSTYLE) as u32 & flags == flags
+            && SetLayeredWindowAttributes(id as _, 0, 255, LWA_ALPHA) != 0
+    }
+}
+pub fn place_highlighter(id: isize, at: (i32, i32), side: i32) -> bool {
+    if cfg!(feature = "visual-tests") {
+        return false;
+    }
+    unsafe {
+        SetWindowPos(
+            id as _,
+            HWND_TOPMOST,
+            at.0 - side / 2,
+            at.1 - side / 2,
+            side,
+            side,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        ) != 0
+    }
+}
 pub fn escape() -> bool {
     unsafe { GetAsyncKeyState(VK_ESCAPE as i32) < 0 }
 }

@@ -227,7 +227,18 @@ impl Shell {
                 1,
                 tr!(" s", " с")
             );
-            toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
+            if video {
+                toggle_flow!(
+                    record_cursor,
+                    tr!("Show pointer in recordings", "Курсор при записи")
+                );
+                toggle_flow!(
+                    record_highlight,
+                    tr!("Click highlights", "Подсветка кликов")
+                );
+            } else {
+                toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
+            }
             if key.job == "RectangleTransparent" {
                 toggle_flow!(
                     guides.monitor_only,

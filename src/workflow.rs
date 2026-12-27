@@ -58,6 +58,9 @@ pub struct Workflow {
     pub region: Option<Remembered>,
     pub delay: Option<u32>,
     pub cursor: Option<bool>,
+    pub record_cursor: Option<bool>,
+    pub record_highlight: Option<bool>,
+    pub highlighter: Option<crate::highlight::Options>,
     pub quick: Option<bool>,
     pub pin_options: Option<crate::region::PinOptions>,
     pub detect_windows: Option<bool>,
@@ -156,6 +159,9 @@ impl Workflow {
                 .map(|q| q.clamp(1, 100) as u8);
         }
         if overrides("UseDefaultToolsSettings") {
+            flow.highlighter = crate::highlight::Options::from_sharex(
+                &task["ToolsSettings"]["MouseHighlighterOptions"],
+            );
             flow.pin_options = crate::region::PinOptions::from_sharex(
                 &task["ToolsSettings"]["PinToScreenOptions"],
             );
@@ -163,6 +169,8 @@ impl Workflow {
         if overrides("UseDefaultCaptureSettings") {
             let c = &task["CaptureSettings"];
             flow.cursor = c["ShowCursor"].as_bool();
+            flow.record_cursor = c["ScreenRecordShowCursor"].as_bool();
+            flow.record_highlight = c["ScreenRecordMouseHighlighter"].as_bool();
             let options = &c["RegionCaptureOptions"];
             flow.quick = options["QuickCapture"].as_bool();
             flow.detect_windows = options["DetectWindows"].as_bool();
@@ -307,7 +315,12 @@ impl Workflow {
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
         }
+        if self.record_cursor.is_some() {
+            cfg.record_cursor = self.record_cursor;
+        }
         assign!(
+            record_highlight,
+            highlighter,
             quality,
             delay,
             cursor,
@@ -372,6 +385,9 @@ impl Config {
             quality: self.quality,
             region: self.region,
             cursor: self.cursor,
+            record_cursor: self.record_cursor,
+            record_highlight: self.record_highlight,
+            highlighter: self.highlighter,
             delay: self.delay,
             quick: self.quick,
             detect_windows: self.detect_windows,

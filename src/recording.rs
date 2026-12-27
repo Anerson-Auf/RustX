@@ -394,6 +394,10 @@ impl Shell {
                                 rec.paused = false;
                                 rec.pending = false;
                                 s.last = Some(area);
+                                s.recording_highlights(
+                                    plan.record_highlight.then_some(plan.highlighter),
+                                    cx,
+                                );
                                 s.message(tr!("Recording in progress", "Идёт запись"), cx)
                             }
                             Event::Tick(seconds) => {
@@ -407,6 +411,7 @@ impl Shell {
                                 if rec.confirm {
                                     native::show(s.window);
                                 }
+                                s.recording_highlights(None, cx);
                                 s.message(tr!("Recording paused", "Запись приостановлена"), cx)
                             }
                             Event::Done(_) => unreachable!(),
@@ -417,6 +422,7 @@ impl Shell {
                     return;
                 }
             };
+            let _ = weak.update(cx, |s, cx| s.recording_highlights(None, cx));
             // Serialize post-capture tasks with other background transfers.
             while weak
                 .update(cx, |s, cx| {

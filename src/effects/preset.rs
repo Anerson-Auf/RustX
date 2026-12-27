@@ -56,7 +56,7 @@ pub(super) fn numbers<const N: usize>(s: &str) -> Option<[u32; N]> {
         .try_into()
         .ok()
 }
-pub(super) fn color(v: &Value) -> Option<[u8; 4]> {
+pub(crate) fn color(v: &Value) -> Option<[u8; 4]> {
     let s = v.as_str()?.trim();
     match s.to_ascii_lowercase().as_str() {
         "transparent" => Some(CLEAR),
@@ -65,6 +65,10 @@ pub(super) fn color(v: &Value) -> Option<[u8; 4]> {
         "red" => Some([255, 0, 0, 255]),
         "green" => Some([0, 128, 0, 255]),
         "blue" => Some([0, 0, 255, 255]),
+        _ if s.starts_with('#') && s.len() == 9 => {
+            let [a, r, g, b] = u32::from_str_radix(&s[1..], 16).ok()?.to_be_bytes();
+            Some(if a == 0 { CLEAR } else { [r, g, b, a] })
+        }
         _ if s.starts_with('#') && s.len() == 7 => {
             let [_, r, g, b] = u32::from_str_radix(&s[1..], 16).ok()?.to_be_bytes();
             Some([r, g, b, 255])
