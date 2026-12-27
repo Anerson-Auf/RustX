@@ -1901,6 +1901,7 @@ impl Shell {
                         I::Settings2,
                         |s, cx| {
                             s.guide_settings = true;
+                            s.guide_button = None;
                             cx.notify()
                         },
                     )),

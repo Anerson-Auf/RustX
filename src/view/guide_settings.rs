@@ -20,6 +20,142 @@ fn control(cx: &Cx, label: &'static str, value: String, adjust: fn(&mut Guides, 
     line().flex_wrap().child(label).child(bar)
 }
 impl Shell {
+    fn mouse_options(&self, cx: &Cx, index: usize, narrow: bool) -> Div {
+        let guides = self.config.guides;
+        let labels = [
+            tr!("Right", "Правая"),
+            tr!("Middle", "Средняя"),
+            tr!("Back · X1", "Назад · X1"),
+            tr!("Forward · X2", "Вперёд · X2"),
+        ];
+        let defaults = [
+            tr!("Cancel", "Отмена"),
+            tr!("Pan", "Сдвиг"),
+            tr!("Disabled", "Отключено"),
+            tr!("Disabled", "Отключено"),
+        ];
+        let mut buttons =
+            col()
+                .gap_1()
+                .flex_shrink_0()
+                .w(if narrow { relative(1.) } else { relative(0.43) });
+        for (i, label) in labels.into_iter().enumerate() {
+            let value = guides.click(i).map_or(defaults[i], region::Click::label);
+            buttons = buttons.child(
+                button(
+                    cx,
+                    ("mouse-button", i),
+                    format!("{label} · {value}"),
+                    move |s, cx| {
+                        s.guide_button = Some(i);
+                        cx.notify()
+                    },
+                )
+                .h(px(38.))
+                .justify_between()
+                .text_color(rgb(TEXT))
+                .when(i == index, |b| {
+                    b.bg(rgb(0x3c271d)).text_color(rgb(0xffac70))
+                })
+                .child(label)
+                .child(
+                    row()
+                        .child(value)
+                        .when(i == index, |b| b.child(icon(I::ChevronRight))),
+                ),
+            );
+        }
+        let mut actions = row().flex_wrap().gap_1();
+        let current = guides.click(index).or(match index {
+            0 => Some(region::Click::CancelCapture),
+            1 => None,
+            _ => Some(region::Click::None),
+        });
+        for (i, action) in (index == 1)
+            .then_some(None)
+            .into_iter()
+            .chain(region::Click::ALL.map(Some))
+            .enumerate()
+        {
+            let name = action.map_or_else(
+                || tr_format!("Default · {}", "По умолчанию · {}", defaults[index]),
+                |a| a.label().to_string(),
+            );
+            actions = actions.child(chip(
+                cx,
+                ("mouse-action", i),
+                name,
+                current == action,
+                move |s, cx| {
+                    s.config.guides.buttons[index] = action;
+                    s.save(cx)
+                },
+            ));
+        }
+        let mut wheel = row().flex_wrap().gap_1();
+        for (i, (value, label)) in [
+            (None, tr!("Canvas zoom", "Масштаб холста")),
+            (Some(false), tr!("Lens size", "Размер лупы")),
+            (Some(true), tr!("Lens zoom", "Масштаб лупы")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            wheel = wheel.child(chip(
+                cx,
+                ("lens-wheel", i),
+                label,
+                guides.wheel_zoom == value,
+                move |s, cx| {
+                    s.config.guides.wheel_zoom = value;
+                    s.save(cx)
+                },
+            ));
+        }
+        let tip = match guides.wheel_zoom {
+            None => tr!(
+                "Ctrl + wheel changes the lens size. Hold Shift as well to zoom the lens.",
+                "Ctrl + колесо меняет размер лупы. Добавьте Shift для изменения масштаба лупы."
+            ),
+            Some(false) => tr!(
+                "Ctrl + wheel zooms the lens.",
+                "Ctrl + колесо меняет масштаб лупы."
+            ),
+            Some(true) => tr!(
+                "Ctrl + wheel changes the lens size.",
+                "Ctrl + колесо меняет размер лупы."
+            ),
+        };
+        col()
+            .flex_shrink_0()
+            .gap_3()
+            .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                "Select a button to change its action during region capture.",
+                "Выберите кнопку, чтобы изменить её действие при захвате области."
+            )))
+            .child(
+                div()
+                    .flex()
+                    .when(narrow, |b| b.flex_col())
+                    .gap_3()
+                    .items_start()
+                    .child(buttons)
+                    .child(actions.when(!narrow, |a| a.flex_1())),
+            )
+            .child(
+                col()
+                    .gap_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(title(tr!(
+                        "Wheel with magnifier",
+                        "Колесо при включённой лупе"
+                    )))
+                    .child(wheel)
+                    .child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tip)),
+            )
+    }
     pub(super) fn guide_settings_view(&self, cx: &Cx, narrow: bool) -> Div {
         let g = self.config.guides;
         let group = |name: &'static str| {
@@ -63,6 +199,13 @@ impl Shell {
             info,
             true
         );
+        if g.info.unwrap_or(true) {
+            setting!(
+                tr!("ShareX pixel format", "Формат пикселя ShareX"),
+                custom_info,
+                false
+            );
+        }
         let lens = body;
         body = group(tr!("Selection", "Выделение"));
         setting!(
@@ -100,7 +243,9 @@ impl Shell {
                 "Каждое выделение добавляет область. Завершите через Enter."
             )))
         }
-        let content = if narrow {
+        let content = if let Some(i) = self.guide_button {
+            self.mouse_options(cx, i, narrow)
+        } else if narrow {
             col().gap_4().child(lens).child(body)
         } else {
             div()
@@ -126,7 +271,32 @@ impl Shell {
                             s.message("", cx)
                         },
                     ))
-                    .child(title(tr!("Region capture", "Захват области"))),
+                    .flex_wrap()
+                    .child(title(tr!("Region capture", "Захват области")))
+                    .child(div().flex_1())
+                    .child(
+                        row()
+                            .child(chip(
+                                cx,
+                                "guide-general",
+                                tr!("Guides", "Ориентиры"),
+                                self.guide_button.is_none(),
+                                |s, cx| {
+                                    s.guide_button = None;
+                                    cx.notify()
+                                },
+                            ))
+                            .child(chip(
+                                cx,
+                                "guide-mouse",
+                                tr!("Mouse", "Мышь"),
+                                self.guide_button.is_some(),
+                                |s, cx| {
+                                    s.guide_button.get_or_insert(0);
+                                    cx.notify()
+                                },
+                            )),
+                    ),
             )
             .child(content.flex_1().id("guide-settings").overflow_y_scroll())
     }

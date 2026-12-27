@@ -103,11 +103,18 @@ The same section supplies the following [region capture](https://getsharex.com/d
 | --- | --- |
 | `ShowMagnifier`, `UseSquareMagnifier`, `MagnifierSize`, `MagnifierPixelCount` | Round or square lens, 50–500 physical pixels across. The grid uses an odd number of samples from 3 to 35 and shrinks to fit small lenses |
 | `ShowInfo`, `ShowCenterCrosshair`, `ShowScreenCrosshair` | Coordinates and HEX color, a highlighted center pixel and guides on the current monitor |
+| `UseCustomInfoText`, `CustomInfoText` | Pixel information below the lens. Templates accept up to 256 UTF-8 bytes. The preview shows the first six lines and shortens wide lines |
 | `DimAllExceptSelection`, `BackgroundDimStrength` | Dim before drawing and adjust shading outside the rectangle from 0 to 100% |
 | `ActiveMonitorMode` | Freeze only the display under the pointer when starting an interactive capture. Space is limited to that display. Saved rectangles keep their original coordinates |
 | `MultiRegionMode` | Each new region joins the current screenshot. Quick capture waits for Enter. Recording, scrolling and timed captures still require a single rectangle |
+| `RegionCaptureActionRightClick`, `RegionCaptureActionMiddleClick`, `RegionCaptureActionX1Click`, `RegionCaptureActionX2Click` | Right, middle, back and forward buttons in frozen region capture. Each button inherits separately. Explicit `None` disables the button |
+| `MagnifierScrollAction` | Resize the lens or adjust its zoom. Ctrl switches between the two while the lens is visible. Shift + wheel still resizes pasted pictures |
 
-Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. RustX uses its own toolbar, information layout and mouse controls. Custom ShareX info templates, region toolbar layouts and mouse mappings are skipped.
+Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. ShareX region toolbar layouts are skipped.
+
+**ShareX pixel format** uses your imported template or the default three-line layout. Try `$x, $y$n#$HEX $name` in ShareX for coordinates, a line break, the color code and the closest named color. RustX reads RGB channels (`$r`, `$r255`, `$r1{3}`, `$rhex`, `$rHEX` and their green and blue equivalents), `$hex`, `$HEX` and CMYK percentages (`$c100`, `$m100`, `$y100`, `$k100`). Decimal values use a period. While a redaction is rendering, unavailable colors display as a dash.
+
+**Mouse** accepts ShareX action names or ordinals 0–8. Assign a button to cancel, remove the shape under the pointer, remove or cancel, switch between selection and annotation, or capture the full screen, current monitor, last region or current selection. The last region must fit inside the frozen desktop. A previously annotated or shaped region reopens for review so you can restore redactions. Recordings still wait for Enter. Live region, file editing, color picking and measuring keep their own button controls.
 
 `PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
 

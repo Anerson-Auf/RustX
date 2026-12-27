@@ -20,15 +20,23 @@
 
 **Line up the edges.** In region capture, the magnifier shows the pixel under the pointer, its screen coordinates and its HEX color. Use the arrow keys to move one pixel at a time. Hold Shift to move ten. F3 toggles the magnifier and F4 toggles the screen crosshair.
 
+**Use the side buttons.** In **Settings → Region capture → Options → Mouse**, assign X1 to **Switch tools** and X2 to **Capture selection**. Draw an ellipse, press X1 to switch to the arrow tool, mark a detail and press X2 to finish. RustX also imports mouse assignments from ShareX.
+
 <details><summary>View the magnifier and region settings</summary>
 
 <img src="docs/readme/lens.png" width="100%" alt="Pixel grid beside the capture pointer with screen coordinates and the current color">
 
-Hold Ctrl and scroll to resize the lens. Add Shift to change how many pixels it shows. These adjustments last for the current capture. Choose **Settings → Region capture → Options** to change the defaults.
+By default, hold Ctrl and scroll to resize the lens. Add Shift to change how many pixels it shows. These adjustments last for the current capture. Choose **Settings → Region capture → Options** to change the defaults.
 
 <img src="docs/readme/guides.png" width="100%" alt="Region capture settings for the lens, crosshair, dimming and active monitor">
 
+Enable **ShareX pixel format** to show coordinates, RGB and HEX together or use your [imported pixel template](docs/sharex.md).
+
 If you usually work on one display, enable **Capture only the active monitor**. RustX freezes just the display under the pointer and allocates a smaller frame on multi-monitor desktops. Enable **Select multiple regions** to add regions without holding Ctrl. Press Enter to finish.
+
+<img src="docs/readme/mouse.png" width="100%" alt="Right, middle and side button assignments and wheel controls">
+
+**Remove or cancel** removes the annotation or region under the pointer. Clicking empty space cancels the capture. If you reassign the middle button, use **J** to pan.
 
 </details>
 
