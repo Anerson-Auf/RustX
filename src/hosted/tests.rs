@@ -50,6 +50,156 @@ fn local() -> (TcpListener, String) {
 }
 
 #[test]
+fn public_key_providers_send_the_expected_form_and_keep_deletion_separate() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("original.png");
+    std::fs::write(&path, "demo picture").unwrap();
+    let client = Client::builder().no_proxy().build().unwrap();
+    for host in [PublicHost::ImgFish, PublicHost::Vgyme] {
+        let cfg = json!({"ImgFishSettings":{"FileIDLength":19,"APIKey":"demo-secret"},"VgymeUserKey":"demo-secret"});
+        let mut p = host.profile(&cfg);
+        assert_eq!(p.endpoint().unwrap().as_str(), host.default_url());
+        p.0["Other"] = "private".into();
+        let template = host.template(&p);
+        assert!(host.needs_key(&template) && !template.json().contains("private"));
+        assert!(!template.json().contains("demo-secret"));
+        for anonymous in [false, true] {
+            p.0["Anonymous"] = anonymous.into();
+            let (socket, base) = local();
+            let reply = match host {
+                PublicHost::ImgFish => {
+                    json!({"link":"https://files.invalid/demo","destroy":"https://files.invalid/delete"})
+                }
+                _ => {
+                    json!({"error":false,"image":"https://files.invalid/demo","url":"https://files.invalid/page","delete":"https://files.invalid/delete"})
+                }
+            };
+            let server = mock(socket, vec![reply.to_string()]);
+            let file = Content::new(Source::File(&path, Some("demo.png"))).unwrap();
+            let answer = host
+                .send(&client, &p, Url::parse(&base).unwrap(), file)
+                .unwrap();
+            assert_eq!(answer.url, "https://files.invalid/demo");
+            assert_eq!(
+                answer.related.deletion.as_deref(),
+                Some("https://files.invalid/delete")
+            );
+            let request = server.join().unwrap().remove(0);
+            assert!(
+                request.contains("name=\"file\"; filename=\"demo.png\"")
+                    && request.contains("demo picture")
+            );
+            assert!(!request.contains("original.png"));
+            assert_eq!(request.contains("demo-secret"), !anonymous);
+            if host == PublicHost::ImgFish {
+                assert!(request.contains("name=\"length\"\r\n\r\n19\r\n"));
+                assert_eq!(
+                    request
+                        .to_ascii_lowercase()
+                        .contains("x-api-key: demo-secret"),
+                    !anonymous
+                );
+            } else {
+                assert_eq!(
+                    request.contains("name=\"userkey\"\r\n\r\ndemo-secret"),
+                    !anonymous
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn protected_keys_do_not_silently_switch_to_anonymous_upload() {
+    for host in [PublicHost::ImgFish, PublicHost::Vgyme] {
+        let mut p=host.profile(&json!({"ImgFishSettings":{"APIKey":"$DPAPIEncrypted$abc"},"VgymeUserKey":"$DPAPIEncrypted$abc"}));
+        assert!(!p.json().contains("abc"));
+        assert!(host.needs_key(&p));
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("demo.png");
+        std::fs::write(&path, "local only").unwrap();
+        let (socket, base) = local();
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        let file = Content::new(Source::File(&path, None)).unwrap();
+        assert!(
+            host.send(&client, &p, Url::parse(&base).unwrap(), file)
+                .is_err()
+        );
+        socket.set_nonblocking(true).unwrap();
+        assert_eq!(
+            socket.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        p.0["Server"] = "https://example.invalid/other".into();
+        assert!(p.validate().is_err());
+    }
+}
+
+#[test]
+fn anonymous_file_hosts_stream_text_and_parse_plain_or_json_links() {
+    for (host, reply) in [
+        (PublicHost::Uguu, "https://cdn.invalid/file\n"),
+        (
+            PublicHost::Uguu,
+            r#"{"success":true,"files":[{"url":"https://cdn.invalid/file"}]}"#,
+        ),
+        (PublicHost::Transfersh, "https://cdn.invalid/file\r\n"),
+    ] {
+        let (socket, base) = local();
+        let server = mock(socket, vec![reply.into()]);
+        let mut p = host.profile(&Value::Null);
+        if host == PublicHost::Transfersh {
+            p.0["Server"] = base.into();
+            p.0["MaxDownloads"] = 4.into();
+            p.0["MaxDays"] = 3.into();
+        } else {
+            p.0["Server"] = format!("{base}/upload.php?output=text").into();
+        }
+        let sent = upload::send(&p, Source::Text("demo text", Some("draft.txt"))).unwrap();
+        assert_eq!(sent.url, "https://cdn.invalid/file");
+        let request = server.join().unwrap().remove(0).to_ascii_lowercase();
+        assert!(request.contains("demo text") && request.contains("filename=\"draft.txt\""));
+        if host == PublicHost::Transfersh {
+            assert!(request.contains("max-downloads: 4") && request.contains("max-days: 3"));
+            assert!(request.contains("name=\"file\""));
+        } else {
+            assert!(request.starts_with("post /upload.php?output=text "));
+            assert!(request.contains("name=\"files[]\""));
+        }
+    }
+}
+
+#[test]
+fn anonymous_hosts_reject_malformed_links_and_unsafe_servers() {
+    let mut profile = PublicHost::Transfersh.profile(&Value::Null);
+    for bad in [
+        "http://example.org",
+        "https://user:token@example.org",
+        "https://example.org/?key=abcd",
+    ] {
+        profile.0["Server"] = bad.into();
+        assert!(profile.validate().is_err());
+    }
+    for reply in [
+        "https://a.invalid/1\nhttps://b.invalid/2",
+        "file:///D:/private",
+        "not a URL",
+    ] {
+        let (socket, base) = local();
+        let server = mock(socket, vec![reply.to_owned()]);
+        profile.0["Server"] = base.into();
+        assert!(upload::send(&profile, Source::Text("demo", None)).is_err());
+        server.join().unwrap();
+    }
+    profile.0["MaxDays"] = 0.into();
+    assert!(profile.validate().is_err());
+}
+
+#[test]
 fn mock_waits_for_a_split_request_body() {
     let (listener, _) = local();
     let address = listener.local_addr().unwrap();

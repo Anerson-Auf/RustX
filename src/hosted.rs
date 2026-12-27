@@ -12,9 +12,12 @@ use serde_json::{Value, json};
 use std::io::Read;
 
 mod media;
+mod public;
+pub use public::PublicHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hosted {
+    Public(PublicHost),
     Immich,
     Plik,
     OwnCloud,
@@ -44,6 +47,7 @@ fn credential(value: &Value) -> &str {
 impl Hosted {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Public(host) => host.key(),
             Self::OwnCloud => "OwnCloud",
             Self::Seafile => "Seafile",
             Self::Chevereto => "Chevereto",
@@ -61,10 +65,12 @@ impl Hosted {
         PROVIDERS
             .into_iter()
             .find(|provider| provider.name() == p.field("RustXService"))
+            .or_else(|| PublicHost::of(p).map(Self::Public))
     }
 
     pub fn accepts(self, kind: &str) -> bool {
         match self {
+            Self::Public(host) => host.accepts(kind),
             Self::Hastebin => kind == "text",
             Self::Chevereto => kind == "img",
             Self::Immich => matches!(kind, "img" | "file"),
@@ -74,6 +80,7 @@ impl Hosted {
 
     pub fn label(self, p: &Profile) -> &'static str {
         match self {
+            Self::Public(host) => host.label(p),
             Self::Seafile if p.0["Encrypted"] == true => tr!(
                 "Encrypted library unsupported",
                 "Шифрованная библиотека не поддерживается"
@@ -122,6 +129,7 @@ impl Hosted {
 
     fn server(self, v: &Value) -> &str {
         let field = match self {
+            Self::Public(_) => return "",
             Self::OwnCloud => &v["OwnCloudHost"],
             Self::Seafile => &v["SeafileAPIURL"],
             Self::Chevereto => &v["CheveretoUploader"]["UploadURL"],
@@ -135,6 +143,8 @@ impl Hosted {
 
     pub fn config(v: &Value) -> bool {
         PROVIDERS.iter().any(|p| !p.server(v).is_empty())
+            || v.get("VgymeUserKey").is_some()
+            || v.get("ImgFishSettings").is_some()
     }
 
     pub fn accounts(v: &Value, defaults: &Value) -> impl Iterator<Item = (Self, Profile)> {
@@ -145,6 +155,7 @@ impl Hosted {
             if kind==Self::Hastebin && server.trim_end_matches('/')=="https://hastebin.com"
                 && defaults["TextDestination"]!="Hastebin" {return None;}
             let mut profile=match kind {
+                Self::Public(_) => return None,
                 Self::OwnCloud=>json!({
                     "Username":v["OwnCloudUsername"],"Password":credential(&v["OwnCloudPassword"]),
                     "Folder":v["OwnCloudPath"],"Share":v["OwnCloudCreateShare"]==true,
@@ -179,6 +190,7 @@ impl Hosted {
 
     pub fn endpoint(self, p: &Profile) -> Result<Url> {
         let flags: &[&str] = match self {
+            Self::Public(host) => return host.endpoint(p),
             Self::Immich => &["Share", "ShowMetadata", "AllowDownload"],
             Self::Plik => {
                 media::plik_ttl(&p.0)?;
@@ -214,6 +226,7 @@ impl Hosted {
         let file = Content::new(source)?;
         let mut related = Related::default();
         let link = match self {
+            Self::Public(host) => return host.send(client, p, base, file),
             Self::OwnCloud => own_cloud(client, p, base, file)?,
             Self::Seafile => seafile(client, p, base, file)?,
             Self::Immich => media::immich(client, p, base, file)?,

@@ -123,6 +123,73 @@ mod tests {
     };
 
     #[test]
+    fn public_hosts_preserve_default_and_override_routes_without_leaking_keys() {
+        let prefs = json!({"Version":"22.5.0","DefaultTaskSettings":{
+            "ImageDestination":5,"FileDestination":18,"TextDestination":11,"TextFileDestination":20}});
+        let hotkeys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{
+            "Job":"RectangleRegion","UseDefaultDestinations":false,"ImageDestination":"FileUploader",
+            "ImageFileDestination":"ImgFish","FileDestination":"Transfersh"
+        }}]});
+        let raw = json!({"VgymeUserKey":"$DPAPIEncrypted$secret","ImgFishSettings":{"FileIDLength":22,"APIKey":"demo"}});
+        let (cfg, report) = Config::default().merge(vec![hotkeys, raw, prefs]).unwrap();
+        let service = |i: Option<usize>| cfg.profiles[i.unwrap()].field("RustXService");
+        assert_eq!(
+            [cfg.image, cfg.file, cfg.text].map(service),
+            ["Vgyme", "ImgFish", "Uguu"]
+        );
+        assert_eq!(cfg.profiles.len(), 4);
+        assert!(!cfg.auto && !report.contains("secret") && !report.contains("demo"));
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(
+            [plan.image, plan.file, plan.text].map(service),
+            ["ImgFish", "Transfersh", "Uguu"]
+        );
+        let image = &cfg.profiles[cfg.image.unwrap()];
+        assert_eq!(image.0["Anonymous"], false);
+        assert!(
+            image.field("APIKey").is_empty() && !image.supports("file") && !image.supports("text")
+        );
+        let file = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(file.0["FileIDLength"], 22);
+        assert_eq!(file.field("APIKey"), "demo");
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("imgfish.json");
+        file.export(&path).unwrap();
+        let (restored, _) = Config::default().import(&path).unwrap();
+        assert_eq!(restored.profiles[0].0, file.0);
+    }
+
+    #[test]
+    fn public_hosts_skip_factory_settings_and_support_standalone_shortcuts() {
+        let raw = json!({"VgymeUserKey":"","ImgFishSettings":{"FileIDLength":8,"APIKey":""}});
+        let (cfg, _) = Config::default().merge(vec![raw.clone()]).unwrap();
+        assert!(cfg.profiles.is_empty());
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{
+            "Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"FileUploader","TextFileDestination":"Uguu"
+        }}]});
+        let (cfg, _) = Config::default().merge(vec![keys]).unwrap();
+        assert_eq!(cfg.keys[0].profile, Some(0));
+        assert_eq!(cfg.profiles[0].field("RustXService"), "Uguu");
+        let prefs =
+            json!({"DefaultTaskSettings":{"ImageDestination":"Vgyme","FileDestination":"ImgFish"}});
+        let (cfg, _) = Config::default().merge(vec![prefs.clone()]).unwrap();
+        assert!(cfg.profiles.iter().all(|p| p.0["Anonymous"] == false));
+        let (cfg, _) = Config::default().merge(vec![raw, prefs]).unwrap();
+        assert_eq!(cfg.profiles.len(), 2);
+        assert!(cfg.profiles.iter().all(|p| p.0["Anonymous"] == true));
+    }
+
+    #[test]
+    fn invalid_imgfish_length_does_not_fall_back_to_another_account() {
+        let prefs = json!({"DefaultTaskSettings":{"FileDestination":"ImgFish"}});
+        let raw = json!({"ImgFishSettings":{"FileIDLength":33},"CustomUploadersList":[{"RequestURL":"https://other.invalid"}]});
+        let (cfg, _) = Config::default().merge(vec![raw, prefs]).unwrap();
+        assert_eq!(cfg.file, None);
+        assert!(cfg.strict_routes[1]);
+        assert_eq!(cfg.profiles.len(), 1);
+    }
+
+    #[test]
     fn numeric_sxcu_flags_survive_export_without_enabling_other_upload_types() {
         for (flags, expected) in [
             (json!(1), [true, false, false, false]),

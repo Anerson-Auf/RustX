@@ -1,6 +1,6 @@
 mod destinations;
 use crate::cloud::Service;
-use crate::hosted::Hosted;
+use crate::hosted::{Hosted, PublicHost};
 use crate::shorteners::{self, Shortener};
 use crate::storage::Storage;
 use crate::workflow::LinkRoute;
@@ -593,7 +593,7 @@ impl Destinations {
             } else {
                 defaults
             };
-            accounts.and_then(|v| self.resolve(v, source, task, kind))
+            self.resolve(accounts.unwrap_or(&Value::Null), source, task, kind)
         }))
     }
 }
@@ -897,18 +897,58 @@ impl Config {
                     .any(|k| v.get(k).is_some()))
         });
         let raw = accounts.unwrap_or(&Value::Null);
+        let task_overrides = || {
+            docs.iter()
+                .filter(|doc| doc.get("RequestURL").is_none() && doc.get("RustXService").is_none())
+                .filter_map(|doc| doc["Hotkeys"].as_array())
+                .flatten()
+                .map(|v| &v["TaskSettings"])
+                .filter(|t| t["UseDefaultDestinations"] == false)
+        };
+        // These hosts can be selected in a task even without an uploader file.
+        // Ignore factory settings unless the host is selected or configured.
+        for host in PublicHost::ALL {
+            let selected = ["Image", "File", "Text"].map(|kind| host.selected(defaults, kind));
+            let used = selected.contains(&true)
+                || task_overrides().any(|t| {
+                    ["Image", "File", "Text"]
+                        .iter()
+                        .any(|kind| host.selected(t, kind))
+                });
+            if !used && !host.configured(raw) {
+                continue;
+            }
+            let account = host.profile(raw);
+            let needs_key = host.needs_key(&account);
+            let index = match self.add(account) {
+                Ok(i) => {
+                    missing_tokens += usize::from(needs_key);
+                    destinations.cloud.insert(host.key(), i);
+                    Some(i)
+                }
+                Err(_) => {
+                    invalid_profiles += 1;
+                    skipped += 1;
+                    None
+                }
+            };
+            for (slot, (route, kind)) in [
+                (&mut self.image, "img"),
+                (&mut self.file, "file"),
+                (&mut self.text, "text"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if selected[slot] {
+                    *route = index.filter(|_| host.accepts(kind));
+                    self.strict_routes[slot] = true;
+                }
+            }
+        }
         for provider in shorteners::ALL {
             let selected = |task: &Value| task["URLShortenerDestination"] == provider.key();
-            let used = selected(defaults)
-                || docs
-                    .iter()
-                    .filter(|doc| {
-                        doc.get("RequestURL").is_none() && doc.get("RustXService").is_none()
-                    })
-                    .filter_map(|doc| doc["Hotkeys"].as_array())
-                    .flatten()
-                    .map(|v| &v["TaskSettings"])
-                    .any(|t| t["UseDefaultDestinations"] == false && selected(t));
+            let used = selected(defaults) || task_overrides().any(selected);
             if provider.configured(raw) || used {
                 if matches!(
                     provider,

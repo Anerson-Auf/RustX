@@ -1,0 +1,257 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PublicHost {
+    ImgFish,
+    Vgyme,
+    Uguu,
+    Transfersh,
+}
+
+impl PublicHost {
+    pub const ALL: [Self; 4] = [Self::ImgFish, Self::Vgyme, Self::Uguu, Self::Transfersh];
+
+    pub fn of(p: &Profile) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|h| p.0.get("RequestURL").is_none() && p.field("RustXService") == h.key())
+    }
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ImgFish => "ImgFish",
+            Self::Vgyme => "Vgyme",
+            Self::Uguu => "Uguu",
+            Self::Transfersh => "Transfersh",
+        }
+    }
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Vgyme => "vgy.me",
+            Self::Transfersh => "transfer.sh",
+            _ => self.key(),
+        }
+    }
+    pub fn default_url(self) -> &'static str {
+        match self {
+            Self::ImgFish => "https://img.fish/up",
+            Self::Vgyme => "https://vgy.me/upload",
+            Self::Uguu => "https://uguu.se/upload.php?output=text",
+            Self::Transfersh => "https://transfer.sh/",
+        }
+    }
+    pub fn accepts(self, kind: &str) -> bool {
+        kind == "img" || self != Self::Vgyme && matches!(kind, "file" | "text")
+    }
+    pub fn selected(self, task: &Value, kind: &str) -> bool {
+        let target = &task[format!("{kind}Destination")];
+        target == self.key()
+            || target == "FileUploader" && task[format!("{kind}FileDestination")] == self.key()
+    }
+    pub fn has_key(self) -> bool {
+        matches!(self, Self::ImgFish | Self::Vgyme)
+    }
+    fn raw_key(self, v: &Value) -> &Value {
+        match self {
+            Self::ImgFish => &v["ImgFishSettings"]["APIKey"],
+            Self::Vgyme => &v["VgymeUserKey"],
+            _ => &Value::Null,
+        }
+    }
+    pub fn configured(self, v: &Value) -> bool {
+        self.raw_key(v)
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+            || self == Self::ImgFish
+                && v["ImgFishSettings"]
+                    .get("FileIDLength")
+                    .is_some_and(|n| n != 8)
+    }
+    pub fn profile(self, v: &Value) -> Profile {
+        let mut p = json!({"Name":self.title(), "RustXService":self.key()});
+        if self.has_key() {
+            let raw = self.raw_key(v);
+            p["APIKey"] = credential(raw).trim().into();
+            // A missing uploader file and an explicitly empty key are different.
+            p["Anonymous"] = raw.as_str().is_some_and(|s| s.trim().is_empty()).into();
+            if self == Self::ImgFish {
+                p["FileIDLength"] = v["ImgFishSettings"]
+                    .get("FileIDLength")
+                    .cloned()
+                    .unwrap_or_else(|| 8.into());
+            }
+        } else {
+            p["Server"] = self.default_url().into();
+        }
+        Profile(p)
+    }
+    pub fn needs_key(self, p: &Profile) -> bool {
+        self.has_key() && p.0["Anonymous"] != true && credential(&p.0["APIKey"]).trim().is_empty()
+    }
+    pub fn template(self, p: &Profile) -> Profile {
+        let mut template = self.profile(&Value::Null);
+        for key in [
+            "Name",
+            "Anonymous",
+            "FileIDLength",
+            "Server",
+            "MaxDays",
+            "MaxDownloads",
+        ] {
+            if let Some(value) = p.0.get(key) {
+                template.0[key] = value.clone();
+            }
+        }
+        template
+    }
+    pub fn label(self, p: &Profile) -> &'static str {
+        if self.needs_key(p) {
+            tr!("Enter API key", "Нужен API-ключ")
+        } else if self.has_key() && p.0["Anonymous"] == true {
+            tr!("Anonymous · public link", "Анонимно · публичная ссылка")
+        } else {
+            tr!("Public link", "Публичная ссылка")
+        }
+    }
+    pub fn endpoint(self, p: &Profile) -> Result<Url> {
+        if self.has_key() {
+            ensure!(
+                p.0.get("Anonymous").is_none_or(Value::is_boolean),
+                bad_url()
+            );
+            ensure!(
+                p.0.get("Server").is_none_or(|s| s == self.default_url()),
+                bad_url()
+            );
+            if self == Self::ImgFish {
+                ensure!(
+                    p.0["FileIDLength"]
+                        .as_u64()
+                        .is_some_and(|n| (8..=32).contains(&n)),
+                    tr!("Use an ID length of 8 to 32", "Длина ID от 8 до 32")
+                );
+            }
+            return web(self.default_url());
+        }
+        let url = web(p.field("Server"))?;
+        ensure!(
+            url.scheme() == "https" || matches!(url.host_str(), Some("127.0.0.1" | "[::1]")),
+            tr!("Use HTTPS for this server", "Для этого сервера нужен HTTPS")
+        );
+        ensure!(
+            url.query().is_none() || self == Self::Uguu && url.query() == Some("output=text"),
+            bad_url()
+        );
+        if self == Self::Transfersh {
+            for key in ["MaxDays", "MaxDownloads"] {
+                if let Some(value) = p.0.get(key) {
+                    ensure!(
+                        value.as_u64().is_some_and(|n| (1..=99999).contains(&n)),
+                        tr!(
+                            "Use 1–99999 or leave the limit blank",
+                            "Укажите 1–99999 или оставьте поле пустым"
+                        )
+                    );
+                }
+            }
+        }
+        Ok(url)
+    }
+
+    pub(super) fn send(
+        self,
+        client: &Client,
+        p: &Profile,
+        base: Url,
+        file: Content,
+    ) -> Result<Uploaded> {
+        let mut request = client.post(base);
+        let mut form = multipart::Form::new();
+        let name = match self {
+            Self::ImgFish => {
+                request = request.header("Accept", "application/json");
+                if p.0["Anonymous"] != true {
+                    request = request.header("x-api-key", secret(p, "APIKey")?);
+                }
+                form = form.text(
+                    "length",
+                    p.0["FileIDLength"].as_u64().context(bad_url())?.to_string(),
+                );
+                "file"
+            }
+            Self::Vgyme => {
+                ensure!(
+                    file.mime.starts_with("image/"),
+                    tr!("Choose an image", "Выберите изображение")
+                );
+                if p.0["Anonymous"] != true {
+                    form = form.text("userkey", secret(p, "APIKey")?.to_owned());
+                }
+                "file"
+            }
+            Self::Uguu => "files[]",
+            Self::Transfersh => {
+                for (key, header) in [("MaxDays", "Max-Days"), ("MaxDownloads", "Max-Downloads")] {
+                    if let Some(n) = p.0[key].as_u64() {
+                        request = request.header(header, n);
+                    }
+                }
+                "file"
+            }
+        };
+        let request = request.multipart(form.part(name, part(file)?));
+        let (url, deletion) = match self {
+            Self::ImgFish | Self::Vgyme => {
+                let v = json_response(request)?;
+                let (link, delete) = if self == Self::ImgFish {
+                    ensure!(v["error"].is_null() || v["error"] == "", bad_reply());
+                    (&v["link"], &v["destroy"])
+                } else {
+                    ensure!(v.get("error").unwrap_or(&v["Error"]) == false, bad_reply());
+                    (
+                        v.get("image").unwrap_or(&v["Image"]),
+                        v.get("delete").unwrap_or(&v["Delete"]),
+                    )
+                };
+                (
+                    public_url(link.as_str().context(bad_reply())?)?,
+                    delete.as_str().and_then(|s| public_url(s).ok()),
+                )
+            }
+            Self::Transfersh | Self::Uguu => {
+                let reply = response(request)?;
+                let deletion = reply
+                    .headers()
+                    .get("X-Url-Delete")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| public_url(s).ok());
+                let mut bytes = vec![];
+                reply.take(65537).read_to_end(&mut bytes)?;
+                ensure!(bytes.len() <= 65536, bad_reply());
+                let raw = std::str::from_utf8(&bytes).context(bad_reply())?.trim();
+                let url = if self == Self::Uguu && raw.starts_with('{') {
+                    let v: Value = serde_json::from_str(raw).context(bad_reply())?;
+                    ensure!(v["success"] == true, bad_reply());
+                    public_url(v["files"][0]["url"].as_str().context(bad_reply())?)?
+                } else {
+                    public_url(raw)?
+                };
+                (url, deletion)
+            }
+        };
+        Ok(Uploaded {
+            url,
+            related: Related {
+                deletion,
+                ..Related::default()
+            },
+        })
+    }
+}
+
+fn public_url(raw: &str) -> Result<String> {
+    ensure!(
+        !raw.chars().any(|c| c.is_whitespace() || c.is_control()),
+        bad_reply()
+    );
+    Ok(link_url(raw)?.into())
+}
