@@ -3,6 +3,8 @@ mod effects_panel;
 mod guides;
 pub use guides::Guides;
 mod interaction;
+mod pictures;
+use pictures::Placement;
 mod mouse;
 mod pixel_info;
 pub use mouse::Click;
@@ -174,6 +176,7 @@ struct Selection {
     hint: String,
     generation: u64,
     repainting: bool,
+    picture_dirty: bool,
     preview_bounds: Option<Rect>,
     bottom: bool,
     typing: bool,
@@ -248,6 +251,10 @@ impl Input {
         })
     }
     pub(crate) fn decode(self) -> anyhow::Result<image::RgbaImage> {
+        self.decode_frame(false)
+    }
+    fn decode_frame(self, orient: bool) -> anyhow::Result<image::RgbaImage> {
+        use image::ImageDecoder;
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(16384);
         limits.max_image_height = Some(16384);
@@ -275,7 +282,24 @@ impl Input {
                 );
                 let mut reader = image::ImageReader::open(path)?;
                 reader.limits(limits);
-                reader.decode()?
+                let mut decoder = reader.into_decoder()?;
+                anyhow::ensure!(
+                    decoder.dimensions() == (w, h),
+                    tr!(
+                        "File changed while reading",
+                        "Файл изменился во время чтения"
+                    )
+                );
+                let rotation = if orient {
+                    decoder.orientation().ok()
+                } else {
+                    None
+                };
+                let mut frame = image::DynamicImage::from_decoder(decoder)?;
+                if let Some(rotation) = rotation {
+                    frame.apply_orientation(rotation);
+                }
+                frame
             }
             Self::Clipboard(bytes) => {
                 anyhow::ensure!(
@@ -447,6 +471,7 @@ pub fn select(
                             },
                             generation: 0,
                             repainting: false,
+                            picture_dirty: false,
                             preview_bounds: None,
                             bottom: false,
                             typing: false,
@@ -511,6 +536,7 @@ pub fn select(
                         {"Id":"RegionEllipse","Hotkey":"E"},
                         {"Id":"Arrow","Hotkey":"A","BeginGroup":true,"SpacerWidth":6},
                         {"Id":"Pixelate","Hotkey":"P"},
+                        {"Id":"Image","Hotkey":"I"},
                         {"Id":"Select","Hotkey":"V","BeginGroup":true},
                         {"Id":"Rectangle","IsVisible":false,"Hotkey":"R"}
                     ]});
@@ -519,6 +545,8 @@ pub fn select(
                     s.guides.custom_size=Some(true);
                     s.guides.button_size=Some(38);
                     s.key(&press("f6"),w,cx);
+                    s.key(&press("i"),w,cx);
+                    assert!(s.tool==Tool::Picture && s.done.is_empty());
                     s.key(&press("r"),w,cx);
                     assert!(s.tool==Tool::Box);
                     s.key(&press("v"),w,cx);
@@ -714,6 +742,66 @@ pub fn select(
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/layer.png").unwrap();
             })?;
+            let target = _selection.update(cx, |s,_| {
+                if s.desktop.h > 800 { Rect{x:255,y:570,w:96,h:96} }
+                else if s.desktop.w < 700 { Rect{x:214,y:260,w:40,h:40} }
+                else { Rect{x:318,y:252,w:96,h:96} }
+            });
+            let start=Rect{x:430,y:155,..target};
+            _selection.update(cx, |s,cx|{
+                s.load_picture(Input::File("assets/icon.png".into()),Placement::Frame(start),cx);
+                assert!(s.loading);
+            });
+            for _ in 0..120 {
+                if !_selection.update(cx, |s,_| s.loading || s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _selection.update(cx,|s,cx|{
+                assert!(!s.loading && !s.repainting);
+                assert_eq!(s.selection_index(),Some(3));
+                assert!(s.scene.marks[3].tool==Tool::Picture);
+                assert_eq!(s.scene.marks[3].bounds(),start);
+                assert!(s.select_object((start.x+16,start.y+16),4,&MouseDownEvent::default(),cx));
+                s.move_to((400,240),Modifiers::default(),cx);
+                s.move_to((target.x+16,target.y+16),Modifiers::default(),cx);
+                assert!(s.picture_dirty);
+                assert_eq!(s.scene.marks[3].bounds(),target);
+                let drag=s.drag.take().unwrap();
+                s.record_transform(&drag);
+                s.hint.clear();
+            });
+            for _ in 0..120 {
+                if !_selection.update(cx, |s,_| s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx, |_,w,cx|{
+                _selection.update(cx, |s,_|{
+                    assert!(!s.repainting);
+                    let (bounds, image) = s.scene.preview();
+                    assert_eq!(s.preview_bounds,Some(bounds));
+                    assert!(s.preview.as_ref().unwrap().as_bytes(0).unwrap()==image.as_bytes(0).unwrap());
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/picture-layer.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.undo(false,cx);
+                    assert_eq!(s.scene.marks[3].bounds(),start);
+                    s.undo(false,cx);
+                    assert_eq!(s.scene.marks.len(),3);
+                    s.drop_picture(&["assets/icon.png".into()],(240,190),cx);
+                    assert!(s.loading);
+                    s.key(&KeyDownEvent{keystroke:Keystroke::parse("escape").unwrap(),is_held:false,prefer_character_input:false},w,cx);
+                });
+            })?;
+            for _ in 0..120 {
+                if !_selection.update(cx, |s,_| s.loading || s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _selection.update(cx,|s,_|{
+                assert!(!s.loading && !s.repainting);
+                assert_eq!(s.scene.marks.len(),3);
+                s.history=History::default();
+            });
             _selection.update(cx, |s, cx| {
                 let before=s.scene.flatten();
                 let center=(210,143);
@@ -869,7 +957,13 @@ impl Selection {
         let boundary = self.tool.selects()
             || matches!(
                 self.tool,
-                Tool::Hide | Tool::Cut | Tool::Lift(_) | Tool::Clone(_) | Tool::Erase | Tool::Ruler
+                Tool::Hide
+                    | Tool::Cut
+                    | Tool::Lift(_)
+                    | Tool::Clone(_)
+                    | Tool::Erase
+                    | Tool::Ruler
+                    | Tool::Picture
             )
             || matches!(self.drag, Some(Drag::Resize(..) | Drag::Scale(..)));
         (
@@ -979,6 +1073,7 @@ impl Selection {
                         s.repainting = false;
                         return None;
                     }
+                    s.picture_dirty = false;
                     Some((s.generation, s.scene.clone()))
                 }) else {
                     return;
@@ -992,9 +1087,9 @@ impl Selection {
                         cx.drop_image(old, None)
                     }
                     s.preview_bounds = Some(bounds);
-                    s.repainting = false;
+                    s.repainting = s.picture_dirty;
                     cx.notify();
-                    false
+                    s.picture_dirty
                 }) else {
                     return;
                 };
@@ -1150,7 +1245,9 @@ impl Selection {
             cx.notify();
             return;
         }
-        let p = self.point();
+        self.move_to(self.point(), mods, cx);
+    }
+    fn move_to(&mut self, p: Pt, mods: Modifiers, cx: &mut Cx) {
         let Some(drag) = &mut self.drag else {
             let next = if self.tool == Tool::Crop && !self.active {
                 self.targets.at(p, mods.alt)
@@ -1228,6 +1325,16 @@ impl Selection {
                 }
             }
         }
+        if matches!(drag, Drag::Scale(_, _, m) | Drag::Move(_, m, Some(_)) if m.tool == Tool::Picture)
+        {
+            // Present the in-flight frame and coalesce fast pointer events into the next one.
+            if self.repainting {
+                self.picture_dirty = true;
+            } else {
+                self.refresh(cx);
+                return;
+            }
+        }
         cx.notify()
     }
     fn close_polygon(&mut self, w: &mut Window, cx: &mut Cx) {
@@ -1268,6 +1375,17 @@ impl Selection {
             cx.notify()
         }
     }
+    fn record_transform(&mut self, drag: &Drag) {
+        match drag {
+            Drag::Move(_, before, Some(index)) => {
+                self.history.moved(&self.scene.marks, *index, before);
+            }
+            Drag::Scale(index, _, before) if self.scene.marks[*index].points != before.points => {
+                self.history.record(Change::Replace(*index, before.clone()));
+            }
+            _ => {}
+        }
+    }
     fn end(&mut self, w: &mut Window, cx: &mut Cx) {
         if matches!(&self.drag,Some(Drag::Draw(m)) if m.tool==Tool::Polygon) {
             return;
@@ -1282,13 +1400,8 @@ impl Selection {
             cx.notify();
             return;
         }
-        if let Some(Drag::Move(_, before, Some(index))) = &drag {
-            self.history.moved(&self.scene.marks, *index, before);
-        }
-        if let Some(Drag::Scale(index, _, before)) = &drag
-            && self.scene.marks[*index].points != before.points
-        {
-            self.history.record(Change::Replace(*index, before.clone()));
+        if let Some(drag) = &drag {
+            self.record_transform(drag);
         }
         if let Some(Drag::Draw(mut m)) = drag {
             if m.tool == Tool::Crop
@@ -1308,6 +1421,10 @@ impl Selection {
                 return;
             }
             let r = m.bounds();
+            if m.tool == Tool::Picture {
+                self.pick_picture(Placement::drawn(r), cx);
+                return;
+            }
             if m.tool.selects() {
                 self.accept_region(m, w, cx);
                 if self.quick
@@ -1351,6 +1468,12 @@ impl Selection {
         }
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Cx) {
+        if self.loading {
+            if e.keystroke.key == "escape" {
+                self.cancel_picture(cx);
+            }
+            return;
+        }
         if self.asking {
             return self.choose_key(&e.keystroke, w, cx);
         }
@@ -1554,10 +1677,23 @@ impl Selection {
             }
             "delete" | "backspace" => self.undo(false, cx),
             "tab" => self.tool = Tool::Crop,
+            "o" if ctrl => {
+                if !e.is_held {
+                    if e.keystroke.modifiers.shift {
+                        self.replace_picture(cx);
+                    } else {
+                        self.pick_picture(Placement::Center, cx);
+                    }
+                }
+            }
             "o" => self.finish(Finish::Ocr, w),
             "q" => self.finish(Finish::ScanQr, w),
             "p" => self.finish(Finish::Pin, w),
             "s" => self.finish(Finish::Scroll, w),
+            "i" if e.keystroke.modifiers.shift => {
+                self.tool = Tool::Picture;
+                self.hint.clear();
+            }
             "i" => self.finish(Finish::Interval, w),
             "g" => self.finish(Finish::Gif, w),
             "v" => self.finish(Finish::Video, w),
@@ -1642,6 +1778,9 @@ fn sized_button(
         .active(|b| b.opacity(0.7))
         .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
         .on_click(cx.listener(move |s, _, w, cx| {
+            if s.loading {
+                return;
+            }
             s.end_text(false, cx);
             s.clear_pending = false;
             s.hint.clear();
@@ -1722,9 +1861,9 @@ impl Selection {
                 cx,
                 tr!(
                     "Insert clipboard image · Ctrl+V",
-                    "Вставить изображение · Ctrl+V"
+                    "Вставить из буфера · Ctrl+V"
                 ),
-                I::ImagePlus,
+                I::Clipboard,
                 false,
                 |s, _, cx| s.paste(cx),
             ))
@@ -1862,6 +2001,12 @@ impl Selection {
                 r.w,
                 r.h
             )
+        } else if self.tool == Picture && self.hint.is_empty() {
+            tr!(
+                "Click or drag a box to place an image · Ctrl+O to center",
+                "Кликните или нарисуйте рамку для картинки · Ctrl+O по центру"
+            )
+            .into()
         } else if self.tool == Ruler && self.hint.is_empty() {
             tr!(
                 "Drag to measure · Ctrl+C to copy · Esc to close",
@@ -1965,7 +2110,7 @@ impl Render for Selection {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let scale = w.scale_factor();
         if let Some(panel) = &self.panel {
-            return self.panel_view(panel, cx, scale);
+            return self.panel_view(panel, cx, scale).into_any_element();
         }
         let d = self.desktop;
         let (zoom, left, top) = self.layout();
@@ -2060,7 +2205,7 @@ impl Render for Selection {
         let moving = match &self.drag {
             Some(Drag::Move(_, prev, Some(i))) => {
                 let current = &self.scene.marks[*i];
-                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_) | Tool::Picture)
+                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_))
                     && let Some(image) = &self.preview
                 {
                     let before = prev.bounds();
@@ -2203,6 +2348,11 @@ impl Render for Selection {
             .relative()
             .bg(rgb(0x0c0d10))
             .overflow_hidden()
+            .id("picture-drop")
+            .on_drag_move::<ExternalPaths>(cx.listener(|_, _, _, cx| cx.notify()))
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
+                s.drop_picture(paths.paths(), s.point(), cx);
+            }))
             .map(|mut view| {
                 for button in mouse::BUTTONS {
                     view = view.on_mouse_down(
@@ -2225,11 +2375,15 @@ impl Render for Selection {
             )
             .child(layer)
             .when(self.show_guides(), |b| b.child(self.guide_view(scale)))
+            .when(cx.has_active_drag() && self.picture_ready(), |b| {
+                b.child(self.picture_target(w.mouse_position()))
+            })
             .when(
                 self.drag.is_none() && !self.asking && !self.toolbar_hidden,
                 |b| b.child(self.bar(cx, scale)),
             )
             .when(self.asking, |b| b.child(self.choices(cx, scale)))
+            .into_any_element()
     }
 }
 #[cfg(test)]
@@ -2239,7 +2393,7 @@ mod tests {
         image_coordinate,
     };
 
-    fn selection() -> Scene {
+    pub(super) fn selection() -> Scene {
         Scene {
             effects: None,
             font: Default::default(),

@@ -87,7 +87,7 @@ fn last_area(screen: Rect, saved: Rect) -> Option<Rect> {
         .then_some(Rect { x, y, ..saved })
 }
 
-fn inside(mark: &Mark, (x, y): Pt) -> bool {
+pub(super) fn inside(mark: &Mark, (x, y): Pt) -> bool {
     let b = mark.bounds();
     if !(b.x..b.x + b.w).contains(&x) || !(b.y..b.y + b.h).contains(&y) {
         return false;

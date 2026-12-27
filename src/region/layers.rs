@@ -355,6 +355,18 @@ impl Selection {
                 .px_2()
                 .child(tr_format!("Layer {n} / {count}", "Слой {n} / {count}")),
         );
+        if self.scene.marks[i].tool == Tool::Picture {
+            bar = bar.child(button(
+                cx,
+                tr!(
+                    "Replace image · Ctrl+Shift+O",
+                    "Заменить изображение · Ctrl+Shift+O"
+                ),
+                I::RefreshCw,
+                false,
+                |s, _, cx| s.replace_picture(cx),
+            ));
+        }
         for (key, name, icon, visible) in [
             (
                 "f2",
