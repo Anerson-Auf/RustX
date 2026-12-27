@@ -298,9 +298,17 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, use Plik with `OneShot` enabled. You can also set a password and an expiration time.
 
+**Share a public link.** Choose **Servers → New → Public links** for ImgFish, vgy.me, Uguu or transfer.sh. You can use your own compatible Uguu or transfer.sh endpoint. Check the destination before sending. Anyone with the resulting link may be able to open the file. [See the supported settings](docs/sharex.md#public-links).
+
 <details><summary>View server templates</summary>
 
 <img src="docs/readme/providers.png" alt="Server templates for HTTP, self-hosted services, storage and cloud accounts" width="100%">
+
+Set an ImgFish ID length or choose anonymous upload. For transfer.sh, leave either limit blank to use the server default.
+
+<img src="docs/readme/imgfish.png" alt="ImgFish profile with a masked API key and a 16-character ID" width="100%">
+
+<img src="docs/readme/transfer-sh.png" alt="A transfer.sh server with a seven-day lifetime and a three-download limit" width="100%">
 
 **Cloud accounts.** Choose who can open a Box link or preview a Cloud Storage object URL. To share the settings without the access token, click the download icon and choose **Without token**. Review the folder and bucket names before sharing.
 

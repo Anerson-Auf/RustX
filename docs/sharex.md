@@ -371,6 +371,21 @@ Import the settings folder or backup to preserve destination types and FTP or cu
 
 Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file can replace an existing object with the same name. Clipboard text gets a unique filename.
 
+## Public links
+
+Choose **Servers → New → Public links**. A public link can give anyone who receives it access to the uploaded content. Review the endpoint, especially before enabling automatic uploads. RustX streams files from disk and sends clipboard text as a UTF-8 file. It does not test a service during import.
+
+| ShareX destination | RustX behavior |
+| --- | --- |
+| [ImgFish](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/ImgFish.cs) | Reads `ImgFishSettings.APIKey` and `FileIDLength` (8–32). Sends a multipart file to `https://img.fish/up`. An invalid length leaves the destination unassigned. |
+| [Vgyme](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/ImageUploaders/VgymeUploader.cs) | Reads `VgymeUserKey`. Uploads images to `https://vgy.me/upload` and returns the direct image URL. |
+| [Uguu](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/Uguu.cs) | Defaults to `https://uguu.se/upload.php?output=text`. Accepts a plain URL or a successful JSON response with `files[0].url`. |
+| [Transfersh](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/Transfersh.cs) | Defaults to the ShareX endpoint `https://transfer.sh/`. A [compatible server](https://github.com/dutchcoders/transfer.sh) can enforce the optional `Max-Days` and `Max-Downloads` headers. These requests do not guarantee deletion. |
+
+RustX restores active default and shortcut destinations. Unused factory settings do not create profiles. For ImgFish and vgy.me, an explicitly empty key selects **Anonymous**. A missing or protected key requires a new key or a manual switch to **Anonymous**. The download icon offers a template **Without key** and a **Full profile** with the key in plain text. Saving an anonymous profile removes its saved key.
+
+Uguu and transfer.sh accept a custom HTTPS endpoint. HTTP is limited to loopback for local testing. The defaults reproduce the ShareX requests. Availability, file types, size limits and retention depend on the chosen service. RustX keeps a returned deletion URL separate from the public link.
+
 ## Self-hosted services
 
 Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the default routes. To create a profile manually, select **Servers → New**. Supply an HTTPS URL in `Server`. RustX allows HTTP on the loopback addresses 127.0.0.1 and ::1.
