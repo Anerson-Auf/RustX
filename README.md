@@ -122,6 +122,29 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Record the active window or a saved area.** Assign the corresponding MP4 or GIF shortcut under **Record**. Check the preview and press Enter to start. Recording uses the marked screen coordinates. If you move the window, the recording area stays put. A separate **Stop recording** shortcut ends either format without starting another recording.
 
+**Trim a recording.** Select the scissors beside a GIF or MP4 in History. You can also drop a file onto **Tools** or choose **Trim video** or **Trim GIF**. Install `ffmpeg` and `ffprobe` on your PATH. The preview plays silently. MP4 keeps the first audio track unless you choose **Mute**.
+
+<details><summary>View the timeline and keyboard controls</summary>
+
+<img src="docs/readme/trim.png" width="100%" alt="Video timeline with a crop rectangle, orange range markers and the current frame">
+
+| Action | Control |
+| --- | --- |
+| Set the range | Drag the orange handles, or use I for the first frame and O for the last |
+| Play or pause | Space |
+| Step or skip a second | Left or Right, hold Shift for one second |
+| Jump to a range boundary | Home or End |
+| Crop | Draw on the frame. Drag inside to move it. Shift + drag redraws it |
+| Clear the crop or reset both crop and range | C or R |
+| Save a local copy | Enter |
+| Cancel export or leave the editor | Esc |
+
+</details>
+
+**Export a clip or still.** Choose MP4, GIF or PNG. PNG saves the current frame. For sensitive footage, keep **Keyframes** off. Fast stream copying can include earlier frames. **Lossless** appears for GIF selections that can start independently. Cropping requires re-encoding. **Save copy** keeps the original file and never uploads the result.
+
+**Create a contact sheet.** Open **Tools → Contact sheet**, select a file and adjust the time range. Pick a grid from 2×2 to 5×5 to save evenly spaced frames in one PNG.
+
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish.
 
 **Take timed screenshots.** Set the interval and frame count in Settings. Select a region and press <kbd>I</kbd>. Press Esc or use the **Stop timed captures** shortcut to finish early. Completed screenshots stay in History.
