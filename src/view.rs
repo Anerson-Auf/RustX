@@ -176,6 +176,8 @@ fn label(job: &str) -> &'static str {
         "Ruler" => tr!("Ruler", "Линейка"),
         "QRCode" => tr!("Create QR code", "Создать QR"),
         "ImageEditor" => tr!("Editor", "Редактор"),
+        "ImageEffects" => tr!("Image effects", "Эффекты изображения"),
+        "ImageBeautifier" => tr!("Frame image", "Оформить снимок"),
         "ImageEditorFromClipboard" => tr!("Edit clipboard image", "Изображение из буфера"),
         _ => tr!("Last region", "Повтор области"),
     }
@@ -864,10 +866,29 @@ impl Shell {
         use utilities::Operation::*;
         let mut content = col()
             .gap_3()
-            .child(title(tr!("Tools", "Инструменты")))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(title(tr!("Tools", "Инструменты")))
+                    .child(div().flex_1())
+                    .child(btn(
+                        cx,
+                        "image-effects",
+                        label("ImageEffects"),
+                        I::Settings2,
+                        |s, cx| s.pick("effects", cx),
+                    ))
+                    .child(btn(
+                        cx,
+                        "image-frame",
+                        label("ImageBeautifier"),
+                        I::Radius,
+                        |s, cx| s.pick("beautify", cx),
+                    )),
+            )
             .child(muted(tr!(
-                "Choose a tool, then a file. Copies stay on this computer.",
-                "Выберите действие, затем файл. Копии сохраняются локально, без отправки."
+                "Effects open a preview. The tools below save local copies.",
+                "Эффекты открываются в редакторе. Инструменты ниже сохраняют локальные копии."
             )));
         for (group, ops) in [
             (
@@ -1157,6 +1178,48 @@ impl Shell {
                 c.review,
                 |c| c.review = !c.review,
             ));
+        block = block.child(toggle(
+            cx,
+            tr!(
+                "Preview effects after capture",
+                "Показать эффекты после захвата"
+            ),
+            c.effects,
+            |c| c.effects = !c.effects,
+        ));
+        if c.effects || !c.preset.is_empty() {
+            let n = c.preset.len();
+            block = block.child(
+                line()
+                    .flex_wrap()
+                    .child(tr_format!(
+                        "Effect preset · {n} steps",
+                        "Пресет эффектов · шагов {n}"
+                    ))
+                    .child(
+                        row()
+                            .child(btn(
+                                cx,
+                                "load-fx",
+                                tr!("Import .sxie", "Импорт .sxie"),
+                                I::Download,
+                                |s, cx| s.pick("effect-preset", cx),
+                            ))
+                            .when(n > 0, |b| {
+                                b.child(btn(
+                                    cx,
+                                    "clear-fx",
+                                    tr!("Clear", "Очистить"),
+                                    I::RotateCcw,
+                                    |s, cx| {
+                                        s.config.preset.clear();
+                                        s.save(cx)
+                                    },
+                                ))
+                            }),
+                    ),
+            );
+        }
         if c.output == Output::Choose {
             block=block.child(muted(tr!("Choose Upload to send a screenshot. Save keeps it local.","Снимок отправится только по команде «Отправить». Сохранение оставляет его на диске.")));
         }

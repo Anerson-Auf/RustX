@@ -13,6 +13,8 @@ pub(super) fn configurable(job: &str) -> bool {
                 | "WindowMenu"
                 | "LastRegion"
                 | "ImageEditor"
+                | "ImageEffects"
+                | "ImageBeautifier"
                 | "ImageEditorFromClipboard"
                 | "ScrollingCapture"
                 | "AutoCapture"
@@ -37,7 +39,10 @@ impl Shell {
             key.job.as_str(),
             "ScrollingCapture" | "AutoCapture" | "StartAutoCapture"
         );
-        let editor = matches!(key.job.as_str(), "ImageEditor" | "ImageEditorFromClipboard");
+        let editor = matches!(
+            key.job.as_str(),
+            "ImageEditor" | "ImageEditorFromClipboard" | "ImageEffects" | "ImageBeautifier"
+        );
         let header = row()
             .child(btn(
                 cx,
@@ -168,6 +173,20 @@ impl Shell {
                 body = body.child(choices(tr!("Result", "Результат"), buttons));
                 if !editor {
                     toggle_flow!(review, tr!("Review in editor", "Проверить в редакторе"));
+                    toggle_flow!(effects, tr!("Preview effects", "Показать эффекты"));
+                    if flow.preset.is_some() {
+                        body = body.child(
+                            line()
+                                .child(tr!("Shortcut preset", "Пресет сочетания"))
+                                .child(btn(
+                                    cx,
+                                    "clear-fx",
+                                    tr!("Use default", "Использовать общий"),
+                                    I::RotateCcw,
+                                    move |s, cx| s.change_flow(i, cx, |f| f.preset = None),
+                                )),
+                        );
+                    }
                 }
             }
             let mut formats = row().gap_1().flex_wrap();
