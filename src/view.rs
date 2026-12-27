@@ -1918,6 +1918,7 @@ impl Shell {
                         |s, cx| {
                             s.guide_settings = true;
                             s.guide_button = None;
+                            s.guide_tool = None;
                             cx.notify()
                         },
                     )),

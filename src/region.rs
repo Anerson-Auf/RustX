@@ -11,11 +11,14 @@ mod live;
 pub(crate) use live::preview as preview_live;
 mod pins;
 mod targets;
+mod toolbar;
+pub use toolbar::ToolLayout;
 #[derive(Default)]
 pub struct EditorOptions {
     pub last: Option<Remembered>,
     pub guides: Guides,
     pub pixel_template: Option<Arc<str>>,
+    pub tool_layout: Option<Arc<ToolLayout>>,
     pub windows: bool,
     pub controls: bool,
     pub effects: bool,
@@ -136,6 +139,8 @@ struct Selection {
     annotation_tool: Tool,
     guides: Guides,
     pixel_template: Option<Arc<str>>,
+    tool_layout: Option<Arc<ToolLayout>>,
+    all_tools: bool,
     pointer: Pt,
     toolbar_hidden: bool,
     cleared: bool,
@@ -393,6 +398,7 @@ pub fn select(
                             last:options.last,selection_tool:Tool::Crop,annotation_tool:Tool::Arrow,
                             guides:options.guides,pointer:(x,y),toolbar_hidden:false,cleared:false,
                             pixel_template:options.pixel_template,
+                            tool_layout:options.tool_layout,all_tools:false,
                             auto_panel:options.effects,
                             preset:options.preset,
                             panel:None,panel_version:0,panel_rendering:false,
@@ -497,6 +503,46 @@ pub fn select(
                 });
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/lens.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+                    let profile=serde_json::json!({"ToolbarItems":[
+                        {"Id":"RegionRectangle","Hotkey":"Tab"},
+                        {"Id":"RegionFreehand","Hotkey":"L"},
+                        {"Id":"RegionEllipse","Hotkey":"E"},
+                        {"Id":"Arrow","Hotkey":"A","BeginGroup":true,"SpacerWidth":6},
+                        {"Id":"Pixelate","Hotkey":"P"},
+                        {"Id":"Select","Hotkey":"V","BeginGroup":true},
+                        {"Id":"Rectangle","IsVisible":false,"Hotkey":"R"}
+                    ]});
+                    s.tool_layout=ToolLayout::import(&profile,&mut 0);
+                    s.guides.compact=Some(true);
+                    s.guides.custom_size=Some(true);
+                    s.guides.button_size=Some(38);
+                    s.key(&press("f6"),w,cx);
+                    s.key(&press("r"),w,cx);
+                    assert!(s.tool==Tool::Box);
+                    s.key(&press("v"),w,cx);
+                    assert!(s.tool==Tool::Move && s.done.is_empty());
+                    s.key(&press("p"),w,cx);
+                    assert!(s.tool==Tool::Pixel && s.done.is_empty());
+                    s.key(&press("f5"),w,cx);
+                    assert!(s.all_tools);
+                    s.key(&press("f5"),w,cx);
+                    assert!(!s.all_tools);
+                    s.hint.clear();
+                    cx.notify()
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/region-toolbar.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.tool_layout=None;
+                    s.tool=Tool::Crop;
+                    s.guides.compact=None;
+                    s.guides.custom_size=None;
+                    s.guides.tool_keys=None;
+                    s.guides.button_size=None;
+                    cx.notify()
+                });
                 _selection.update(cx,|s,cx|{
                     s.guides.square=Some(true);
                     s.guides.custom_info=Some(true);
@@ -1442,6 +1488,9 @@ impl Selection {
         if self.layer_key(key, ctrl, e.keystroke.modifiers.shift, cx) {
             return;
         }
+        if self.toolbar_key(e, cx) {
+            return;
+        }
         if self.tool == Tool::Crop
             && !self.file
             && !ctrl
@@ -1562,15 +1611,26 @@ impl Selection {
 }
 fn button(
     cx: &Cx,
-    name: &'static str,
+    name: impl Into<SharedString>,
     i: I,
     active: bool,
     cb: impl Fn(&mut Selection, &mut Window, &mut Cx) + 'static,
 ) -> Stateful<Div> {
+    sized_button(cx, name.into(), i, active, 30., cb)
+}
+fn sized_button(
+    cx: &Cx,
+    name: SharedString,
+    i: I,
+    active: bool,
+    side: f32,
+    cb: impl Fn(&mut Selection, &mut Window, &mut Cx) + 'static,
+) -> Stateful<Div> {
     div()
-        .id(name)
-        .aria_label(name)
-        .size(px(30.))
+        .id(name.clone())
+        .aria_label(name.clone())
+        .size(px(side))
+        .flex_shrink_0()
         .rounded_md()
         .flex()
         .items_center()
@@ -1580,7 +1640,7 @@ fn button(
         .cursor_pointer()
         .hover(|b| b.bg(rgb(0x42454e)).text_color(rgb(0xffffff)))
         .active(|b| b.opacity(0.7))
-        .tooltip(move |w, cx| Tooltip::new(name).build(w, cx))
+        .tooltip(move |w, cx| Tooltip::new(name.clone()).build(w, cx))
         .on_click(cx.listener(move |s, _, w, cx| {
             s.end_text(false, cx);
             s.clear_pending = false;
@@ -1588,7 +1648,7 @@ fn button(
             cb(s, w, cx);
             cx.notify()
         }))
-        .child(Icon::new(i).size(px(17.)))
+        .child(Icon::new(i).size(px((side * 0.57).clamp(12., 44.))))
 }
 fn strip() -> Div {
     div()
@@ -1621,88 +1681,7 @@ impl Selection {
     fn bar(&self, cx: &Cx, scale: f32) -> Div {
         use Tool::*;
         let limit = px((self.monitor.w as f32 / scale - 16.).max(60.));
-        let mut tools = strip().max_w(limit);
-        for (t, name, icon) in [
-            (Move, tr!("Move · M", "Перемещение · M"), I::Move),
-            (
-                Pan,
-                tr!("Pan · J · 0 to reset zoom", "Сдвиг · J · 0 для сброса"),
-                I::Hand,
-            ),
-            (Crop, tr!("Region · Tab", "Выделение · Tab"), I::Crop),
-            (Oval, tr!("Ellipse · E", "Эллипс · E"), I::Circle),
-            (
-                Rounded,
-                tr!("Rounded region · U", "Скруглённая область · U"),
-                I::Radius,
-            ),
-            (Lasso, tr!("Lasso · L", "Лассо · L"), I::Lasso),
-            (
-                Polygon,
-                tr!("Polygon · Shift+L", "Многоугольник · Shift+L"),
-                I::Pentagon,
-            ),
-            (
-                Box,
-                tr!("Rectangle · R", "Рамка · R"),
-                I::RectangleHorizontal,
-            ),
-            (Ring, tr!("Outline ellipse", "Обвести"), I::Circle),
-            (Pen, tr!("Pen · F", "Перо · F"), I::Pen),
-            (Line, tr!("Line", "Линия"), I::Minus),
-            (Arrow, tr!("Arrow · A", "Стрелка · A"), I::ArrowUpRight),
-            (Text, tr!("Text · T", "Текст · T"), I::Type),
-            (
-                Balloon,
-                tr!("Speech balloon · Shift+T", "Выноска · Shift+T"),
-                I::MessageSquare,
-            ),
-            (
-                Pointer,
-                tr!("Cursor · K", "Указатель · K"),
-                I::MousePointer2,
-            ),
-            (Step, tr!("Step · N", "Нумерация · N"), I::Plus),
-            (Highlight, tr!("Highlight", "Маркер"), I::Highlighter),
-            (Hide, tr!("Redact", "Закрыть данные"), I::EyeOff),
-            (Blur, tr!("Blur · B", "Размыть · B"), I::Paintbrush),
-            (Pixel, tr!("Pixelate", "Пиксели"), I::Grid2x2),
-            (Zoom, tr!("Magnify", "Лупа"), I::ZoomIn),
-            (Spot, tr!("Spotlight", "Подсветить"), I::Focus),
-            (
-                Lift(None),
-                tr!("Cut and move · X", "Вырезать и переместить · X"),
-                I::Scissors,
-            ),
-            (
-                Clone(None),
-                tr!(
-                    "Clone and move · Shift+X",
-                    "Копировать и переместить · Shift+X"
-                ),
-                I::Copy,
-            ),
-            (Cut, tr!("Clear pixels", "Очистить фрагмент"), I::Trash),
-            (
-                Erase,
-                tr!("Smart eraser · W", "Умный ластик · W"),
-                I::Eraser,
-            ),
-            (Pick, tr!("Copy color", "Цвет в буфер"), I::Pipette),
-            (Ruler, tr!("Ruler · D", "Линейка · D"), I::Ruler),
-        ] {
-            tools = tools.child(button(cx, name, icon, self.tool == t, move |s, _, _| {
-                s.selected = None;
-                if t == Tool::Move {
-                    s.hint = tr!(
-                        "Click an object · Alt+click to select underneath",
-                        "Выберите объект · Alt+клик для выбора под ним"
-                    )
-                    .into();
-                }
-                s.tool = t
-            }));
-        }
+        let tools = self.tool_strip(cx, scale, limit);
         let mut actions = strip().max_w(limit);
         for (i, c) in [0xff512d, 0xffdb46, 0x33d595, 0x569bff, 0xffffff, 0x111016]
             .into_iter()
@@ -1843,21 +1822,24 @@ impl Selection {
             } else {
                 n
             };
-            actions = actions.child(button(cx, name, i, self.default == a, move |s, w, cx| {
-                if ruler {
-                    s.copy_measurement(false, w, cx)
-                } else {
-                    s.finish(a, w)
-                }
-            }))
+            actions = actions.child(button(
+                cx,
+                self.action_label(name),
+                i,
+                self.default == a,
+                move |s, w, cx| {
+                    if ruler {
+                        s.copy_measurement(false, w, cx)
+                    } else {
+                        s.finish(a, w)
+                    }
+                },
+            ))
         }
         actions = actions
             .child(button(
                 cx,
-                tr!(
-                    "Move toolbar · H   Hide · Ctrl+H",
-                    "Перенести панель · H   Скрыть · Ctrl+H"
-                ),
+                self.move_label(),
                 I::ChevronDown,
                 false,
                 |s, _, _| s.bottom = !s.bottom,
@@ -1953,7 +1935,13 @@ impl Selection {
             .flex_col()
             .items_center()
             .gap_1()
-            .child(tools)
+            .child(
+                tools
+                    .id("region-tools")
+                    .max_h(px((m.h as f32 / scale * 0.38).max(64.)))
+                    .overflow_y_scroll()
+                    .on_scroll(|_, _, cx| cx.stop_propagation()),
+            )
             .child(actions)
             .when_some(self.selection_index(), |b, i| {
                 b.child(self.layer_bar(i, cx).max_w(limit))

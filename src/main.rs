@@ -118,6 +118,7 @@ struct Shell {
     highlights: highlight::State,
     guide_settings: bool,
     guide_button: Option<usize>,
+    guide_tool: Option<usize>,
     sheet: Option<links::Sheet>,
     last_link: Option<Arc<links::Link>>,
     link_settings: bool,
@@ -1287,6 +1288,7 @@ impl Shell {
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
                     guides: plan.guides,
+                    tool_layout: plan.tool_layout.clone(),
                     pixel_template: plan.pixel_template.clone(),
                     effects: plan.effects
                         && matches!(job, "RectangleRegion" | "LastRegion" | "CustomRegion"),
@@ -1916,6 +1918,7 @@ fn main() {
                         highlights: Default::default(),
                         guide_settings: false,
                         guide_button: None,
+                        guide_tool: None,
                         sheet: None,
                         last_link: None,
                         link_settings: false,

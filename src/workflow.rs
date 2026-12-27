@@ -72,6 +72,7 @@ pub struct Workflow {
     pub detect_controls: Option<bool>,
     pub guides: crate::region::Guides,
     pub pixel_template: Option<Arc<str>>,
+    pub tool_layout: Option<Arc<crate::region::ToolLayout>>,
     pub video_fps: Option<u8>,
     pub gif_fps: Option<u8>,
     pub record_ms: Option<u32>,
@@ -216,6 +217,7 @@ impl Workflow {
             flow.detect_windows = options["DetectWindows"].as_bool();
             flow.detect_controls = options["DetectControls"].as_bool();
             flow.guides = crate::region::Guides::from_sharex(options);
+            flow.tool_layout = crate::region::ToolLayout::import(options, skipped);
             if let Some(text) = options["CustomInfoText"].as_str() {
                 if text.len() <= 256 {
                     flow.pixel_template = Some(Arc::from(text));
@@ -371,6 +373,9 @@ impl Workflow {
             cfg.vision.clone_from(opt);
         }
         self.guides.apply(&mut cfg.guides);
+        if self.tool_layout.is_some() {
+            cfg.tool_layout.clone_from(&self.tool_layout);
+        }
         if self.pixel_template.is_some() {
             cfg.pixel_template.clone_from(&self.pixel_template);
         }
@@ -460,6 +465,7 @@ impl Config {
             detect_controls: self.detect_controls,
             guides: self.guides,
             pixel_template: self.pixel_template.clone(),
+            tool_layout: self.tool_layout.clone(),
             sheet: self.sheet,
             cutout: self.cutout.clone(),
             vision: self.vision.clone(),

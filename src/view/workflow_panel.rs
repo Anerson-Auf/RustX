@@ -269,6 +269,14 @@ impl Shell {
                 if key.job == "RectangleRegion" {
                     toggle_flow!(guides.multi, tr!("Multiple regions", "Несколько областей"));
                 }
+                toggle_flow!(guides.compact, tr!("Compact toolbar", "Компактная панель"));
+                if applied
+                    .tool_layout
+                    .as_ref()
+                    .is_some_and(|layout| layout.has_keys())
+                {
+                    toggle_flow!(guides.tool_keys, tr!("ShareX tool keys", "Клавиши ShareX"));
+                }
             }
         }
         if key.job == "CustomRegion" || recorder.is_some_and(|r| r.area == crate::jobs::Area::Fixed)

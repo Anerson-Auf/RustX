@@ -5,6 +5,11 @@ use serde_json::Value;
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Guides {
+    pub compact: Option<bool>,
+    pub custom_size: Option<bool>,
+    pub button_size: Option<i32>,
+    pub use_layout: Option<bool>,
+    pub tool_keys: Option<bool>,
     pub buttons: [Option<mouse::Click>; 4],
     pub wheel_zoom: Option<bool>,
     pub magnifier: Option<bool>,
@@ -24,6 +29,11 @@ impl Guides {
     pub fn from_sharex(v: &Value) -> Self {
         let number = |k: &str, lo: i64, hi: i64| v[k].as_i64().map(|n| n.clamp(lo, hi) as i32);
         Self {
+            compact: v["CompactToolbar"].as_bool(),
+            custom_size: v["UseCustomToolbarButtonSize"].as_bool(),
+            button_size: number("ToolbarButtonSize", 16, 96),
+            use_layout: None,
+            tool_keys: None,
             buttons: ["Right", "Middle", "X1", "X2"]
                 .map(|name| mouse::Click::parse(&v[format!("RegionCaptureAction{name}Click")])),
             wheel_zoom: match &v["MagnifierScrollAction"] {
@@ -53,6 +63,11 @@ impl Guides {
         }
         macro_rules! assign { ($($field:ident),*)=>{$(if self.$field.is_some(){to.$field=self.$field;})*}; }
         assign!(
+            compact,
+            custom_size,
+            button_size,
+            use_layout,
+            tool_keys,
             wheel_zoom,
             magnifier,
             info,
