@@ -446,15 +446,17 @@ impl Scene {
     pub fn plain(&self) -> bool {
         self.crop.tool == Tool::Crop && self.marks.is_empty() && self.effects.is_none()
     }
-    pub fn sample(&self, (x, y): Pt, preview: Option<&RenderImage>) -> Option<u32> {
-        let (image, x, y) = if self.plain() {
-            (self.frame.as_ref(), x, y)
-        } else {
-            let image = preview?;
-            let area = self.bounds();
-            if !(area.x..area.x + area.w).contains(&x) || !(area.y..area.y + area.h).contains(&y) {
-                return None;
-            }
+    pub fn sample(&self, p: Pt, preview: Option<&RenderImage>) -> Option<u32> {
+        self.sampler(preview)(p)
+    }
+    // Resolve the composited patch once per magnifier frame, not once per pixel.
+    pub fn sampler<'a>(
+        &'a self,
+        preview: Option<&'a RenderImage>,
+    ) -> impl Fn(Pt) -> Option<u32> + 'a {
+        let plain = self.plain();
+        let area = self.bounds();
+        let patch = preview.and_then(|image| {
             let size = image.size(0);
             let r = if (size.width.0, size.height.0) == (area.w, area.h) {
                 area
@@ -464,19 +466,32 @@ impl Scene {
             if (size.width.0, size.height.0) != (r.w, r.h) {
                 return None;
             }
-            if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) {
-                (image, x - r.x, y - r.y)
-            } else {
+            Some((image, r))
+        });
+        move |(x, y)| {
+            let (image, x, y) = if plain {
                 (self.frame.as_ref(), x, y)
+            } else {
+                let (image, r) = patch?;
+                if !(area.x..area.x + area.w).contains(&x)
+                    || !(area.y..area.y + area.h).contains(&y)
+                {
+                    return None;
+                }
+                if (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y) {
+                    (image, x - r.x, y - r.y)
+                } else {
+                    (self.frame.as_ref(), x, y)
+                }
+            };
+            let s = image.size(0);
+            if !(0..s.width.0).contains(&x) || !(0..s.height.0).contains(&y) {
+                return None;
             }
-        };
-        let s = image.size(0);
-        if !(0..s.width.0).contains(&x) || !(0..s.height.0).contains(&y) {
-            return None;
+            let i = (y * s.width.0 + x) as usize * 4;
+            let p = &image.as_bytes(0)?[i..i + 4];
+            (p[3] != 0).then(|| u32::from_be_bytes([0, p[2], p[1], p[0]]))
         }
-        let i = (y * s.width.0 + x) as usize * 4;
-        let p = &image.as_bytes(0)?[i..i + 4];
-        Some(u32::from_be_bytes([0, p[2], p[1], p[0]]))
     }
     pub fn regions(&self) -> impl Iterator<Item = &Mark> {
         self.marks.iter().filter(|m| m.tool.selects())
@@ -685,7 +700,7 @@ mod tests {
             let pixel = frame[(199, 199)].0;
             assert_eq!(
                 s.sample((219, 219), Some(&preview)),
-                Some(u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]))
+                (pixel[3] != 0).then(|| u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]))
             );
             assert_eq!(s.sample((210, 215), None), None);
         }
@@ -773,6 +788,34 @@ mod tests {
                 .any(|(x, _, p)| x > 40 && p[1] > 150 && p[3] == 255)
         );
         assert!(img.pixels().all(|p| p[3] != 0 || p.0 == [0; 4]));
+    }
+
+    #[test]
+    fn magnifier_never_reads_raw_data_inside_masks_or_unrendered_edits() {
+        let mut s = scene(Tool::Crop);
+        s.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(25, 30), (40, 45)],
+            ..s.crop.clone()
+        });
+        let (_, preview) = s.preview();
+        {
+            let pending = s.sampler(None);
+            let ready = s.sampler(Some(&preview));
+            for y in 30..45 {
+                for x in 25..40 {
+                    assert_eq!(pending((x, y)), None);
+                    assert_eq!(ready((x, y)), Some(0x101114));
+                }
+            }
+            assert_eq!(ready((15, 18)), Some(0xe9360a));
+            assert_eq!(ready((0, 0)), None);
+        }
+        s.crop.tool = Tool::Oval;
+        let (_, image) = s.preview();
+        let sample = s.sampler(Some(&image));
+        assert_eq!(sample((10, 10)), None);
+        assert_eq!(sample((26, 31)), Some(0x101114));
     }
 
     #[test]
