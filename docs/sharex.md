@@ -470,4 +470,8 @@ Import profiles from trusted sources only. Check the server address and prefer H
 
 Other built-in providers, arbitrary ShareX functions and external programs are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
 
-MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed recording times are limited to 1–3600 seconds. RustX ignores FFmpeg command lines and audio device names in imported files.
+MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed recording times are limited to 1–3600 seconds.
+
+**Recording delay.** RustX reads `ScreenRecordStartDelayEnabled` and `ScreenRecordStartDelay` in [ShareX capture settings](https://github.com/ShareX/ShareX/blob/master/ShareX/TaskSettings.cs). An enabled delay defaults to 3 seconds when the duration is missing. RustX keeps fractional seconds to the nearest millisecond and limits the delay to 60 seconds. A recording shortcut skips `ScreenshotDelay`. Only the initial start has a countdown. Esc, the recording toggle, Stop or Abort cancels it before FFmpeg opens an input.
+
+**MP4 encoder.** Global settings and shortcuts can import [FFmpegOptions](https://github.com/ShareX/ShareX/blob/master/ShareX.ScreenCaptureLib/ScreenRecording/FFmpegOptions.cs) for libx264. RustX accepts `x264_Preset` by name or ordinal 0–9, `x264_CRF` from 0 to 51 and `AAC_Bitrate` from 32 to 320 kbps. When `x264_Use_Bitrate` is enabled, `x264_Bitrate` sets a target of 100 to 100,000 kbps. Missing fields inherit the global settings. Other video codecs and custom-command profiles skip these encoder overrides. RustX ignores imported FFmpeg paths, command lines and audio device names.

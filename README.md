@@ -187,6 +187,18 @@ If you marked up the original or used a shaped or combined selection, RustX open
 
 **Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab and libx264 on your PATH. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
 
+**Give yourself time to switch windows.** In **Settings → Recording**, choose a countdown. While the countdown has focus, press Enter to start early or Esc to cancel. If you switch windows, use the recording toggle to cancel. The countdown runs once and does not count towards the recording limit. Set a different delay for a specific GIF or MP4 shortcut under **Settings → Shortcuts → Record**.
+
+<img src="docs/readme/countdown.png" width="416" alt="Three seconds before recording a 1920 × 1080 MP4, with Cancel and Start now controls">
+
+**Adjust MP4 quality.** Start with `veryfast` and CRF 20. Try `ultrafast` to reduce CPU usage or CRF 18 for sharper detail. Choose 3 or 8 Mbps to target a video bitrate. The AAC bitrate applies only when you select an audio input. Use **Default** beside a shortcut setting to follow the global value.
+
+<details><summary>View the shortcut settings</summary>
+
+<img src="docs/readme/recorder.png" width="100%" alt="Frame rate, x264 preset, quality, AAC bitrate, start delay and stop time for a recording shortcut">
+
+</details>
+
 **Show clicks in a tutorial.** Open **Settings → Recording → Click highlights**. Choose a ripple or circle, set a color for each mouse button and enable automatic highlighting during recordings. You can hide the pointer independently. For a live demo, switch highlights on and off from **Tools** or assign a shortcut.
 
 <details><summary>View click settings</summary>
