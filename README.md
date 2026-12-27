@@ -197,6 +197,16 @@ If you marked up the original or used a shaped or combined selection, RustX open
 
 **Pause and resume.** Use the top bar or assign a shortcut in **Settings → Shortcuts → Record**. Pausing releases the screen and audio inputs. Resume uses the same coordinates. Choose **Save** or press the original toggle shortcut to finish. The trash button pauses the recording and asks for confirmation. **Keep** leaves it paused.
 
+**Change the recording area.** Use the crop icon in the top bar, the tray menu or a **Change recording area** shortcut. RustX pauses the GIF or MP4 before showing the outline. Drag inside to move it, drag a corner to resize or draw a new box outside. Arrow keys move the box by one pixel. Hold Ctrl to resize and Shift for ten-pixel steps. Press Enter to resume or Esc to stay paused with the previous area.
+
+The first selection sets the output size. RustX fits later selections into that frame and fills unused space with black. Moving a box without resizing it preserves the scale.
+
+<details><summary>View the recording controls</summary>
+
+<img src="docs/readme/paused.png" width="100%" alt="Paused recording with the crop button between Resume and Save">
+
+</details>
+
 Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX pads odd frame dimensions with black pixels without capturing outside the selection.
 
 **Control recordings.** In **Settings → Recording**, choose separate frame rates for GIF and MP4. Pick a stop time from 3 to 60 seconds or stop manually. For MP4 audio, choose a DirectShow input. Select **Disable** to go back to silent video. GIF never captures audio.
