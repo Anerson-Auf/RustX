@@ -1,3 +1,4 @@
+mod destinations;
 use crate::cloud::Service;
 use crate::hosted::Hosted;
 use crate::shorteners::{self, Shortener};
@@ -51,6 +52,36 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     Ok(p)
 }
 impl Profile {
+    // ShareX CustomUploaderDestinationType is a flags enum. Decode it on
+    // demand so exporting an imported .sxcu preserves the original fields.
+    fn destination(&self, name: &str) -> bool {
+        let value = &self.0["DestinationType"];
+        let bits = match value {
+            Value::Null => 0,
+            Value::String(s) if matches!(s.trim(), "" | "None") => 0,
+            Value::String(s) => match s.trim().parse::<u64>() {
+                Ok(n) => n,
+                Err(_) => return s.split(',').any(|v| v.trim() == name && name != "None"),
+            },
+            Value::Number(n) => match n.as_u64() {
+                Some(n) => n,
+                None => return false,
+            },
+            _ => return false,
+        };
+        if bits > 31 {
+            return false;
+        }
+        match name {
+            "None" => bits == 0,
+            "ImageUploader" => bits & 1 != 0,
+            "TextUploader" => bits & 2 != 0,
+            "FileUploader" => bits & 4 != 0,
+            "URLShortener" => bits & 8 != 0,
+            _ => false,
+        }
+    }
+
     pub fn text_attachment(&self) -> bool {
         if !matches!(
             self.field("Body").to_ascii_lowercase().as_str(),
@@ -58,8 +89,7 @@ impl Profile {
         ) {
             return false;
         }
-        let mut kinds = self.field("DestinationType").split(',').map(str::trim);
-        kinds.clone().any(|v| v == "FileUploader") && !kinds.any(|v| v == "TextUploader")
+        self.destination("FileUploader") && !self.destination("TextUploader")
     }
     pub fn supports(&self, kind: &str) -> bool {
         if kind == "shorten" {
@@ -74,10 +104,8 @@ impl Profile {
             _ => {}
         }
         if self.0.get("RequestURL").is_some() {
-            let dest = self.field("DestinationType").trim();
-            if !matches!(dest, "" | "None") {
-                let kinds = dest.split(',').map(str::trim);
-                let has = |expected: &str| kinds.clone().any(|item| item == expected);
+            if !self.destination("None") {
+                let has = |expected: &str| self.destination(expected);
                 let usable = match kind {
                     "img" => has("ImageUploader") || has("FileUploader"),
                     "file" => has("FileUploader"),
@@ -101,15 +129,14 @@ impl Profile {
     }
     pub fn shortens_urls(&self) -> bool {
         Shortener::of(self).is_some()
-            || self.0.get("RequestURL").is_some()
-                && self
-                    .field("DestinationType")
-                    .split(',')
-                    .any(|item| item.trim() == "URLShortener")
+            || self.0.get("RequestURL").is_some() && self.destination("URLShortener")
     }
     pub fn only_shortens(&self) -> bool {
         Shortener::of(self).is_some()
-            || (self.shortens_urls() && self.field("DestinationType").trim() == "URLShortener")
+            || (self.shortens_urls()
+                && !["ImageUploader", "TextUploader", "FileUploader"]
+                    .iter()
+                    .any(|k| self.destination(k)))
     }
     pub(crate) fn validate(&self) -> Result<()> {
         self.endpoint()?;
@@ -292,6 +319,7 @@ pub struct Config {
     pub image: Option<usize>,
     pub file: Option<usize>,
     pub text: Option<usize>,
+    pub strict_routes: [bool; 3],
     pub shortener: Option<usize>,
     pub folder: PathBuf,
     pub region: Option<crate::region::Remembered>,
@@ -355,6 +383,7 @@ impl Default for Config {
             image: None,
             file: None,
             text: None,
+            strict_routes: [false; 3],
             shortener: None,
             region: None,
             folder: dirs::picture_dir().unwrap_or_else(root).join("RustX"),
@@ -497,9 +526,7 @@ impl Destinations {
         };
         let request = t[format!("{kind}Destination")].as_str().unwrap_or_default();
         let request = if request == "FileUploader" {
-            t[format!("{kind}FileDestination")]
-                .as_str()
-                .unwrap_or_default()
+            t[format!("{kind}FileDestination")].as_str()?
         } else {
             request
         };
@@ -558,11 +585,16 @@ impl Destinations {
         if !from_task && task["OverrideFTP"] != true && task["OverrideCustomUploader"] != true {
             return None;
         }
-        let source = if from_task { task } else { defaults };
-        Some(
-            ["Image", "File", "Text"]
-                .map(|kind| accounts.and_then(|v| self.resolve(v, source, task, kind))),
-        )
+        Some(["Image", "File", "Text"].map(|kind| {
+            // Partial exports can specify only the image destination. A
+            // recording started from that shortcut still needs the file route.
+            let source = if from_task && task.get(format!("{kind}Destination")).is_some() {
+                task
+            } else {
+                defaults
+            };
+            accounts.and_then(|v| self.resolve(v, source, task, kind))
+        }))
     }
 }
 fn clear_protected(p: &mut Profile, key: &str) {
@@ -656,12 +688,16 @@ impl Config {
         }
         self.merge(docs)
     }
-    fn merge(mut self, docs: Vec<Value>) -> Result<(Self, String)> {
+    fn merge(mut self, mut docs: Vec<Value>) -> Result<(Self, String)> {
         ensure!(
             !docs.is_empty(),
             tr!("No ShareX files found", "Файлы ShareX не найдены")
         );
+        for doc in &mut docs {
+            destinations::normalize(doc);
+        }
         let mut skipped = 0;
+        let mut unavailable = 0;
         let mut blank_urls = 0;
         let mut invalid_profiles = 0;
         let mut missing_tokens = 0;
@@ -678,12 +714,11 @@ impl Config {
         for v in &docs {
             if v.get("RequestURL").is_some() {
                 let i = self.add(Profile(v.clone()))?;
-                let dest = v["DestinationType"].as_str().unwrap_or("").trim();
-                let has = |kind| dest.split(',').any(|item| item.trim() == kind);
-                if dest.is_empty() || dest == "None" || has("ImageUploader") {
+                let has = |kind| self.profiles[i].destination(kind);
+                if has("None") || has("ImageUploader") {
                     self.image = Some(i)
                 }
-                if dest.is_empty() || dest == "None" || has("FileUploader") {
+                if has("None") || has("FileUploader") {
                     self.file = Some(i)
                 }
                 if has("TextUploader") {
@@ -816,6 +851,10 @@ impl Config {
                 self.image = destinations.resolve(v, defaults, defaults, "Image");
                 self.file = destinations.resolve(v, defaults, defaults, "File");
                 self.text = destinations.resolve(v, defaults, defaults, "Text");
+                self.strict_routes = ["Image", "File", "Text"].map(|kind| {
+                    defaults.get(format!("{kind}Destination")).is_some()
+                        || v.get(format!("Custom{kind}UploaderSelected")).is_some()
+                });
                 self.shortener = None;
                 for (route, kind) in [
                     (&mut self.image, "img"),
@@ -950,7 +989,14 @@ impl Config {
                 let mut keys = vec![];
                 for item in h {
                     let t = &item["TaskSettings"];
-                    let routes = destinations.routes(accounts, defaults, t);
+                    let routes = destinations
+                        .routes(accounts, defaults, t)
+                        .map(|mut routes| {
+                            for (slot, kind) in routes.iter_mut().zip(["img", "file", "text"]) {
+                                *slot = slot.filter(|&i| self.profiles[i].supports(kind));
+                            }
+                            routes
+                        });
                     let mut workflow = Workflow::import(t, false, &mut skipped);
                     if t["WatchFolderList"].is_array() {
                         let single =
@@ -1022,22 +1068,22 @@ impl Config {
                                 skipped += 1;
                                 continue;
                             }
-                        } else if crate::jobs::file_upload(job)
-                            || matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
-                        {
-                            if crate::jobs::file_upload(job) && routes.iter().all(Option::is_none) {
-                                skipped += 1;
-                                continue;
-                            }
-                            workflow.clipboard_routes = Some(routes);
                         } else {
-                            let video = crate::jobs::Recorder::from_job(job).is_some();
-                            profile = routes[usize::from(video)];
-                            if profile.is_none() {
+                            // A region shortcut can finish as a still or a recording.
+                            // Preserve all three destinations even if one is unavailable.
+                            workflow.routes = Some(routes);
+                            let mixed = crate::jobs::file_upload(job)
+                                || matches!(
+                                    job,
+                                    "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+                                );
+                            let primary =
+                                usize::from(crate::jobs::Recorder::from_job(job).is_some());
+                            if (mixed && routes.iter().all(Option::is_none))
+                                || (!mixed && routes[primary].is_none())
+                            {
                                 skipped += 1;
-                                if t["OverrideFTP"] == true || t["OverrideCustomUploader"] == true {
-                                    continue;
-                                }
+                                unavailable += 1;
                                 workflow.upload = Some(false);
                             }
                         }
@@ -1071,6 +1117,7 @@ impl Config {
                 - invalid_profiles
                 - unknown_actions
                 - invalid_keys
+                - unavailable
                 - usize::from(shortener_issue.is_some());
             let mut reasons = Vec::new();
             for (count, label) in [
@@ -1086,6 +1133,10 @@ impl Config {
                 (
                     invalid_keys,
                     tr!("invalid shortcuts", "некорректные клавиши"),
+                ),
+                (
+                    unavailable,
+                    tr!("unavailable destinations", "недоступные назначения"),
                 ),
                 (other, tr!("other settings", "прочие настройки")),
             ] {
@@ -1476,7 +1527,7 @@ mod tests {
         }
         .merge(vec![raw.clone(), defaults.clone(), keys])
         .unwrap();
-        assert_eq!(cfg.keys[0].profile, cfg.image);
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).file, cfg.image);
         assert_eq!(cfg.file, cfg.text);
         assert!(!cfg.auto);
         assert!(msg.contains('×') && !msg.contains("fake") && !msg.contains("sample"));
@@ -1573,9 +1624,16 @@ mod tests {
                 "ScanQR",
                 "Monitor",
                 "PinToScreen",
-                "ScreenRecorderGIFCustomRegion"
+                "ScreenRecorderGIFCustomRegion",
+                "FileUpload",
+                "FolderUpload",
+                "DragDropUpload"
             ]
         );
+        for key in &cfg.keys[4..] {
+            assert_eq!(key.workflow.routes, Some([None; 3]));
+            assert_eq!(key.workflow.upload, Some(false));
+        }
         let cfg = cfg.snapshot(Some(&cfg.keys[3]));
         assert_eq!(cfg.region.unwrap().rect.w, 200);
         assert_eq!(cfg.gif_fps, 17);
@@ -1850,8 +1908,8 @@ mod tests {
             (service(cfg.image), service(cfg.file), service(cfg.text)),
             ("Chevereto", "OwnCloud", "Hastebin")
         );
-        assert_eq!(service(cfg.keys[0].profile), "Seafile");
-        assert_eq!(service(cfg.keys[1].profile), "Pomf");
+        assert_eq!(service(cfg.snapshot(Some(&cfg.keys[0])).file), "Seafile");
+        assert_eq!(service(cfg.snapshot(Some(&cfg.keys[1])).image), "Pomf");
         assert!(!cfg.auto);
         let dir = tempfile::tempdir().unwrap();
         for (i, p) in cfg.profiles.iter().enumerate() {
@@ -1884,7 +1942,7 @@ mod tests {
         assert_eq!(files.0["OneShot"], true);
         assert_eq!(files.0["TTLUnit"], 0);
         assert_eq!(files.0["TTL"], 2);
-        assert_eq!(cfg.keys[0].profile, cfg.image);
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).file, cfg.image);
         assert_eq!(cfg.text, cfg.file);
         assert!(!cfg.auto);
         let dir = tempfile::tempdir().unwrap();
@@ -1908,7 +1966,7 @@ mod tests {
             .merge(vec![settings, accounts, keys])
             .unwrap();
         assert_eq!((cfg.image, cfg.file, cfg.text), (Some(0), Some(1), None));
-        assert_eq!(cfg.keys[0].profile, Some(0));
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).image, Some(0));
         assert!(!cfg.auto);
         let profile = &cfg.profiles[0];
         assert!(!profile.json().contains("private"));
@@ -1939,7 +1997,11 @@ mod tests {
         .merge(docs)
         .unwrap();
         assert_eq!((cfg.image, cfg.file, cfg.text), (Some(2), Some(3), Some(0)));
-        assert_eq!(cfg.keys[0].profile, Some(1));
+        let shortcut = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(
+            (shortcut.image, shortcut.file, shortcut.text),
+            (Some(1), Some(3), Some(0))
+        );
         assert_eq!(cfg.profiles[1].field("Password"), "");
         assert_eq!(cfg.profiles[1].field("HostKeySHA256"), "");
         assert_eq!(cfg.profiles[1].field("Keypath"), "");
@@ -2060,8 +2122,14 @@ mod tests {
         let (cfg, _) = Config::default().merge(vec![keys, profiles]).unwrap();
         assert_eq!((cfg.image, cfg.file, cfg.text), (None, None, Some(1)));
         assert_eq!(cfg.profiles.len(), 2);
-        assert_eq!(cfg.keys.len(), 1);
-        assert_eq!(cfg.keys[0].profile, Some(1));
+        assert_eq!(cfg.keys.len(), 2);
+        assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).image, Some(1));
+        let unresolved = cfg.snapshot(Some(&cfg.keys[1]));
+        assert_eq!(
+            (unresolved.image, unresolved.file, unresolved.text),
+            (None, None, None)
+        );
+        assert!(!unresolved.auto);
     }
 
     #[test]

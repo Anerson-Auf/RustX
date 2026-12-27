@@ -111,6 +111,8 @@ impl Item {
         let [image, file, text] = routes.unwrap_or([cfg.image, cfg.file, cfg.text]);
         let kind = files.kind(&path);
         let route = match kind {
+            "img" if routes.is_some() || cfg.strict_routes[0] => image,
+            "text" if routes.is_some() || cfg.strict_routes[2] => text,
             "img" => image.or(file),
             "text" => text.or(file),
             _ => file,
@@ -763,6 +765,31 @@ mod tests {
         assert_eq!(q.items[0].remote.as_deref(), Some("public__1.svg"));
         assert_eq!(fs::read(&input).unwrap(), b"original");
         assert_eq!(dir.path().read_dir().unwrap().count(), 2);
+    }
+    #[test]
+    fn explicit_missing_route_never_falls_back_to_the_file_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("private.png");
+        fs::write(&path, "pixels").unwrap();
+        let mut cfg = plan();
+        cfg.image = None;
+        let default = Queue::scan(cfg.snapshot(None), vec![path.clone()]).unwrap();
+        assert_eq!(default.items[0].server, Some(0));
+        let stamp = Stamp::from(&path.metadata().unwrap());
+        let watch = Item::new(
+            path.clone(),
+            stamp,
+            None,
+            &cfg,
+            &cfg.files,
+            Some([None, Some(0), None]),
+            None,
+        );
+        assert_eq!(watch.server, None);
+        cfg.keys[0].workflow.routes = Some([None, Some(0), None]);
+        let queue = Queue::scan(cfg.snapshot(Some(&cfg.keys[0])), vec![path]).unwrap();
+        assert_eq!(queue.items[0].server, None);
+        assert!(queue.validate(&cfg).is_err());
     }
     #[test]
     fn by_type_keeps_the_file_route_when_sending_original_bytes() {

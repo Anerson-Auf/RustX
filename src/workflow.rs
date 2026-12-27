@@ -95,7 +95,8 @@ pub struct Workflow {
     pub effects: Option<bool>,
     pub preset: Option<Vec<crate::effects::Effect>>,
     pub upload: Option<bool>,
-    pub clipboard_routes: Option<[Option<usize>; 3]>,
+    #[serde(rename = "clipboard_routes")]
+    pub routes: Option<[Option<usize>; 3]>,
     pub shortener: LinkRoute,
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,13 +461,77 @@ impl Workflow {
     }
 }
 impl Config {
+    pub fn routes_for(&self, key: Option<&Binding>) -> [Option<usize>; 3] {
+        let mut routes = [self.image, self.file, self.text];
+        if let Some(key) = key {
+            if let Some(map) = key.workflow.routes {
+                routes = map;
+            }
+            if let Some(index) = key.profile {
+                match key.job.as_str() {
+                    "ShortenURL" => {}
+                    "UploadText" | "IndexFolder" => routes[2] = Some(index),
+                    _ => routes = [Some(index); 3],
+                }
+            }
+        }
+        for (slot, kind) in routes.iter_mut().zip(["img", "file", "text"]) {
+            *slot = slot.filter(|&i| self.profiles.get(i).is_some_and(|p| p.supports(kind)));
+        }
+        routes
+    }
+
+    pub fn set_route(&mut self, i: usize, slot: usize, value: Option<usize>) -> bool {
+        let Some(kind) = ["img", "file", "text"].get(slot) else {
+            return false;
+        };
+        let Some(key) = self.keys.get(i) else {
+            return false;
+        };
+        if value.is_some_and(|n| !self.profiles.get(n).is_some_and(|p| p.supports(kind))) {
+            return false;
+        }
+        let mut routes = self.routes_for(Some(key));
+        routes[slot] = value;
+        self.keys[i].profile = None;
+        self.keys[i].workflow.routes = Some(routes);
+        true
+    }
+
+    pub fn remove_shortcut_profile(&mut self, removed: usize) {
+        self.keys.retain_mut(|key| {
+            if key.profile == Some(removed) {
+                if matches!(
+                    key.job.as_str(),
+                    "ShortenURL" | "UploadText" | "IndexFolder"
+                ) {
+                    return false;
+                }
+                key.profile = None;
+                key.workflow.routes = Some([None; 3]);
+                key.workflow.upload = Some(false);
+            }
+            let shift = |n: usize| (n != removed).then(|| n - usize::from(n > removed));
+            key.profile = key.profile.and_then(shift);
+            key.workflow.shortener.remove(removed);
+            if let Some(routes) = &mut key.workflow.routes {
+                for slot in routes {
+                    *slot = slot.and_then(shift);
+                }
+            }
+            true
+        });
+    }
+
     // Capture workers share immutable profiles and never copy history or the hotkey table.
     pub fn snapshot(&self, binding: Option<&Binding>) -> Arc<Self> {
+        let [image, file, text] = self.routes_for(binding);
         let mut cfg = Self {
             profiles: self.profiles.clone(),
-            image: self.image,
-            file: self.file,
-            text: self.text,
+            image,
+            file,
+            text,
+            strict_routes: self.strict_routes,
             shortener: self.shortener,
             folder: self.folder.clone(),
             format: self.format.clone(),
@@ -531,26 +596,16 @@ impl Config {
         };
         if let Some(key) = binding {
             key.workflow.apply(&mut cfg);
-            if let Some([image, file, text]) = key.workflow.clipboard_routes {
-                cfg.image = image;
-                cfg.file = file;
-                cfg.text = text;
+            if key.workflow.routes.is_some() || key.profile.is_some() {
+                cfg.strict_routes = [true; 3];
             }
             match key.workflow.shortener {
                 LinkRoute::Inherit => {}
                 LinkRoute::Missing => cfg.shortener = None,
                 LinkRoute::Profile(slot) => cfg.shortener = Some(slot),
             }
-            if key.profile.is_some() {
-                match key.job.as_str() {
-                    "ShortenURL" => cfg.shortener = key.profile,
-                    "UploadText" | "IndexFolder" => cfg.text = key.profile,
-                    _ => {
-                        cfg.image = key.profile;
-                        cfg.file = key.profile;
-                        cfg.text = key.profile;
-                    }
-                }
+            if key.job == "ShortenURL" && key.profile.is_some() {
+                cfg.shortener = key.profile;
             }
         }
         Arc::new(cfg)
