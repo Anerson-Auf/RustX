@@ -148,6 +148,16 @@ RustX sends one file at a time. **Stop** finishes the current transfer and keeps
 
 **Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
+**Copy a link as Markdown, HTML, BBCode or wiki markup.** Click **…** beside an uploaded item in History or the queue. Pick a format, check the preview and press Ctrl + C. Choose **Tools → Format clipboard URL** to format an existing link locally. Both **Format clipboard URL** and **Last upload** can be bound under **Settings → Add shortcut → App**.
+
+<details><summary>View link formats</summary>
+
+<img src="docs/readme/links.png" alt="Markdown preview with a thumbnail linking to the original image" width="100%">
+
+**Settings → After upload** controls the default format, automatic copying, QR codes and the result screen. To review before copying, turn on **Show upload result** and turn off **Copy link after upload**. Automatic shortening requires separate permission for the selected service.
+
+</details>
+
 **Bring your history.** Click the download icon next to **History** and choose ShareX's `History.json`. RustX keeps up to 100 recent entries without copying the original files. The filter beside History cycles through images, recordings and uploaded items. For new uploads, the key icon copies a private deletion link when the uploader provides one. Keep that link to yourself.
 
 **Use local tools.** Compare two images of the same size, highlight changed pixels, join up to 32 images, strip metadata or create a thumbnail. Copy a HEX palette or a file's SHA-256 digest. These tools, scrolling captures and timed sequences save locally even when automatic uploads are enabled.

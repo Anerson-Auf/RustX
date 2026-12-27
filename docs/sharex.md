@@ -89,6 +89,24 @@ Queue entries use the shortcut's server overrides or the configured destinations
 
 Files are sent individually. The queue does not recreate local subfolders on the server. Resolve duplicate filenames on the same profile before sending. Copy links before closing the queue. Existing capture history entries retain their returned links. For custom HTTP profiles, a successful HTTP response without a usable link is excluded from bulk retries to avoid duplicate uploads.
 
+## After upload
+
+Use **Settings → After upload** to choose a default link format. Individual capture and upload shortcuts can override it. The result screen offers a preview and Ctrl + C. Escape returns to the queue or Capture page. The link icon next to **History** reopens the most recent upload in this session. Multi-file uploads keep their queue on screen. Automatic copy uses one formatted result per file once all uploads succeed. **Copy links** always gives plain URLs.
+
+| ShareX setting | RustX behavior |
+| --- | --- |
+| `CopyURLToClipboard`, `ShowQRCode`, `ShowAfterUploadWindow` | Copy the formatted result, display a QR code or open the result screen for single uploads |
+| `OpenURL`, `ShareURL` | Show the result screen. Opening a browser or copying text requires a click unless automatic copying is also enabled |
+| `UseURLShortener`, `AutoShortenURLLength` | Shorten every URL or only those longer than a positive threshold. Both require local permission |
+| `AutoCloseAfterUploadForm` | Close the result screen after manual copying |
+| `ClipboardContentFormat`, `ClipboardContentFormats` | Import the task format and up to 32 named templates from the application settings |
+
+Use `$url` for the original link, `$shorturl` for a shortened link, `$thumbnailurl` for a preview image or `$result` for the short link when available and the original otherwise. For example, `[![]($thumbnailurl)]($url)` links a thumbnail to the original image. The history importer also reads `ShortenedURL` and `ThumbnailURL`.
+
+Templates require a link field and can include `$filename`, `$filenamenoext`, `$uploadtime` in milliseconds and `%y`, `%mo`, `%d`, `%h`, `%m`, `%s`, `%ms`. A template is limited to 2 KiB and its output to 32 KiB. Missing data falls back to a plain link. Private deletion links and local directory names are unavailable to templates. Review imported markup before publishing it.
+
+**Automatic shortening sends complete URLs to a second server**, including any private query parameters. Check the host before enabling it. Importing profiles, editing a server or switching destinations turns the permission off. If the shortener fails, the original link remains available. Use **Send URL to shortener** to retry without resending the file.
+
 ## Editing and exporting
 
 Choose **New** or click the pencil to edit JSON. **Export** saves a custom HTTP uploader as `.sxcu` or a storage account as a single-account JSON configuration. Credentials appear in plain text in the editor and in exported files. Choose a new name to avoid overwriting an existing file.
@@ -187,7 +205,7 @@ Use the play icon in the profile editor to try response templates locally. Paste
 
 The tester and live uploader support single JSON values reached through keys and array indices. Filters, recursive JSONPath, `{outputbox}` and HTTP DELETE are unsupported.
 
-For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. Automatic uploads never trigger shortening.
+For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. See [After upload](#after-upload) for automatic shortening.
 
 Import profiles from trusted sources only. Check the server address and prefer HTTPS. RustX does not follow upload redirects. Import and validation do not send a request.
 
