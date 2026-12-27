@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -121,6 +121,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.sources=Some(vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}]);
                 }
                 s.new_server=name=="providers";
+                if matches!(name,"box"|"gcs"|"cloud-export"){
+                    s.new_template=Some(match name{"box"=>view::Template::BoxStorage,"cloud-export"=>view::Template::Dropbox,_=>view::Template::GoogleCloudStorage});
+                    s.open_profile=Some(s.config.profiles.len());
+                }
                 if name=="shared-folder"{
                     s.new_template=Some(view::Template::SharedFolder);
                     s.open_profile=Some(s.config.profiles.len());
@@ -152,6 +156,23 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     cx.background_executor().timer(Duration::from_millis(20)).await;
                 }
                 shell.update(cx,|s,_|assert!(s.photos.as_ref().unwrap().ready(),"{name} {}",s.status));
+            }
+            if matches!(name,"box"|"gcs"|"cloud-export"){
+                window.update(cx,|_,w,cx|{
+                    w.draw(cx).clear(cx);
+                    shell.update(cx,|s,cx|{
+                        let Some((_,view::ProfileFields::Cloud(form)))=&mut s.draft else {panic!("Expected cloud draft")};
+                        form.exercise(w,cx);
+                        if name=="cloud-export"{
+                            form.preview_export();
+                            use view::Template::{GoogleDrive,OneDrive,Imgur,Gist};
+                            for other in [GoogleDrive,OneDrive,Imgur,Gist]{
+                                view::exercise_cloud_template(other,w,cx);
+                            }
+                        }
+                        cx.notify();
+                    });
+                }).unwrap();
             }
             if name=="shared-folder"{
                 window.update(cx,|_,w,cx|{

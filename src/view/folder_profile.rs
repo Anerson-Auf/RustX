@@ -6,12 +6,17 @@ use serde_json::json;
 pub(crate) enum ProfileFields {
     Json(Entity<TextareaState>),
     Folder(FolderForm),
+    Cloud(super::cloud_profile::CloudForm),
 }
 
 impl ProfileFields {
     pub(super) fn new(profile: Profile, w: &mut Window, cx: &mut Cx) -> Self {
         if profile.shared_folder() {
             Self::Folder(FolderForm::new(&profile, w, cx))
+        } else if let Some(service) = crate::cloud::Service::of(&profile) {
+            Self::Cloud(super::cloud_profile::CloudForm::new(
+                service, profile, w, cx,
+            ))
         } else {
             let json = profile.json();
             Self::Json(cx.new(|cx| TextareaState::new(w, cx).rows(10).default_value(json)))
@@ -22,6 +27,7 @@ impl ProfileFields {
         match self {
             Self::Json(state) => config::parse_profile(&state.read(cx).value()),
             Self::Folder(form) => form.read(cx).map(|(profile, _)| profile),
+            Self::Cloud(form) => form.read(cx),
         }
     }
 }

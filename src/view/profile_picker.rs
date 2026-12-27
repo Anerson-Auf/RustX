@@ -21,6 +21,8 @@ pub(crate) enum Template {
     SharedFolder,
     Dropbox,
     GoogleDrive,
+    BoxStorage,
+    GoogleCloudStorage,
     OneDrive,
     Imgur,
     Gist,
@@ -34,7 +36,15 @@ const GROUPS: [&[Template]; 5] = [
         Nextcloud, OwnCloud, Seafile, Immich, Plik, Chevereto, Pomf, Hastebin,
     ],
     &[Sftp, Ftps, Ftp, S3, SharedFolder],
-    &[Dropbox, GoogleDrive, OneDrive, Imgur, Gist],
+    &[
+        Dropbox,
+        GoogleDrive,
+        OneDrive,
+        BoxStorage,
+        GoogleCloudStorage,
+        Imgur,
+        Gist,
+    ],
     &[
         Links(Link::Yourls),
         Links(Link::Kutt),
@@ -67,6 +77,8 @@ impl Template {
             SharedFolder => tr!("Shared folder", "Общая папка"),
             Dropbox => "Dropbox",
             GoogleDrive => "Google Drive",
+            BoxStorage => "Box",
+            GoogleCloudStorage => "Google Cloud Storage",
             OneDrive => "OneDrive",
             Imgur => "Imgur",
             Gist => "GitHub Gist",
@@ -123,6 +135,12 @@ impl Template {
             GoogleDrive | OneDrive => {
                 json!({"RustXService":if self==GoogleDrive{"GoogleDrive"}else{"OneDrive"},"AccessToken":"","FolderID":"","Share":false})
             }
+            BoxStorage => {
+                json!({"RustXService":"Box","AccessToken":"","FolderID":"0","Share":false,"Access":"collaborators"})
+            }
+            GoogleCloudStorage => {
+                json!({"RustXService":"GoogleCloudStorage","AccessToken":"","Bucket":"","ObjectPrefix":"screens/%y/%mo","Domain":"","RemoveExtensionImage":false,"RemoveExtensionVideo":false,"RemoveExtensionText":false,"Share":false})
+            }
             Imgur => {
                 json!({"RustXService":"Imgur","AccessToken":"","ClientID":"","Album":"","Direct":true})
             }
@@ -160,7 +178,8 @@ pub(super) fn picker(cx: &Cx) -> Div {
                 Chevereto | Imgur | Immich => I::Image,
                 Hastebin | Gist => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
-                Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive => I::CloudUpload,
+                Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive | BoxStorage
+                | GoogleCloudStorage => I::CloudUpload,
                 _ => I::Server,
             };
             choices = choices.child(

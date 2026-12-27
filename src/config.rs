@@ -111,7 +111,7 @@ impl Profile {
         Shortener::of(self).is_some()
             || (self.shortens_urls() && self.field("DestinationType").trim() == "URLShortener")
     }
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         self.endpoint()?;
         for key in ["Headers", "Parameters", "Arguments"] {
             ensure!(
@@ -188,7 +188,7 @@ impl Profile {
             return provider.endpoint(self);
         }
         if let Some(service) = Service::of(self) {
-            return Ok(reqwest::Url::parse(service.endpoint())?);
+            return service.profile_url(self);
         }
         if let Some(store) = Storage::from(self)? {
             return store.base(self);
@@ -244,7 +244,9 @@ impl Profile {
         }
     }
     pub fn name(&self) -> String {
-        if let Some(bucket) = self.0["Bucket"].as_str() {
+        if self.0.get("RustXService").is_none()
+            && let Some(bucket) = self.0["Bucket"].as_str()
+        {
             return bucket.to_owned();
         }
         let name = self.field("Name").trim();
@@ -658,6 +660,7 @@ impl Config {
         let mut skipped = 0;
         let mut blank_urls = 0;
         let mut invalid_profiles = 0;
+        let mut missing_tokens = 0;
         let mut unknown_actions = 0;
         let mut invalid_keys = 0;
         let mut shortener_issue = None;
@@ -794,8 +797,17 @@ impl Config {
                 }
                 for account in Service::accounts(v) {
                     let service = Service::of(&account).unwrap();
-                    let idx = self.add(account)?;
-                    destinations.cloud.insert(service.name(), idx);
+                    let needs_token = account.field("AccessToken").is_empty();
+                    match self.add(account) {
+                        Ok(idx) => {
+                            missing_tokens += usize::from(needs_token);
+                            destinations.cloud.insert(service.name(), idx);
+                        }
+                        Err(_) => {
+                            skipped += 1;
+                            invalid_profiles += 1;
+                        }
+                    }
                 }
                 self.image = destinations.resolve(v, defaults, defaults, "Image");
                 self.file = destinations.resolve(v, defaults, defaults, "File");
@@ -1081,6 +1093,12 @@ impl Config {
                 reasons.push(reason.to_owned());
             }
             msg.push_str(&format!(" ({})", reasons.join(", ")));
+        }
+        if missing_tokens > 0 {
+            msg.push_str(&tr_format!(
+                " · enter access tokens × {missing_tokens}",
+                " · укажите токены доступа × {missing_tokens}"
+            ));
         }
         if upload {
             msg.push_str(tr!(
@@ -1442,6 +1460,49 @@ mod tests {
         assert_eq!(reloaded.profiles[0].0, account.0);
         assert_eq!(reloaded.file, None);
     }
+    #[test]
+    fn cloud_storage_box_and_shortcuts_survive_import_and_export() {
+        let defaults = json!({"DefaultTaskSettings":{"ImageDestination":"FileUploader","ImageFileDestination":"GoogleCloudStorage","FileDestination":"Box","TextDestination":"FileUploader","TextFileDestination":"Box"}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"ScreenRecorder","UseDefaultDestinations":false,"FileDestination":"GoogleCloudStorage"}}]});
+        let mut raw = json!({"BoxOAuth2Info":{"Token":{"access_token":"$DPAPIEncrypted$fake","refresh_token":"never-keep"}},"BoxSelectedFolder":{"id":"54"},"BoxShare":true,"BoxShareAccessLevel":"Company",
+            "GoogleCloudStorageOAuth2Info":{"Token":{"access_token":"sample","refresh_token":"never-keep"},"Client_Secret":"never-keep"},"GoogleCloudStorageBucket":"captures","GoogleCloudStorageObjectPrefix":"shots/%y","GoogleCloudStorageDomain":"cdn.example.org/img","GoogleCloudStorageSetPublicACL":false,"GoogleCloudStorageRemoveExtensionVideo":true});
+        let (cfg, msg) = Config {
+            auto: true,
+            ..Default::default()
+        }
+        .merge(vec![raw.clone(), defaults.clone(), keys])
+        .unwrap();
+        assert_eq!(cfg.keys[0].profile, cfg.image);
+        assert_eq!(cfg.file, cfg.text);
+        assert!(!cfg.auto);
+        assert!(msg.contains('×') && !msg.contains("fake") && !msg.contains("sample"));
+        let bx = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(bx.field("RustXService"), "Box");
+        assert_eq!(bx.field("FolderID"), "54");
+        assert_eq!(bx.field("Access"), "company");
+        assert_eq!(bx.field("AccessToken"), "");
+        let gcs = &cfg.profiles[cfg.image.unwrap()];
+        assert_eq!(gcs.field("RustXService"), "GoogleCloudStorage");
+        assert_eq!(gcs.field("Bucket"), "captures");
+        assert_eq!(gcs.field("ObjectPrefix"), "shots/%y");
+        assert_eq!(gcs.field("Domain"), "cdn.example.org/img");
+        assert_eq!(gcs.0["Share"], false);
+        assert_eq!(gcs.0["RemoveExtensionVideo"], true);
+        let dir = tempfile::tempdir().unwrap();
+        for profile in [bx, gcs] {
+            let path = dir
+                .path()
+                .join(format!("{}.json", profile.field("RustXService")));
+            profile.export(&path).unwrap();
+            let (copy, _) = Config::default().import(&path).unwrap();
+            assert_eq!(copy.profiles[0].0, profile.0);
+            assert!(!profile.json().contains("never-keep"));
+        }
+        raw["BoxShareAccessLevel"] = "unknown".into();
+        let (cfg, _) = Config::default().merge(vec![defaults, raw]).unwrap();
+        assert!(cfg.image.is_some() && cfg.file.is_none() && cfg.text.is_none());
+    }
+
     #[test]
     fn sharex_series_and_recording_controls_are_independent() {
         let keys = [

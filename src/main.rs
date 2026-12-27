@@ -240,6 +240,9 @@ impl Shell {
         .detach();
     }
     fn export_profile(&mut self, cx: &mut Cx) {
+        self.write_profile(false, cx)
+    }
+    fn write_profile(&mut self, template: bool, cx: &mut Cx) {
         let Some((_, draft)) = &self.draft else {
             return;
         };
@@ -247,11 +250,21 @@ impl Shell {
             Ok(p) => p,
             Err(e) => return self.fail(e, cx),
         };
+        let profile = if template {
+            let Some(provider) = cloud::Service::of(&profile) else {
+                return;
+            };
+            provider.template(&profile)
+        } else {
+            profile
+        };
         let shared = profile.shared_folder();
         let dir = dirs::document_dir().unwrap_or_else(config::root);
         let save = cx.prompt_for_new_path(
             &dir,
-            Some(if profile.0.get("RequestURL").is_some() {
+            Some(if template {
+                "Cloud-template.json"
+            } else if profile.0.get("RequestURL").is_some() {
                 "Uploader.sxcu"
             } else {
                 "Storage.json"
@@ -266,7 +279,9 @@ impl Shell {
                     move || profile.export(&path),
                     move |s, _, cx| {
                         s.message(
-                            if shared {
+                            if template {
+                                tr!("Template saved without token", "Шаблон сохранён без токена")
+                            } else if shared {
                                 tr!("Folder profile exported", "Профиль папки экспортирован")
                             } else {
                                 tr!(

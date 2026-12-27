@@ -35,6 +35,15 @@ pub(crate) use photo_tools::exercise_photos;
 pub(crate) use trim::Trim;
 #[cfg(feature = "visual-tests")]
 pub(crate) use trim::exercise_export;
+mod cloud_profile;
+#[cfg(feature = "visual-tests")]
+pub(crate) fn exercise_cloud_template(template: Template, w: &mut Window, cx: &mut Cx) {
+    let profile = config::Profile(template.profile());
+    let ProfileFields::Cloud(mut form) = ProfileFields::new(profile, w, cx) else {
+        panic!("Expected cloud template")
+    };
+    form.exercise(w, cx);
+}
 mod folder_profile;
 mod links_panel;
 mod pin_settings;
@@ -822,6 +831,9 @@ impl Shell {
             return profile_picker::picker(cx);
         }
         if let Some((_, ProfileFields::Folder(form))) = &self.draft {
+            return form.panel(cx);
+        }
+        if let Some((_, ProfileFields::Cloud(form))) = &self.draft {
             return form.panel(cx);
         }
         if let Some((index, ProfileFields::Json(state))) = &self.draft {

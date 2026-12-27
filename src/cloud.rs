@@ -16,6 +16,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod files;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Service {
     Dropbox,
@@ -23,17 +25,53 @@ pub enum Service {
     OneDrive,
     Imgur,
     Gist,
+    Box,
+    GoogleCloudStorage,
 }
 
-const SERVICES: [Service; 5] = [
+const SERVICES: [Service; 7] = [
     Service::Dropbox,
     Service::GoogleDrive,
     Service::OneDrive,
     Service::Imgur,
     Service::Gist,
+    Service::Box,
+    Service::GoogleCloudStorage,
 ];
 
 impl Service {
+    pub fn template(self, profile: &Profile) -> Profile {
+        let fields: &[&str] = match self {
+            Self::Box => &["FolderID", "Access", "Share"],
+            Self::GoogleCloudStorage => &[
+                "Bucket",
+                "Domain",
+                "ObjectPrefix",
+                "Share",
+                "RemoveExtensionImage",
+                "RemoveExtensionText",
+                "RemoveExtensionVideo",
+            ],
+            Self::GoogleDrive => &["FolderID", "Share", "Direct"],
+            Self::OneDrive => &["FolderID", "Share"],
+            Self::Gist => &["Share", "Direct"],
+            Self::Dropbox => &["Folder", "Share", "Direct"],
+            Self::Imgur => &["Album", "Direct"],
+        };
+        let mut template =
+            json!({"RustXService":self.name(),"Name":profile.field("Name"),"AccessToken":""});
+        for &key in fields {
+            if let Some(value) = profile
+                .0
+                .get(key)
+                .filter(|v| v.is_boolean() || v.is_string())
+            {
+                template[key] = value.clone();
+            }
+        }
+        Profile(template)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Dropbox => "Dropbox",
@@ -41,6 +79,8 @@ impl Service {
             Self::OneDrive => "OneDrive",
             Self::Imgur => "Imgur",
             Self::Gist => "Gist",
+            Self::Box => "Box",
+            Self::GoogleCloudStorage => "GoogleCloudStorage",
         }
     }
     pub fn of(p: &Profile) -> Option<Self> {
@@ -60,6 +100,8 @@ impl Service {
             Self::OneDrive => "https://graph.microsoft.com/v1.0/me/drive",
             Self::Imgur => "https://api.imgur.com/3/upload",
             Self::Gist => "https://api.github.com/gists",
+            Self::Box => "https://upload.box.com/api/2.0/files/content",
+            Self::GoogleCloudStorage => "https://storage.googleapis.com/upload/storage/v1/b",
         }
     }
     pub fn label(self, p: &Profile) -> &'static str {
@@ -67,6 +109,14 @@ impl Service {
             && (self != Self::Imgur || p.field("ClientID").is_empty())
         {
             tr!("Enter access token", "Нужен токен доступа")
+        } else if self == Self::Box && p.0["Share"] == true {
+            match files::box_access(&p.0["Access"]) {
+                Some("open") => tr!("Public link", "Публичная ссылка"),
+                Some("company") => tr!("Company link", "Для компании"),
+                _ => tr!("Invited people", "По приглашению"),
+            }
+        } else if self == Self::GoogleCloudStorage && p.0["Share"] != true {
+            tr!("Bucket permissions", "По правам бакета")
         } else if p.0["Share"] == true {
             tr!("Public link", "Публичная ссылка")
         } else if matches!(self, Self::Imgur | Self::Gist) {
@@ -88,9 +138,18 @@ impl Service {
     pub fn accounts(raw: &Value) -> impl Iterator<Item = Profile> + '_ {
         SERVICES.into_iter().filter_map(move |service| {
             let auth = &raw[service.account_key()];
-            let token = auth["Token"]["access_token"]
-                .as_str()
-                .filter(|s| !s.is_empty())?;
+            let token = auth["Token"]["access_token"].as_str().unwrap_or_default();
+            if token.is_empty()
+                && !(service == Self::GoogleCloudStorage
+                    && raw["GoogleCloudStorageBucket"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    || service == Self::Box
+                        && raw["BoxOAuth2Info"].is_object()
+                        && raw["BoxSelectedFolder"].is_object())
+            {
+                return None;
+            }
             if service == Self::Gist
                 && raw["GistCustomURL"]
                     .as_str()
@@ -111,6 +170,38 @@ impl Service {
                 }
             };
             match service {
+                Self::Box => {
+                    let folder = raw["BoxSelectedFolder"].get("id").unwrap_or(&Value::Null);
+                    set("Share", &raw["BoxShare"]);
+                    account["FolderID"] = if folder.is_null() {
+                        "0".into()
+                    } else if let Some(n) = folder.as_u64() {
+                        n.to_string().into()
+                    } else {
+                        folder.clone()
+                    };
+                    let access = files::box_access(&raw["BoxShareAccessLevel"]);
+                    account["Access"] = access
+                        .unwrap_or(if account["Share"] == true {
+                            ""
+                        } else {
+                            "collaborators"
+                        })
+                        .into();
+                }
+                Self::GoogleCloudStorage => {
+                    for field in [
+                        "Bucket",
+                        "Domain",
+                        "ObjectPrefix",
+                        "RemoveExtensionImage",
+                        "RemoveExtensionText",
+                        "RemoveExtensionVideo",
+                    ] {
+                        set(field, &raw[format!("GoogleCloudStorage{field}")]);
+                    }
+                    set("Share", &raw["GoogleCloudStorageSetPublicACL"]);
+                }
                 Self::Dropbox => {
                     set("Folder", &raw["DropboxUploadPath"]);
                     set("Share", &raw["DropboxAutoCreateShareableLink"]);
@@ -145,9 +236,12 @@ impl Service {
         })
     }
     pub fn config(raw: &Value) -> bool {
-        SERVICES
-            .iter()
-            .any(|s| raw.get(s.account_key()).is_some_and(Value::is_object))
+        raw["GoogleCloudStorageBucket"]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+            || SERVICES
+                .iter()
+                .any(|s| raw.get(s.account_key()).is_some_and(Value::is_object))
     }
 }
 pub(crate) struct Content {
@@ -256,6 +350,8 @@ impl Service {
         );
         let folder = p.field("FolderID");
         let request = match self {
+            Self::Box => files::box_request(client, p, file)?,
+            Self::GoogleCloudStorage => files::gcs_request(client, p, file)?,
             Self::Dropbox => {
                 ensure!(file.len <= 150_000_000, large);
                 let dir = crate::storage::expand(p.field("Folder"), "", &chrono::Local::now());
@@ -398,6 +494,8 @@ impl Service {
         let token = p.field("AccessToken");
         let field = |key: &str| record[key].as_str().context(missing);
         match self {
+            Self::Box => files::box_link(client, p, record),
+            Self::GoogleCloudStorage => files::gcs_link(p, record),
             Self::Dropbox => {
                 let path = field("path_display")?;
                 if !share {
@@ -495,6 +593,39 @@ fn json_reply(request: RequestBuilder) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
+    fn tokenless_profiles_keep_available_destinations() {
+        let raw = json!({"GoogleCloudStorageBucket":"captures","BoxOAuth2Info":{},"BoxSelectedFolder":{"id":"54"}});
+        assert!(Service::config(&raw));
+        let accounts = Service::accounts(&raw).collect::<Vec<_>>();
+        assert_eq!(accounts.len(), 2);
+        for account in accounts {
+            assert!(account.endpoint().is_ok());
+            assert!(account.field("AccessToken").is_empty());
+            assert_ne!(account.0["Share"], true);
+        }
+    }
+
+    #[test]
+    fn cloud_templates_include_only_destination_settings() {
+        for service in SERVICES {
+            let p = Profile(
+                json!({"RustXService":service.name(),"Name":"Test","FolderID":"42","Bucket":"screens","Domain":"cdn.example.org","Share":true,"Access":"company","Direct":true,"ClientID":"secret","AccessToken":"secret","PrivateField":"secret","Headers":{"x":"secret"}}),
+            );
+            let template = service.template(&p);
+            assert!(!template.json().contains("secret"));
+            assert!(Service::of(&template) == Some(service));
+            assert!(template.endpoint().is_ok());
+            assert_eq!(template.field("AccessToken"), "");
+            if service == Service::Box {
+                assert_eq!(template.field("Access"), "company");
+            }
+            if service == Service::GoogleCloudStorage {
+                assert_eq!(template.field("Domain"), "cdn.example.org");
+            }
+        }
+    }
+
+    #[test]
     fn access_tokens_only_to_fixed_provider_hosts() {
         let client = Client::new();
         for (service, host) in [
@@ -503,9 +634,11 @@ mod tests {
             (Service::Gist, "api.github.com"),
             (Service::GoogleDrive, "www.googleapis.com"),
             (Service::Imgur, "api.imgur.com"),
+            (Service::Box, "upload.box.com"),
+            (Service::GoogleCloudStorage, "storage.googleapis.com"),
         ] {
             let p = Profile(
-                json!({"RustXService":service.name(),"AccessToken":"example","Folder":"screens","FolderID":"demoID!123","Endpoint":"https://other.invalid"}),
+                json!({"RustXService":service.name(),"AccessToken":"example","Folder":"screens","FolderID":if service==Service::Box{"123"}else{"demoID!123"},"Bucket":"sample","Endpoint":"https://other.invalid","Domain":"cdn.example.org"}),
             );
             let mut file = Content::new(Source::Text("sample", None)).unwrap();
             if service != Service::Gist {
@@ -536,7 +669,10 @@ mod tests {
                         .unwrap()
                         .starts_with("multipart/related;")
                 ),
-                Service::Imgur => assert!(
+                Service::GoogleCloudStorage => {
+                    assert_eq!(req.url().path(), "/upload/storage/v1/b/sample/o")
+                }
+                Service::Imgur | Service::Box => assert!(
                     req.headers()["content-type"]
                         .to_str()
                         .unwrap()
