@@ -260,15 +260,21 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Take timed screenshots.** Set the interval and frame count in Settings. Select a region and press <kbd>I</kbd>. Press Esc or use the **Stop timed captures** shortcut to finish early. Completed screenshots stay in History.
 
-**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, shared folders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
+**Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, shared folders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Box, Google Cloud Storage, Imgur and GitHub Gist. Re-enter protected or expired tokens. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
-**Set up a server.** Open **Servers → New**, edit the JSON template and choose a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
+**Set up a server.** Open **Servers → New**, choose a template and save the profile. Select a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
 
 **Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, use Plik with `OneShot` enabled. You can also set a password and an expiration time.
 
 <details><summary>View server templates</summary>
 
 <img src="docs/readme/providers.png" alt="Server templates for HTTP, self-hosted services, storage and cloud accounts" width="100%">
+
+**Cloud accounts.** Choose who can open a Box link or preview a Cloud Storage object URL. To share the settings without the access token, click the download icon and choose **Without token**. Review the folder and bucket names before sharing.
+
+<img src="docs/readme/box.png" alt="Box folder and company sharing settings" width="100%">
+
+<img src="docs/readme/gcs.png" alt="Google Cloud Storage object prefix, access and link preview" width="100%">
 
 </details>
 

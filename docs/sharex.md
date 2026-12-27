@@ -383,19 +383,31 @@ Re-enter credentials that ShareX protected with DPAPI. A protected Seafile or Pl
 
 ## Cloud accounts
 
-RustX reads the current access token from the ShareX account. It omits refresh tokens and app secrets. If the token is marked `$DPAPIEncrypted$` or expires, edit `AccessToken` in **Servers**. RustX has no interactive sign-in or token renewal. Exporting a cloud profile creates a RustX JSON file with the token in plain text.
+RustX reads the current access token from the ShareX account. It omits refresh tokens and app secrets. If the token is marked `$DPAPIEncrypted$` or expires, open the profile in **Servers** and enter a new **Access token**. RustX has no interactive sign-in or token renewal.
+
+The download icon offers two RustX JSON exports. **Without token** keeps the profile name, destinations and sharing options. It omits the access token, Imgur client ID and unknown fields. **Full profile** includes the access token in plain text. Neither option changes the saved profile.
+
+![Dropbox profile with both export options](readme/cloud-export.png)
 
 | Service | Account options | Upload limits in RustX |
 | --- | --- | --- |
 | Dropbox | `Folder`, `Share`, `Direct` | Single request up to 150 MB |
 | Google Drive | `FolderID`, `Share`, `Direct` | Single request up to 5 MB |
 | OneDrive | `FolderID`, `Share` | Single request up to 250 MB, view links only |
+| Box | `FolderID`, `Share`, `Access` | Single request up to 50 MB. Folder 0 is the root |
+| Google Cloud Storage | `Bucket`, `Domain`, `ObjectPrefix`, `Share`, extension rules | Single request, no overwrite or resume |
 | Imgur | `Album`, `Direct` | Images and videos. Anonymous ShareX profiles are skipped |
 | GitHub Gist | `Share`, `Direct` | UTF-8 text up to 1 MiB, github.com only |
 
 Review `Share` before uploading. When enabled, RustX requests a shared Dropbox link, grants anyone with the link read access in Google Drive or requests an anonymous OneDrive view link. Leaving it off keeps the account's existing permissions. A sharing request can fail after the file is already uploaded. Check the folder before retrying.
 
 Imgur links and unlisted Gists are accessible to anyone who knows the URL. For Gist, `Share: true` makes the Gist public.
+
+**Box.** RustX reads `BoxSelectedFolder.id`, `BoxShare` and `BoxShareAccessLevel`. Sharing supports Open (0), Company (1) and Collaborators (2). When sharing is enabled, RustX requires a recognized access level. It [uploads the file](https://developer.box.com/reference/post-files-content) first, then [creates the shared link](https://developer.box.com/reference/put-files-id--add-shared-link). With sharing off, the link opens the file in Box.
+
+**Google Cloud Storage.** RustX reads `GoogleCloudStorageBucket`, `GoogleCloudStorageDomain`, `GoogleCloudStorageObjectPrefix` and the separate image, video and text extension flags. A custom HTTPS root affects the result link only. The file and access token always go to Google. The sample link shows where `sample.png` would go, without contacting the server.
+
+The [upload request](https://docs.cloud.google.com/storage/docs/json_api/v1/objects/insert) uses `ifGenerationMatch=0` to avoid overwriting a live object. **Public read** imports `GoogleCloudStorageSetPublicACL` and requests `publicRead`. A bucket with uniform access can reject that setting. Leaving it off preserves the bucket's access policy. Removing an extension can produce a name collision.
 
 ## Requests and responses
 
