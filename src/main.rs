@@ -116,6 +116,7 @@ struct Shell {
     review: Option<transfer::Review>,
     batch: Option<batch::Queue>,
     new_template: Option<view::Template>,
+    text_draft: Option<view::Draft>,
     trim: Option<view::Trim>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
@@ -831,6 +832,21 @@ impl Shell {
         {
             return self.recording_action(job, cx);
         }
+        if self.text_draft.is_some() {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            if !self.busy {
+                self.message(
+                    tr!(
+                        "Finish the text draft or press Esc",
+                        "Завершите работу с текстом или нажмите Esc"
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
         if self.trim.is_some() && !matches!(job, "Restore" | "OpenMainWindow") {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
@@ -879,6 +895,9 @@ impl Shell {
         self.inbox.leave();
         let plan = self.config.snapshot(binding);
         self.pin_menu = None;
+        if job == "UploadText" {
+            return self.open_text(plan, cx);
+        }
         if job == "PinToScreenMenu" {
             self.clear_review(cx);
             self.sources = None;
@@ -1704,6 +1723,7 @@ fn main() {
                         review: None,
                         batch: None,
                         new_template: None,
+                        text_draft: None,
                         trim: None,
                         clip_inputs: None,
                     };
@@ -1729,6 +1749,10 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            if s.text_draft.is_some() {
+                                s.leave_text(cx);
+                                return false;
+                            }
                             if s.inbox.sending {
                                 s.message(
                                     tr!(

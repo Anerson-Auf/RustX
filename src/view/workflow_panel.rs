@@ -3,7 +3,10 @@ use crate::workflow::{Output, Workflow};
 
 fn upload_only(job: &str) -> bool {
     crate::jobs::file_upload(job)
-        || matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
+        || matches!(
+            job,
+            "UploadText" | "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+        )
 }
 pub(super) fn configurable(job: &str) -> bool {
     upload_only(job)
@@ -422,6 +425,34 @@ impl Shell {
                     tr!("Shorten by length", "Сокращать по длине"),
                     options,
                 ));
+            }
+            if flow.shortener != crate::workflow::LinkRoute::Inherit {
+                let target = crate::links::shortener(&applied)
+                    .map(|p| p.host())
+                    .unwrap_or_else(|| tr!("Unavailable", "Недоступен").into());
+                body = body.child(
+                    line()
+                        .flex_wrap()
+                        .child(tr!("Shortcut shortener", "Сокращатель для сочетания"))
+                        .child(div().flex_1().truncate().child(target))
+                        .child(btn(
+                            cx,
+                            "reset-shortener",
+                            common,
+                            I::RotateCcw,
+                            move |s, cx| {
+                                s.change_flow(i, cx, |f| {
+                                    f.shortener = crate::workflow::LinkRoute::Inherit
+                                })
+                            },
+                        )),
+                );
+                if applied.shortener != self.config.shortener {
+                    body = body.child(muted(tr!(
+                        "Automatic shortening requires the same server in Settings.",
+                        "Для автосокращения нужен тот же сервер в настройках."
+                    )));
+                }
             }
             if !self.config.trust_shortener {
                 body = body.child(muted(tr!(

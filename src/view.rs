@@ -17,8 +17,12 @@ mod response_test;
 pub(crate) use prompt::Prompt;
 mod queue;
 mod review;
+mod text_draft;
 pub(crate) use profile_picker::Template;
 pub(crate) use response_test::ResponseTest;
+pub(crate) use text_draft::Draft;
+#[cfg(feature = "visual-tests")]
+pub(crate) use text_draft::exercise_draft;
 mod watch_panel;
 mod workflow_panel;
 use gpui_kit::{
@@ -178,6 +182,7 @@ fn label(job: &str) -> &'static str {
         "FolderUpload" => tr!("Upload folder", "Отправить папку"),
         "DragDropUpload" => tr!("Drop files to upload", "Открыть очередь отправки"),
         "StopUploads" => tr!("Stop upload queue", "Остановить очередь"),
+        "UploadText" => tr!("Upload text", "Отправить текст"),
         "ClipboardUpload" => tr!("Upload clipboard", "Отправить из буфера"),
         "UploadURL" => tr!("Upload from URL", "Загрузка по ссылке"),
         "ClipboardUploadWithContentViewer" => {
@@ -427,6 +432,13 @@ impl Shell {
                 ),
                 I::QrCode,
                 |s, cx| s.qr(cx),
+            ))
+            .child(tool(
+                cx,
+                "compose",
+                label("UploadText"),
+                I::Type,
+                |s, cx| s.capture("UploadText", None, cx),
             ))
             .child(action(
                 "send-file",
@@ -1840,7 +1852,9 @@ impl Shell {
                     button(cx, ("key-server", i), profile.clone(), move |s, cx| {
                         let binding = &mut s.config.keys[i];
                         let n = binding.profile.map_or(0, |n| n + 1);
-                        let kind = if binding.job == "ShortenURL" {
+                        let kind = if binding.job == "UploadText" {
+                            "text"
+                        } else if binding.job == "ShortenURL" {
                             "shorten"
                         } else if matches!(
                             binding.job.as_str(),
@@ -2068,6 +2082,9 @@ impl Render for Shell {
         }
         if let Some(form) = &mut self.download {
             form.prepare(w, cx)
+        }
+        if let Some(t) = &mut self.text_draft {
+            t.prepare(w, cx);
         }
         if let Some(form) = &mut self.file_form {
             form.prepare(w, cx)
@@ -2315,6 +2332,9 @@ impl Render for Shell {
                 .child(icon(I::Server))
                 .child(muted(tr!("Custom uploader", "Пользовательский загрузчик")));
             prompt.panel(w, cx)
+        } else if let Some(t) = &self.text_draft {
+            nav = t.header(cx);
+            t.panel(self.busy, cx)
         } else {
             match self.page {
                 Page::Capture => self.home(cx, compact),
@@ -2330,7 +2350,9 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if let Some(t) = &self.trim {
+            if let Some(d) = &self.text_draft {
+                d.hint().into()
+            } else if let Some(t) = &self.trim {
                 t.hint().into()
             } else if self.inbox.sending {
                 tr!(
@@ -2367,7 +2389,8 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.trim.is_some()
+                if s.text_draft.is_some()
+                    || s.trim.is_some()
                     || s.prompt.is_some()
                     || s.sheet.is_some()
                     || s.download.is_some()
@@ -2449,8 +2472,28 @@ impl Render for Shell {
                     _ => s.review_files(vec![p], s.config.snapshot(None), cx),
                 }
             }))
+            .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.text_draft.is_none() || s.prompt.is_some() {
+                    return;
+                }
+                let key = e.keystroke.key.as_str();
+                match key {
+                    "escape" => {
+                        s.leave_text(cx);
+                        if s.text_draft.is_none() {
+                            w.focus(&s.focus, cx);
+                        }
+                    }
+                    "s" | "enter" if e.keystroke.modifiers.control => s.submit_text(key == "s", cx),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
+                    _ if s.text_draft.is_some()
+                        && s.prompt.is_none()
+                        && e.keystroke.key != "tab" => {}
                     key if s.trim.is_some() && key != "tab" => {
                         s.trim_key(key, e.keystroke.modifiers.shift, cx);
                         if s.trim.is_none() {
@@ -2569,7 +2612,8 @@ impl Render for Shell {
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
                     .when(
-                        self.trim.is_none()
+                        self.text_draft.is_none()
+                            && self.trim.is_none()
                             && !self.inbox.page
                             && self.sheet.is_none()
                             && self.download.is_none()

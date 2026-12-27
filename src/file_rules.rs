@@ -177,7 +177,7 @@ impl Rules {
 fn bidi(c: char) -> bool {
     matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
-fn valid(stem: &str) -> bool {
+pub(crate) fn valid(stem: &str) -> bool {
     let first = stem
         .split('.')
         .next()

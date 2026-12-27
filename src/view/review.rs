@@ -33,6 +33,15 @@ impl Review {
                 )
             }
             Content::Text(value) | Content::Link(value) => {
+                if matches!(self.content, Content::Text(_)) {
+                    top = top.child(tool(
+                        cx,
+                        "edit-clipboard-text",
+                        tr!("Edit text before upload", "Редактировать текст"),
+                        I::Pen,
+                        |s, cx| s.edit_text(cx),
+                    ));
+                }
                 let text = slice(value, self.offset);
                 if value.len() > CHUNK {
                     let current = self.offset / CHUNK + 1;
