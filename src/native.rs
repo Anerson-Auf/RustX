@@ -528,10 +528,24 @@ impl Drop for Hotkeys {
         }
     }
 }
+#[derive(Clone)]
+pub struct Shortcut {
+    pub keys: String,
+    pub job: String,
+}
+impl From<&Binding> for Shortcut {
+    fn from(source: &Binding) -> Self {
+        Self {
+            keys: source.keys.clone(),
+            job: source.job.clone(),
+        }
+    }
+}
 pub fn register(
-    keys: Vec<Binding>,
-    sender: async_channel::Sender<Binding>,
+    bindings: &[Binding],
+    sender: async_channel::Sender<Shortcut>,
 ) -> (Hotkeys, Vec<usize>) {
+    let keys: Vec<_> = bindings.iter().map(Shortcut::from).collect();
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || unsafe {
         let mut msg = MSG::default();
@@ -558,10 +572,8 @@ pub fn register(
                     WM_RBUTTONUP => "RectangleRegion",
                     _ => continue,
                 };
-                let _ = sender.try_send(Binding {
-                    workflow: Default::default(),
+                let _ = sender.try_send(Shortcut {
                     keys: String::new(),
-                    profile: None,
                     job: job.into(),
                 });
             }
@@ -588,6 +600,19 @@ pub fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hotkey_worker_retains_only_the_dispatch_pair() {
+        let binding = Binding {
+            keys: "Control, F8".into(),
+            job: "RectangleRegion".into(),
+            profile: Some(3),
+            workflow: Default::default(),
+        };
+        let event = Shortcut::from(&binding);
+        assert_eq!(event.keys, binding.keys);
+        assert_eq!(event.job, binding.job);
+        assert!(std::mem::size_of::<Shortcut>() < std::mem::size_of::<Binding>());
+    }
     #[test]
     fn hotkey_names() {
         assert_eq!(

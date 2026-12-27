@@ -143,7 +143,7 @@ impl Shell {
             return;
         }
         let (tx, rx) = async_channel::bounded(2);
-        let (keys, failed) = native::register(self.config.keys.clone(), tx);
+        let (keys, failed) = native::register(&self.config.keys, tx);
         self.keys = Some(keys);
         self.failed = failed;
         if !self.failed.is_empty() {
