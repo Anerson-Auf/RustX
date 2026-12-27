@@ -5,6 +5,7 @@ mod clips;
 mod cloud;
 mod config;
 mod editor;
+mod effects;
 mod file_clipboard;
 mod history;
 mod hosted;
@@ -338,8 +339,12 @@ impl Shell {
                 match kind {
                     "folder" | "flow-folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
+                    "effect-preset" => tr!(
+                        "ShareX effects · .sxie or JSON",
+                        "Эффекты ShareX · .sxie или JSON"
+                    ),
                     "history" => tr!("ShareX History.json", "История ShareX · History.json"),
-                    "edit" => tr!("Open image", "Открыть изображение"),
+                    "edit" | "effects" | "beautify" => tr!("Open image", "Открыть изображение"),
                     "pin" => tr!("Pin image", "Закрепить изображение"),
                     _ => tr!("Upload file", "Загрузить файл"),
                 }
@@ -352,6 +357,16 @@ impl Shell {
             {
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
+                    "effect-preset" => s.run(
+                        tr!("Reading preset…", "Читаю пресет…"),
+                        cx,
+                        move || effects::load(&path),
+                        |s, steps, cx| {
+                            s.config.preset = steps;
+                            s.message(tr!("Preset saved", "Пресет сохранён"), cx);
+                            s.save(cx)
+                        },
+                    ),
                     "flow-folder" => {
                         if let Some(i) = workflow_key
                             && s.workflow_key == workflow_key
@@ -397,6 +412,9 @@ impl Shell {
                         },
                     ),
                     "edit" => s.edit_input(region::Input::File(path), plan, cx),
+                    "effects" | "beautify" => {
+                        s.edit_input(region::Input::Effects(path, kind == "beautify"), plan, cx)
+                    }
                     "pin" => s.pin_input(region::Input::File(path), plan.pin_options, cx),
                     "folder" => {
                         s.config.folder = path;
@@ -622,6 +640,7 @@ impl Shell {
         }
         self.busy = true;
         self.message(tr!("Opening editor…", "Открываю редактор…"), cx);
+        let direct_effects = matches!(path, region::Input::Effects(..));
         let task = region::select(
             cx,
             plan.output.finish(),
@@ -629,7 +648,15 @@ impl Shell {
             false,
             0,
             Some(path),
-            Default::default(),
+            region::EditorOptions {
+                effects: plan.effects,
+                preset: if plan.effects || direct_effects {
+                    plan.preset.clone()
+                } else {
+                    Vec::new()
+                },
+                ..Default::default()
+            },
         );
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -833,6 +860,8 @@ impl Shell {
             }
             "QRCode" => return self.qr(cx),
             "ImageEditor" => return self.pick_with("edit", plan, cx),
+            "ImageEffects" => return self.pick_with("effects", plan, cx),
+            "ImageBeautifier" => return self.pick_with("beautify", plan, cx),
             "ImageEditorFromClipboard" => return self.paste_with(plan, cx),
             _ => {}
         }
@@ -924,9 +953,16 @@ impl Shell {
                 plan.cursor,
                 plan.delay,
                 review,
-                region::Detection {
+                region::EditorOptions {
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
+                    effects: plan.effects
+                        && matches!(job, "RectangleRegion" | "LastRegion" | "CustomRegion"),
+                    preset: if plan.effects {
+                        plan.preset.clone()
+                    } else {
+                        Vec::new()
+                    },
                 },
             );
             self.busy = true;
@@ -982,6 +1018,10 @@ impl Shell {
             rect,
             action,
         } = choice;
+        let mut plan = plan;
+        if scene.effects.is_some() && plan.auto {
+            Arc::make_mut(&mut plan).auto = false;
+        }
         let cfg = plan.clone();
         match action {
             Pick => {}

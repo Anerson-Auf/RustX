@@ -228,6 +228,8 @@ pub struct Config {
     pub tasks: crate::post::Tasks,
     pub profiles: Vec<std::sync::Arc<Profile>>,
     pub review: bool,
+    pub effects: bool,
+    pub preset: Vec<crate::effects::Effect>,
     pub output: Output,
     pub image: Option<usize>,
     pub file: Option<usize>,
@@ -264,6 +266,8 @@ impl Default for Config {
             tasks: crate::post::Tasks::default(),
             profiles: vec![],
             review: false,
+            effects: false,
+            preset: vec![],
             output: Output::Save,
             image: None,
             file: None,
@@ -1152,6 +1156,26 @@ mod tests {
         zip.finish().unwrap();
         assert_eq!(Config::default().import(f.path()).unwrap().0.image, Some(0));
     }
+}
+#[cfg(test)]
+#[test]
+fn local_effect_preset() {
+    let Some(dir) = std::env::var_os("RUSTX_TEST_SHAREX") else {
+        return;
+    };
+    let config =
+        parse(fs::File::open(Path::new(&dir).join("ApplicationConfig.json")).unwrap()).unwrap();
+    let ops = crate::effects::selected(&config["DefaultTaskSettings"]["ImageSettings"]).unwrap();
+    let mut chain = crate::effects::Chain::new((400, 200));
+    chain.append(&ops).unwrap();
+    let result = chain.apply(image::RgbaImage::new(400, 200));
+    assert_eq!(result.dimensions(), chain.size());
+    println!(
+        "Preset · {} steps, {} × {}",
+        chain.count(),
+        result.width(),
+        result.height()
+    );
 }
 #[cfg(test)]
 #[test]

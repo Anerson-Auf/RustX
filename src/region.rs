@@ -1,11 +1,14 @@
 mod choices;
+mod effects_panel;
 mod interaction;
 mod pins;
 mod targets;
-#[derive(Default, Clone, Copy)]
-pub struct Detection {
+#[derive(Default)]
+pub struct EditorOptions {
     pub windows: bool,
     pub controls: bool,
+    pub effects: bool,
+    pub preset: Vec<crate::effects::Effect>,
 }
 use crate::{
     editor::{self, Mark, Pt, Scene, Tool},
@@ -111,6 +114,11 @@ fn drag_endpoint(start: Pt, mut end: Pt, frame: Rect) -> Pt {
 }
 
 struct Selection {
+    auto_panel: bool,
+    preset: Vec<crate::effects::Effect>,
+    panel: Option<effects_panel::Panel>,
+    panel_version: u64,
+    panel_rendering: bool,
     targets: targets::Targets,
     hovered: Option<Rect>,
     viewport: Option<(f32, i32, i32)>,
@@ -163,6 +171,7 @@ pub enum Input {
     Preset(Rect),
     Frame(image::RgbImage),
     File(std::path::PathBuf),
+    Effects(std::path::PathBuf, bool),
     Clipboard(Vec<u8>),
     Review {
         rect: Rect,
@@ -201,7 +210,7 @@ impl Input {
                 let frame = crate::media::capture_frame(Some(rect), cursor, delay)?;
                 image::DynamicImage::ImageRgb8(frame)
             }
-            Self::File(path) => {
+            Self::File(path) | Self::Effects(path, _) => {
                 let (w, h) = image::image_dimensions(&path)?;
                 anyhow::ensure!(
                     u64::from(w) * u64::from(h) <= 40_000_000,
@@ -238,7 +247,7 @@ pub fn select(
     cursor: bool,
     delay: u32,
     input: Option<Input>,
-    detection: Detection,
+    options: EditorOptions,
 ) -> Task<anyhow::Result<Option<Choice>>> {
     let d = native::desktop();
     let m = native::monitor();
@@ -247,6 +256,11 @@ pub fn select(
         input => (input, None),
     };
     let file = input.is_some();
+    let effects = if let Some(Input::Effects(_, decorate)) = &input {
+        Some(*decorate)
+    } else {
+        None
+    };
     let review = match &input {
         Some(Input::Review { rect, .. }) => Some(*rect),
         _ => None,
@@ -262,11 +276,11 @@ pub fn select(
             ));
         }
         std::thread::sleep(std::time::Duration::from_millis(170 + delay as u64 * 1000));
-        let targets = if detection.windows
+        let targets = if options.windows
             && preset.is_none()
             && !matches!(default, Finish::Measure | Finish::Pick)
         {
-            targets::Targets::snapshot(d, detection.controls)
+            targets::Targets::snapshot(d, options.controls)
         } else {
             targets::Targets::default()
         };
@@ -295,6 +309,7 @@ pub fn select(
                         let focus = cx.focus_handle();
                         w.focus(&focus, cx);
                         cx.on_release(|s: &mut Selection, app| {
+                            s.release_panel(app);
                             app.drop_image(s.scene.frame.clone(), None);
                             if let Some(img) = s.preview.take() {
                                 app.drop_image(img, None)
@@ -315,12 +330,16 @@ pub fn select(
                         }
                         let (x,y) = native::cursor();
                         let hovered = targets.at((x-d.x, y-d.y), w.modifiers().alt);
-                        Selection {
+                        let mut selection=Selection {
+                            auto_panel:options.effects,
+                            preset:options.preset,
+                            panel:None,panel_version:0,panel_rendering:false,
                             targets,hovered,
                             viewport: None,
                             loading:false,
                             ruler:None,
                             scene: Scene {
+                                effects:None,
                                 font:Default::default(),
                                 frame,
                                 crop,
@@ -365,14 +384,27 @@ pub fn select(
                             typing: false,
                             editing_text:None,replace_text:false,selected:None,ctrl_anchor:None,
                             layer_clipboard:None,clear_pending:false,
-                            asking:file && default==Finish::Choose,
-                        }
+                            asking:file && default==Finish::Choose && effects.is_none() && !options.effects,
+                        };
+                        if let Some(decorate)=effects{selection.open_panel(decorate,cx)}
+                        else if options.effects && file && review.is_none(){selection.open_panel(false,cx)}
+                        selection
                     })
                 })
             })
             .await?;
         #[cfg(feature = "visual-tests")]
         {
+            if effects==Some(true){
+                for _ in 0..80{
+                    if !_selection.update(cx,|s,_|s.panel_rendering){break}
+                    cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+                }
+                _selection.update(cx,|s,cx|{
+                    s.check_panel();
+                    s.release_panel(cx);
+                });
+            }
             _selection.update(cx, |s,cx|{
                 s.active=false;
                 s.monitor=Rect{x:0,y:0,w:824,h:568};
@@ -445,6 +477,30 @@ pub fn select(
                     .unwrap()
                     .save("target/editor.png")
                     .unwrap();
+            })?;
+            _selection.update(cx, |s,cx| s.open_panel(true,cx));
+            for _ in 0..80 {
+                if !_selection.update(cx,|s,_|s.panel_rendering){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx, |_,w,cx|{
+                _selection.update(cx,|s,_|s.check_panel());
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/effects.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    let p=s.panel.as_mut().unwrap();
+                    let b=423.min(p.chain.size().1-26);
+                    p.band=Some((b,b-62));
+                    cx.notify();
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/strip.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.panel.as_mut().unwrap().band=Some((323,261));
+                    s.finish(Finish::Copy,w);
+                    assert!(s.done.is_empty());
+                    s.release_panel(cx);
+                });
             })?;
             _selection.update(cx, |s, cx| {
                 s.tool=Tool::Move;
@@ -560,6 +616,16 @@ pub fn select(
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/layer-small.png").unwrap();
             })?;
+            _selection.update(cx, |s,cx|s.open_panel(false,cx));
+            for _ in 0..80 {
+                if !_selection.update(cx,|s,_|s.panel_rendering){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx, |_,w,cx|{
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/effects-small.png").unwrap();
+                _selection.update(cx,|s,cx|s.release_panel(cx));
+            })?;
             _selection.update(cx, |s,cx|{
                 s.scene.crop.shift(1, 1);
                 s.refresh(cx);
@@ -645,8 +711,15 @@ impl Selection {
         let origin = self.review.unwrap_or(self.desktop);
         r.x += origin.x;
         r.y += origin.y;
+        let mut scene = self.scene.clone();
+        if let Some(panel) = &self.panel {
+            if self.panel_rendering || panel.band.is_some() || action.live() {
+                return;
+            }
+            scene.effects = Some(panel.chain.clone());
+        }
         let _ = self.done.try_send(Choice {
-            scene: self.scene.clone(),
+            scene,
             rect: r,
             action,
         });
@@ -661,6 +734,10 @@ impl Selection {
         self.scene.sample(p, preview)
     }
     fn refresh(&mut self, cx: &mut Cx) {
+        if self.panel.is_some() {
+            cx.notify();
+            return;
+        }
         self.generation += 1;
         if (self.scene.plain()
             || self.preview_bounds.is_some_and(|p| {
@@ -684,7 +761,7 @@ impl Selection {
                     .timer(std::time::Duration::from_millis(32))
                     .await;
                 let Ok(Some((generation, scene))) = weak.update(cx, |s, _| {
-                    if s.scene.plain() {
+                    if s.scene.plain() || s.panel.is_some() {
                         s.repainting = false;
                         return None;
                     }
@@ -774,7 +851,11 @@ impl Selection {
                 return;
             }
             if e.click_count == 2 && inside(r) {
-                self.finish(self.default, w);
+                if self.auto_panel {
+                    self.open_panel(false, cx)
+                } else {
+                    self.finish(self.default, w)
+                }
                 return;
             }
             for (x, y) in [
@@ -948,7 +1029,9 @@ impl Selection {
         self.active = true;
         self.tool = Tool::Move;
         self.hint.clear();
-        if (self.quick || self.default == Finish::Choose) && !self.extend {
+        if self.auto_panel && !self.extend {
+            self.open_panel(false, cx)
+        } else if (self.quick || self.default == Finish::Choose) && !self.extend {
             self.finish(self.default, w)
         } else {
             cx.notify()
@@ -1154,6 +1237,7 @@ impl Selection {
         }
         match key {
             "escape" => w.remove_window(),
+            "u" if !ctrl && e.keystroke.modifiers.shift => self.open_panel(false, cx),
             "0" => {
                 self.viewport = None;
                 self.hint.clear();
@@ -1178,6 +1262,7 @@ impl Selection {
                 cx.write_to_clipboard(ClipboardItem::new_string(format!("#{rgb:06X}")));
                 self.finish(Finish::Pick, w)
             }
+            "enter" if self.auto_panel => self.open_panel(false, cx),
             "enter" => self.finish(self.default, w),
             "c" if ctrl => self.finish(Finish::Copy, w),
             "s" if ctrl && e.keystroke.modifiers.shift => self.finish(Finish::SaveAs, w),
@@ -1414,6 +1499,16 @@ impl Selection {
             .child(button(
                 cx,
                 tr!(
+                    "Cut out and effects · Shift+U",
+                    "Вырезать полосу и эффекты · Shift+U"
+                ),
+                I::Settings2,
+                false,
+                |s, _, cx| s.open_panel(false, cx),
+            ))
+            .child(button(
+                cx,
+                tr!(
                     "Insert clipboard image · Ctrl+V",
                     "Вставить изображение · Ctrl+V"
                 ),
@@ -1638,6 +1733,9 @@ impl Selection {
 impl Render for Selection {
     fn render(&mut self, w: &mut Window, cx: &mut Cx) -> impl IntoElement {
         let scale = w.scale_factor();
+        if let Some(panel) = &self.panel {
+            return self.panel_view(panel, cx, scale);
+        }
         let d = self.desktop;
         let (zoom, left, top) = self.layout();
         let to_px = move |v: i32| px(v as f32 * zoom / scale);
@@ -1900,6 +1998,7 @@ mod tests {
 
     fn selection() -> Scene {
         Scene {
+            effects: None,
             font: Default::default(),
             frame: editor::render(image::RgbaImage::from_pixel(
                 100,

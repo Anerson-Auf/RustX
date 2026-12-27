@@ -74,6 +74,8 @@ pub struct Workflow {
     pub link_qr: Option<bool>,
     pub copy_url: Option<bool>,
     pub review: Option<bool>,
+    pub effects: Option<bool>,
+    pub preset: Option<Vec<crate::effects::Effect>>,
     pub upload: Option<bool>,
     pub clipboard_routes: Option<[Option<usize>; 3]>,
 }
@@ -188,6 +190,27 @@ impl Workflow {
             flow.thumbnail = Some(tasks.thumbnail);
             flow.reveal = Some(tasks.reveal);
             flow.review = Some(action(list, "AnnotateImage") || action(list, "ShowImageEditor"));
+            let effects = action(list, "AddImageEffects");
+            let decorate = action(list, "BeautifyImage");
+            flow.effects = Some(effects || decorate);
+            if decorate || (effects && overrides("UseDefaultImageSettings")) {
+                let mut steps = Vec::new();
+                if decorate {
+                    steps.extend(crate::effects::FRAME)
+                }
+                if effects {
+                    match crate::effects::selected(&task["ImageSettings"]) {
+                        Ok(selected) if steps.len() + selected.len() <= crate::effects::LIMIT => {
+                            steps.extend(selected)
+                        }
+                        _ => {
+                            steps.clear();
+                            *skipped += 1;
+                        }
+                    }
+                }
+                flow.preset = Some(steps);
+            }
             let upload = action(list, "UploadImageToHost");
             flow.upload = Some(upload);
             let save = action(list, "SaveImageToFile")
@@ -226,6 +249,23 @@ impl Workflow {
             flow.link_qr = Some(action(list, "ShowQRCode"));
             flow.copy_url = Some(action(list, "CopyURLToClipboard"));
         }
+        // Preset selection belongs to the image settings. A shortcut can enable
+        // effects even when they are disabled for the default capture job.
+        let image = &task["ImageSettings"];
+        if flow.preset.is_none()
+            && overrides("UseDefaultImageSettings")
+            && image["ImageEffectPresets"].is_array()
+        {
+            match crate::effects::selected(image) {
+                Ok(ops) => flow.preset = Some(ops),
+                Err(_) => {
+                    flow.preset = Some(Vec::new());
+                    if task["Job"] == "ImageEffects" {
+                        *skipped += 1
+                    }
+                }
+            }
+        }
         flow
     }
     pub fn apply(&self, cfg: &mut Config) {
@@ -246,8 +286,12 @@ impl Workflow {
             copy,
             copy_url,
             review,
+            effects,
             output
         );
+        if let Some(steps) = &self.preset {
+            cfg.preset.clone_from(steps)
+        }
         if let Some(folder) = &self.folder {
             cfg.folder.clone_from(folder)
         }
@@ -310,6 +354,8 @@ impl Config {
             copy_url: self.copy_url,
             output: self.output,
             review: self.review,
+            effects: self.effects,
+            preset: self.preset.clone(),
             language: self.language,
             updates: false,
             history: Vec::new(),

@@ -14,7 +14,7 @@ pub enum FrameResult {
 
 pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult> {
     use crate::workflow::Output;
-    if cfg.review {
+    if cfg.review || cfg.effects {
         return Ok(FrameResult::Review(frame));
     }
     let rgba = |img| image::DynamicImage::ImageRgb8(img).into_rgba8();

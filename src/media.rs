@@ -427,6 +427,7 @@ mod tests {
                 width: 3,
             };
             let scene = Scene {
+                effects: None,
                 font: Default::default(),
                 frame: render(image),
                 crop: mark(Tool::Crop, (75, 58), (5, 6)),
@@ -478,6 +479,7 @@ mod tests {
         input[(5, 6)] = image::Rgba([211, 88, 123, 0]);
         input[(6, 6)] = image::Rgba([10, 25, 30, 128]);
         let scene = Scene {
+            effects: None,
             font: Default::default(),
             frame: crate::editor::render(input),
             crop: crate::editor::Mark {

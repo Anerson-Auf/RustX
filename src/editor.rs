@@ -400,6 +400,7 @@ pub fn render(mut img: RgbaImage) -> Arc<RenderImage> {
 }
 #[derive(Clone)]
 pub struct Scene {
+    pub effects: Option<crate::effects::Chain>,
     pub font: Arc<std::sync::OnceLock<Option<fontdue::Font>>>,
     pub frame: Arc<RenderImage>,
     pub crop: Mark,
@@ -443,7 +444,7 @@ impl Scene {
         r
     }
     pub fn plain(&self) -> bool {
-        self.crop.tool == Tool::Crop && self.marks.is_empty()
+        self.crop.tool == Tool::Crop && self.marks.is_empty() && self.effects.is_none()
     }
     pub fn sample(&self, (x, y): Pt, preview: Option<&RenderImage>) -> Option<u32> {
         let (image, x, y) = if self.plain() {
@@ -544,7 +545,11 @@ impl Scene {
         (area, render(self.flatten_area(area)))
     }
     pub fn flatten(&self) -> RgbaImage {
-        self.flatten_area(self.bounds())
+        let pixels = self.flatten_area(self.bounds());
+        match &self.effects {
+            Some(chain) => chain.apply(pixels),
+            None => pixels,
+        }
     }
     fn flatten_area(&self, r: Rect) -> RgbaImage {
         let w = self.frame.size(0).width.0 as usize;
@@ -608,6 +613,7 @@ mod tests {
     use super::*;
     fn scene(tool: Tool) -> Scene {
         Scene {
+            effects: None,
             font: Default::default(),
             frame: render(RgbaImage::from_pixel(
                 100,

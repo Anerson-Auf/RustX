@@ -30,6 +30,8 @@ pub const GROUPS: [&[&str]; 5] = [
     ],
     &[
         "ImageEditor",
+        "ImageEffects",
+        "ImageBeautifier",
         "ImageEditorFromClipboard",
         "PinToScreenMenu",
         "PinToScreen",
