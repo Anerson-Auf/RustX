@@ -1139,6 +1139,52 @@ mod tests {
         assert_eq!(cfg.toolbar.items, ["PixelEditor", "MonitorTest"]);
     }
     #[test]
+    fn sharex_action_inventory_imports_each_binding() {
+        // HotkeyType, ShareX/Enums.cs at 706503d26e, excluding None.
+        let actions = "
+            FileUpload FolderUpload ClipboardUpload ClipboardUploadWithContentViewer UploadText
+            UploadURL DragDropUpload ShortenURL StopUploads PrintScreen ActiveWindow CustomWindow
+            ActiveMonitor RectangleRegion RectangleTransparent CustomRegion LastRegion
+            ScrollingCapture AutoCapture StartAutoCapture StopAutoCapture ScreenRecorder
+            ScreenRecorderActiveWindow ScreenRecorderCustomRegion StartScreenRecorder
+            ScreenRecorderGIF ScreenRecorderGIFActiveWindow ScreenRecorderGIFCustomRegion
+            StartScreenRecorderGIF StopScreenRecording PauseScreenRecording AbortScreenRecording
+            ColorPicker ScreenColorPicker Ruler ClassicRuler MouseHighlighter PinToScreen
+            PinToScreenFromScreen PinToScreenFromClipboard PinToScreenFromFile
+            PinToScreenCloseAll ImageEditor PhotoEditor PixelEditor ImageBeautifier ImageEffects
+            ImageViewer BackgroundRemover ImageComparer IconConverter ImageCombiner ImageSplitter
+            ImageResizer ImageConverter ImageWatermark ImageThumbnailer VideoConverter
+            VideoTrimmer VideoThumbnailer AnalyzeImage OCR QRCode QRCodeDecodeFromScreen
+            QRCodeScanRegion HashCheck Metadata StripMetadata IndexFolder ClipboardViewer
+            BorderlessWindow ActiveWindowBorderless ActiveWindowTopMost InspectWindow
+            NetworkMonitor MonitorTest DisableHotkeys OpenMainWindow OpenScreenshotsFolder
+            OpenHistory OpenImageHistory ToggleActionsToolbar ToggleTrayMenu ExitShareX
+            AnimatedGifTrimmer
+        ";
+        for action in actions.split_whitespace() {
+            let input = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{"Job":action}}]});
+            let (cfg, _) = Config::default().merge(vec![input]).unwrap();
+            assert_eq!(cfg.keys.len(), 1, "{action}");
+            assert_eq!(cfg.keys[0].keys, "Control, F2", "{action}");
+            assert_eq!(
+                cfg.keys[0].job,
+                crate::jobs::imported(action).unwrap(),
+                "{action}"
+            );
+        }
+    }
+    #[test]
+    fn photo_editor_imports_as_a_standalone_tool() {
+        let pref = json!({"ActionsToolbarList":["PhotoEditor","MonitorTest"]});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F2"},"TaskSettings":{"Job":"PhotoEditor","OverrideCustomUploader":true,"CustomUploaderIndex":111,"AfterCaptureJob":"UploadImageToHost"}}]});
+        let (cfg, _) = Config::default().merge(vec![pref, hot]).unwrap();
+        assert_eq!(cfg.keys.len(), 1);
+        assert_eq!(cfg.keys[0].job, "PhotoEditor");
+        assert!(cfg.keys[0].profile.is_none());
+        assert_eq!(cfg.keys[0].workflow.upload, Some(false));
+        assert_eq!(cfg.toolbar.items, ["PhotoEditor", "MonitorTest"]);
+    }
+    #[test]
     fn window_commands_and_hotkey_options_follow_sharex() {
         let settings = json!({"DisableHotkeys":true,"DisableHotkeysOnFullscreen":true,"DefaultTaskSettings":{"ToolsSettings":{"BorderlessWindowSettings":{"ExcludeTaskbarArea":true,"AutoCloseWindow":false,"WindowTitle":"Ignore this title"}}}});
         let names = [
