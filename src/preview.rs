@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -107,7 +107,20 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     _=>""
                 }.into();
                 s.job_group=(name=="shortcuts").then_some(1);
-                s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
+                s.workflow_key=match name{"workflow"|"routes"=>Some(0),"recorder"=>Some(3),_=>None};
+                s.edit_route=(name=="routes").then_some(1);
+                if name=="routes"{
+                    if width>=800. {
+                        Arc::make_mut(&mut s.config.profiles[0]).0["Name"]="Screenshots".into();
+                        Arc::make_mut(&mut s.config.profiles[2]).0["Bucket"]="recordings".into();
+                    }
+                    assert!(s.config.set_route(0,0,Some(0)));
+                    assert!(s.config.set_route(0,1,Some(2)));
+                    assert!(s.config.set_route(0,2,Some(5)));
+                    assert!(!s.config.set_route(0,1,Some(1)));
+                    let plan=s.config.snapshot(Some(&s.config.keys[0]));
+                    assert_eq!((plan.image,plan.file,plan.text),(Some(0),Some(2),Some(5)));
+                }
                 if name=="upload-shortcut"{
                     s.workflow_key=Some(3);
                     s.config.keys[3].job="FileUpload".into();
@@ -211,6 +224,15 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 w.draw(cx).clear(cx);
                 let image=w.render_to_image().unwrap();
                 image.save(format!("target/{name}.png")).unwrap();
+                if name=="routes" {
+                    shell.update(cx,|s,_|{
+                        s.config.keys[0].workflow.routes=None;
+                        if width>=800. {
+                            Arc::make_mut(&mut s.config.profiles[0]).0["Name"]="A long custom uploader ".repeat(20).into();
+                            Arc::make_mut(&mut s.config.profiles[2]).0["Bucket"]="images".into();
+                        }
+                    });
+                }
                 if name=="watermark"{
                     shell.update(cx,|s,_|s.photos.as_mut().unwrap().exercise_drag());
                 }

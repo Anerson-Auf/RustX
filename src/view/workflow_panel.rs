@@ -64,7 +64,22 @@ impl Shell {
                 },
             ))
             .child(div().flex_1().truncate().child(title(label(&key.job))))
-            .child(muted(key.keys.replace(", ", " + ")));
+            .when(
+                !sequence && !matches!(key.job.as_str(), "UploadText" | "IndexFolder"),
+                |b| {
+                    b.child(btn(
+                        cx,
+                        "by-type",
+                        tr!("Destinations", "Назначения"),
+                        I::Server,
+                        move |s, cx| {
+                            s.edit_route = Some(usize::from(video));
+                            cx.notify()
+                        },
+                    ))
+                },
+            )
+            .child(muted(key.keys.replace(", ", " + ")).max_w(px(155.)));
         let mut body = col().gap_1();
         if !flow.name.is_empty() {
             body = body.child(

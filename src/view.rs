@@ -62,6 +62,7 @@ pub(crate) use response_test::ResponseTest;
 pub(crate) use text_draft::Draft;
 #[cfg(feature = "visual-tests")]
 pub(crate) use text_draft::exercise_draft;
+mod routes;
 mod watch_panel;
 mod workflow_panel;
 use gpui_kit::{
@@ -995,16 +996,8 @@ impl Shell {
                         s.config.pause_folders();
                         s.refresh_folders(cx);
                         s.workflow_key = None;
-                        s.config.keys.retain(|b| b.profile != Some(i));
-                        for key in &mut s.config.keys {
-                            shift(&mut key.profile);
-                            key.workflow.shortener.remove(i);
-                            if let Some(routes) = &mut key.workflow.clipboard_routes {
-                                for slot in routes {
-                                    shift(slot)
-                                }
-                            }
-                        }
+                        s.edit_route = None;
+                        s.config.remove_shortcut_profile(i);
                         s.config.auto = false;
                         s.config.trust_shortener = false;
                         s.confirm = None;
@@ -1761,6 +1754,9 @@ impl Shell {
         if let Some(i) = self.workflow_key
             && i < c.keys.len()
         {
+            if let Some(selected) = self.edit_route {
+                return self.route_panel(i, selected, cx);
+            }
             return self.workflow_panel(i, cx);
         }
         let mut formats = row().gap_1().flex_wrap();
@@ -2160,7 +2156,7 @@ impl Shell {
                             .map(|p| format!("{} · {}", n + 1, p.name()))
                     })
                     .unwrap_or_else(|| {
-                        if key.workflow.clipboard_routes.is_some() {
+                        if key.workflow.routes.is_some() {
                             tr!("By type", "По типу").into()
                         } else {
                             tr!("Default", "По умолчанию").into()
@@ -2194,19 +2190,7 @@ impl Shell {
                                 profile.supports(kind)
                             }
                         });
-                        s.config.auto = false;
-                        s.config.trust_shortener = false;
-                        s.config.pause_folders();
-                        s.refresh_folders(cx);
-                        s.listen(cx);
-                        s.save(cx);
-                        s.message(
-                            tr!(
-                                "Server changed · automatic uploads off",
-                                "Сервер изменён · автоотправка отключена"
-                            ),
-                            cx,
-                        )
+                        s.routes_changed(cx)
                     })
                     .max_w(px(155.))
                     .child(icon(I::Server))
@@ -2225,6 +2209,7 @@ impl Shell {
                                 I::Settings2,
                                 move |s, cx| {
                                     s.workflow_key = Some(i);
+                                    s.edit_route = None;
                                     if s.editing.take().is_some() {
                                         s.new_binding = None;
                                         s.listen(cx)
@@ -2468,6 +2453,7 @@ impl Render for Shell {
                         s.clear_review(cx);
                         s.job_group = None;
                         s.workflow_key = None;
+                        s.edit_route = None;
                         s.source_plan = None;
                         if s.editing.take().is_some() {
                             s.listen(cx)
@@ -2932,6 +2918,11 @@ impl Render for Shell {
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.edit_route.is_some() && s.page == Page::Settings => {
+                        s.edit_route = None;
+                        s.message("", cx);
+                        w.focus(&s.focus, cx)
+                    }
                     "escape" if s.file_form.is_some() => {
                         s.file_form = None;
                         w.focus(&s.focus, cx);

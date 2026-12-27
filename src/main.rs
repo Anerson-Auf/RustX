@@ -107,6 +107,7 @@ struct Shell {
     job_group: Option<usize>,
     source_plan: Option<Arc<Config>>,
     workflow_key: Option<usize>,
+    edit_route: Option<usize>,
     history_filter: history::Filter,
     draft: Option<(usize, view::ProfileFields)>,
     response_test: Option<view::ResponseTest>,
@@ -401,6 +402,7 @@ impl Shell {
                 s.inbox.leave();
                 s.refresh_folders(cx);
                 s.workflow_key = None;
+                s.edit_route = None;
                 s.page = Page::Servers;
                 s.message(msg, cx);
                 s.listen(cx);
@@ -1934,6 +1936,7 @@ fn main() {
                         job_group: None,
                         source_plan: None,
                         workflow_key: None,
+                        edit_route: None,
                         history_filter: history::Filter::All,
                         draft: None,
                         response_test: None,
