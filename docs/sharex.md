@@ -89,6 +89,17 @@ Queue entries use the shortcut's server overrides or the configured destinations
 
 Files are sent individually. The queue does not recreate local subfolders on the server. Resolve duplicate filenames on the same profile before sending. Copy links before closing the queue. Existing capture history entries retain their returned links. For custom HTTP profiles, a successful HTTP response without a usable link is excluded from bulk retries to avoid duplicate uploads.
 
+## Watch folders
+
+RustX reads `WatchFolderList` from the default task and shortcut tasks, including those without a key assignment. Import the uploader configuration at the same time to resolve task destinations. Rules retain local absolute paths, `Filter` and `IncludeSubdirectories`. Import switches monitoring off, including rules that used `WatchFolderEnabled`. RustX leaves the source in place and skips `MoveFilesToScreenshotsFolder`. Use **Settings → Watch folders** to review and enable each rule.
+
+* Add up to eight local folders. Overlapping rules cannot run together. A mask can contain `*` and `?`. Separate multiple masks with a semicolon. Names match without regard to case.
+* RustX listens for new files and renames while running. There is no startup scan. Overwriting an existing file in place does not add it to the inbox. A nonempty file must be readable without a writer and have a stable size and timestamps for at least 750 ms. The wait ends after 90 seconds.
+* Network shares, links, offline files, hidden and system entries, dotfiles, common partial downloads, keys, ShareX profiles and settings are excluded. Temporary names beginning with `RustX-` are also skipped. Use a dedicated folder and narrow masks to avoid sharing unrelated files. Keep watched folders separate from capture folders that already upload automatically.
+* **Review** keeps new entries in memory. Moving them to the upload queue lets you check the destination for each file. Closing the queue or dismissing an entry leaves the original file untouched. There are up to 100 inbox entries. Check the source folder if a burst of changes exceeded the limit.
+* **Auto-upload** requires a specific server and explicit confirmation. It sends matching new files one at a time. Incompatible files and failures remain in the inbox. Background transfers do not run interactive prompts, copy to the clipboard, open a browser or call a shortener. A successful result has a link button. Check the server before retrying an unconfirmed transfer.
+* Editing a rule turns off automatic sending for that rule. Saving or removing a server profile also clears automatic folder uploads. `StopUploads` switches automatic folders to review. A request already sent can finish. Settings are saved across restarts. Inbox entries are session-only.
+
 ## Upload from URL
 
 `UploadURL` opens a list of direct links, prefilled when the clipboard contains valid web addresses. Edit the list and click **Download**. RustX downloads files in order, discards duplicate URLs and uses the image, file and text destinations for the current shortcut. A separate **Upload** sends the reviewed files. Esc or `StopUploads` cancels the download. An error discards the entire temporary batch and leaves the list available for correction.

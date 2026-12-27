@@ -146,6 +146,16 @@ RustX sends one file at a time. **Stop** finishes the current transfer and keeps
 
 **Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
 
+**Watch a folder.** Go to **Settings → Watch folders → Manage folders**. Add a local folder, set a filter such as `*.png;*.webp` and click **Start review**. The folder button in the top bar opens the inbox. Click **Review** to choose destinations in the queue.
+
+<details><summary>View folder rules</summary>
+
+<img src="docs/readme/folders.png" width="100%" alt="A folder in review mode with a filename filter and subfolder setting">
+
+For unattended uploads, pick a specific server, click **Auto-upload** and check its address before enabling it. Future matching files are sent without further prompts. Files already in the inbox still need review. [Read the limits and exclusions](docs/sharex.md#watch-folders).
+
+</details>
+
 **Upload from a URL.** Open **Capture → Files → From URL** and paste one direct file link per line. **Download** fetches temporary copies. Check their sizes and destinations in the queue, then click **Upload**. Closing the queue removes the temporary copies. You can also bind **Upload from URL** under **Settings → Add shortcut → App**.
 
 <details><summary>View the URL importer</summary>
