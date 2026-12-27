@@ -699,17 +699,25 @@ impl Config {
                             skipped += 1;
                             continue;
                         }
+                    } else if job == "StopUploads" {
+                        profile = None;
                     } else if t["UseDefaultDestinations"] == false
                         && profile.is_none()
-                        && matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
+                        && (crate::jobs::file_upload(job)
+                            || matches!(
+                                job,
+                                "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+                            ))
                     {
                         let routes = ["Image", "File", "Text"]
                             .map(|kind| accounts.and_then(|v| destinations.resolve(v, t, kind)));
+                        if crate::jobs::file_upload(job) && routes.iter().all(Option::is_none) {
+                            skipped += 1;
+                            continue;
+                        }
                         workflow.clipboard_routes = Some(routes);
                     } else if t["UseDefaultDestinations"] == false && profile.is_none() {
-                        let target = if job == "FileUpload"
-                            || crate::jobs::Recorder::from_job(job).is_some()
-                        {
+                        let target = if crate::jobs::Recorder::from_job(job).is_some() {
                             "File"
                         } else {
                             "Image"
@@ -719,9 +727,6 @@ impl Config {
                         if profile.is_none() {
                             workflow.upload = Some(false);
                             skipped += 1;
-                            if job == "FileUpload" {
-                                continue;
-                            }
                         }
                     }
                     upload |= workflow.upload == Some(true);
@@ -849,6 +854,8 @@ mod tests {
             "PinToScreenFromScreen",
             "ScreenRecorderGIFCustomRegion",
             "FileUpload",
+            "FolderUpload",
+            "DragDropUpload",
         ];
         let keys: Vec<_> = names
             .iter()
@@ -856,7 +863,7 @@ mod tests {
             .map(|(i, name)| {
                 json!({
                     "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
-                    "TaskSettings":{"Job":name,"UseDefaultDestinations":*name!="FileUpload",
+                    "TaskSettings":{"Job":name,"UseDefaultDestinations":!crate::jobs::file_upload(name),
                         "FileDestination":"Missing","UseDefaultCaptureSettings":false,
                         "CaptureSettings":{"CaptureCustomRegion":"30, 20, 200, 150","GIFFPS":17}}
                 })
@@ -908,6 +915,30 @@ mod tests {
             "CustomFileUploaderSelected":1,"CustomImageUploaderSelected":0,"CustomTextUploaderSelected":0});
         let (cfg, _) = Config::default().merge(vec![defaults, accounts]).unwrap();
         assert_eq!((cfg.image, cfg.file, cfg.text), (Some(1), Some(1), Some(1)));
+    }
+    #[test]
+    fn folder_shortcuts_preserve_image_text_and_file_accounts() {
+        let hotkeys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{
+            "Job":"FolderUpload","UseDefaultDestinations":false,"ImageDestination":"Chevereto",
+            "FileDestination":"Pomf","TextDestination":"Hastebin"
+        }},{"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"DragDropUpload","OverrideCustomUploader":true,"CustomUploaderIndex":0}},
+        {"HotkeyInfo":{"Hotkey":"Control, F8"},"TaskSettings":{"Job":"StopUploads"}}]});
+        let accounts = json!({"HastebinCustomDomain":"https://text.invalid","PomfUploader":{"UploadURL":"https://file.invalid"},
+            "CheveretoUploader":{"UploadURL":"https://image.invalid"},"CustomUploadersList":[{"RequestURL":"https://other.invalid"}]});
+        let (cfg, _) = Config::default().merge(vec![hotkeys, accounts]).unwrap();
+        let folder = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(
+            folder.profiles[folder.image.unwrap()].host(),
+            "image.invalid"
+        );
+        assert_eq!(folder.profiles[folder.file.unwrap()].host(), "file.invalid");
+        assert_eq!(folder.profiles[folder.text.unwrap()].host(), "text.invalid");
+        let drop = cfg.snapshot(Some(&cfg.keys[1]));
+        assert_eq!(
+            (drop.image, drop.file, drop.text),
+            (Some(0), Some(0), Some(0))
+        );
+        assert_eq!(cfg.keys[2].job, "StopUploads");
     }
     #[test]
     fn clipboard_shortcuts_keep_separate_routes_for_text_images_and_files() {

@@ -57,6 +57,9 @@ pub const GROUPS: [&[&str]; 5] = [
     ],
     &[
         "FileUpload",
+        "FolderUpload",
+        "DragDropUpload",
+        "StopUploads",
         "ClipboardUpload",
         "ClipboardUploadWithContentViewer",
         "ShortenURL",
@@ -66,6 +69,10 @@ pub const GROUPS: [&[&str]; 5] = [
         "OpenImageHistory",
     ],
 ];
+
+pub fn file_upload(job: &str) -> bool {
+    matches!(job, "FileUpload" | "FolderUpload" | "DragDropUpload")
+}
 
 pub fn imported(name: &str) -> Option<&'static str> {
     let name = match name {

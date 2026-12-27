@@ -116,6 +116,14 @@ pub struct Uploaded {
     pub url: String,
     pub related: Related,
 }
+#[derive(Debug)]
+pub struct MissingLink(String);
+impl std::fmt::Display for MissingLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for MissingLink {}
 fn links(p: &Profile, values: &RequestValues<'_>, reply: &Reply<'_>) -> Result<Uploaded> {
     let optional = |key: &str| {
         let template = p.field(key);
@@ -451,6 +459,20 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
         "Не удалось подключиться к серверу"
     ))?;
     let status = response.status();
+    read_result(p, &values, response).map_err(|e| {
+        if status.is_success() {
+            MissingLink(e.to_string()).into()
+        } else {
+            e
+        }
+    })
+}
+fn read_result(
+    p: &Profile,
+    values: &RequestValues<'_>,
+    response: reqwest::blocking::Response,
+) -> Result<Uploaded> {
+    let status = response.status();
     let headers = response.headers().clone();
     let response_url = response.url().as_str().to_owned();
     let mut out = String::new();
@@ -461,7 +483,7 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
     );
     interpret(
         p,
-        &values,
+        values,
         &Reply {
             text: &out,
             headers: &headers,
