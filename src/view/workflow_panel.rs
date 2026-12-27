@@ -72,7 +72,7 @@ impl Shell {
         let choices =
             |name: &'static str, buttons: Div| line().flex_wrap().child(name).child(buttons);
         macro_rules! toggle_flow {
-            ($field:ident,$title:expr) => {{
+            ($($field:ident).+,$title:expr) => {{
                 let label = $title;
                 let mut buttons = row().gap_1().flex_wrap();
                 for (id, (choice, text)) in [
@@ -87,8 +87,8 @@ impl Shell {
                         cx,
                         (label, id),
                         text,
-                        flow.$field == choice,
-                        move |s, cx| s.change_flow(i, cx, |f| f.$field = choice),
+                        flow.$($field).+ == choice,
+                        move |s, cx| s.change_flow(i, cx, |f| f.$($field).+ = choice),
                     ));
                 }
                 body = body.child(choices(label, buttons));
@@ -229,6 +229,19 @@ impl Shell {
                     detect_controls,
                     tr!("Detect controls", "Распознавать элементы")
                 );
+                toggle_flow!(guides.magnifier, tr!("Magnifier", "Лупа"));
+                toggle_flow!(
+                    guides.info,
+                    tr!("Coordinates and color", "Координаты и цвет")
+                );
+                toggle_flow!(guides.crosshair, tr!("Screen crosshair", "Перекрестие"));
+                toggle_flow!(
+                    guides.monitor_only,
+                    tr!("Active monitor only", "Только активный монитор")
+                );
+                if key.job == "RectangleRegion" {
+                    toggle_flow!(guides.multi, tr!("Multiple regions", "Несколько областей"));
+                }
             }
         }
         if key.job == "CustomRegion" || recorder.is_some_and(|r| r.area == crate::jobs::Area::Fixed)

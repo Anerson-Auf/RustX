@@ -1,4 +1,5 @@
 use super::*;
+mod guide_settings;
 mod pin_settings;
 mod profile_picker;
 mod prompt;
@@ -1295,7 +1296,10 @@ impl Shell {
                 |c| c.tasks.link_qr = !c.tasks.link_qr,
             ))
     }
-    fn settings(&self, cx: &Cx) -> Div {
+    fn settings(&self, cx: &Cx, narrow: bool) -> Div {
+        if self.guide_settings {
+            return self.guide_settings_view(cx, narrow);
+        }
         if self.pin_settings {
             return self.pin_settings_view(cx);
         }
@@ -1494,6 +1498,20 @@ impl Shell {
                     |c| c.detect_controls = !c.detect_controls,
                 ))
             })
+            .child(
+                line()
+                    .child(tr!("Region capture", "Захват области"))
+                    .child(btn(
+                        cx,
+                        "guides",
+                        tr!("Options", "Параметры"),
+                        I::Settings2,
+                        |s, cx| {
+                            s.guide_settings = true;
+                            cx.notify()
+                        },
+                    )),
+            )
             .child(
                 line()
                     .child(tr!("Pinned images", "Закреплённые снимки"))
@@ -1862,6 +1880,7 @@ impl Render for Shell {
                             );
                         }
                         s.batch = None;
+                        s.guide_settings = false;
                         s.pin_settings = false;
                         s.pin_menu = None;
                         s.new_binding = None;
@@ -2025,7 +2044,7 @@ impl Render for Shell {
             match self.page {
                 Page::Capture => self.home(cx, compact),
                 Page::Servers => self.servers(cx),
-                Page::Settings => self.settings(cx),
+                Page::Settings => self.settings(cx, w.viewport_size().width < px(770.)),
                 Page::Tools => self.utilities(cx),
             }
         };
@@ -2144,6 +2163,7 @@ impl Render for Shell {
                     }
                     "escape" => {
                         s.pin_menu = None;
+                        s.guide_settings = false;
                         s.pin_settings = false;
                         s.response_test = None;
                         s.clear_review(cx);
