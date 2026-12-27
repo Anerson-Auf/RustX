@@ -81,6 +81,8 @@ pub struct Workflow {
     pub link_qr: Option<bool>,
     pub copy_url: Option<bool>,
     pub clipboard_url: Option<crate::download::ClipboardUrl>,
+    pub clipboard_index: Option<bool>,
+    pub indexer: Option<crate::indexer::Options>,
     pub files: crate::file_rules::Rules,
     pub after: crate::links::Policy,
     pub review: Option<bool>,
@@ -185,6 +187,8 @@ impl Workflow {
             let frame = &task["ToolsSettings"]["BorderlessWindowSettings"];
             flow.work_area = frame["ExcludeTaskbarArea"].as_bool();
             flow.close_after_frame = frame["AutoCloseWindow"].as_bool();
+            flow.indexer =
+                crate::indexer::Options::import(&task["ToolsSettings"]["IndexerSettings"]);
             flow.highlighter = crate::highlight::Options::from_sharex(
                 &task["ToolsSettings"]["MouseHighlighterOptions"],
             );
@@ -302,6 +306,8 @@ impl Workflow {
         }
         if overrides("UseDefaultUploadSettings") {
             flow.clipboard_url = crate::download::ClipboardUrl::import(&task["UploadSettings"]);
+            flow.clipboard_index =
+                task["UploadSettings"]["ClipboardUploadAutoIndexFolder"].as_bool();
         }
         if overrides("UseDefaultAdvancedSettings") {
             let v = &task["AdvancedSettings"];
@@ -340,6 +346,9 @@ impl Workflow {
     pub fn apply(&self, cfg: &mut Config) {
         self.files.overlay(&mut cfg.files);
         self.after.apply(&mut cfg.after);
+        if let Some(opt) = &self.indexer {
+            cfg.indexer.clone_from(opt);
+        }
         self.guides.apply(&mut cfg.guides);
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
@@ -366,6 +375,7 @@ impl Workflow {
             copy,
             copy_url,
             clipboard_url,
+            clipboard_index,
             review,
             effects,
             output
@@ -439,6 +449,9 @@ impl Config {
             copy: self.copy,
             copy_url: self.copy_url,
             clipboard_url: self.clipboard_url,
+            clipboard_index: self.clipboard_index,
+            indexer: self.indexer.clone(),
+            binary_units: self.binary_units,
             files: self.files.clone(),
             watches: Vec::new(),
             after: self.after.clone(),
@@ -479,7 +492,7 @@ impl Config {
             if key.profile.is_some() {
                 match key.job.as_str() {
                     "ShortenURL" => cfg.shortener = key.profile,
-                    "UploadText" => cfg.text = key.profile,
+                    "UploadText" | "IndexFolder" => cfg.text = key.profile,
                     _ => {
                         cfg.image = key.profile;
                         cfg.file = key.profile;

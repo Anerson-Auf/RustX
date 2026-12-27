@@ -5,7 +5,7 @@ fn upload_only(job: &str) -> bool {
     crate::jobs::file_upload(job)
         || matches!(
             job,
-            "UploadText" | "ClipboardUpload" | "ClipboardUploadWithContentViewer"
+            "UploadText" | "IndexFolder" | "ClipboardUpload" | "ClipboardUploadWithContentViewer"
         )
 }
 pub(super) fn configurable(job: &str) -> bool {
@@ -390,6 +390,13 @@ impl Shell {
             "ClipboardUpload" | "ClipboardUploadWithContentViewer"
         ) {
             body = body.child(self.clipboard_url_options(cx, Some(i)));
+            toggle_flow!(
+                clipboard_index,
+                tr!(
+                    "List copied folders instead of sending files",
+                    "Создавать список файлов для папок из буфера"
+                )
+            );
         }
         body = body.child(self.files_button(file_form::Scope::Shortcut(i), cx));
         if !editor && !sequence {

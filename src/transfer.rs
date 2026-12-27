@@ -169,6 +169,20 @@ impl Shell {
                 .cloned()
                 .collect();
             if !paths.is_empty() {
+                if plan.clipboard_index && paths.len() == 1 && crate::batch::local(&paths[0]) {
+                    return self.run(
+                        tr!("Checking folder…", "Проверяю папку…"),
+                        cx,
+                        move || Ok((crate::batch::accessible(&paths[0])?.is_dir(), paths)),
+                        move |s, (folder, files), cx| {
+                            if folder {
+                                s.open_index(files[0].clone(), plan, cx)
+                            } else {
+                                s.review_files(files, plan, cx)
+                            }
+                        },
+                    );
+                }
                 return self.review_files(paths, plan, cx);
             }
         }

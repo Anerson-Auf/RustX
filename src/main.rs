@@ -14,6 +14,7 @@ mod frames;
 mod highlight;
 mod history;
 mod hosted;
+mod indexer;
 mod inspector;
 mod jobs;
 mod launcher;
@@ -124,6 +125,7 @@ struct Shell {
     trim: Option<view::Trim>,
     photos: Option<view::Photos>,
     viewer: Option<view::Viewer>,
+    index_panel: Option<view::IndexPanel>,
     frames: Arc<std::sync::Mutex<frames::Session>>,
     window_panel: Option<view::WindowPanel>,
     bar_editor: bool,
@@ -899,6 +901,21 @@ impl Shell {
             }
             return;
         }
+        if self.index_panel.is_some() {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            if !matches!(job, "Restore" | "OpenMainWindow") && !self.busy {
+                self.message(
+                    tr!(
+                        "Finish the folder list or press Esc",
+                        "Завершите работу со списком или нажмите Esc"
+                    ),
+                    cx,
+                );
+            }
+            return;
+        }
         if self.viewer.is_some() {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
@@ -985,6 +1002,12 @@ impl Shell {
             return self.desktop_action(job, &plan, cx);
         }
         self.window_panel = None;
+        if job == "IndexFolder" {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return self.pick_index(plan, cx);
+        }
         if job == "UploadText" {
             return self.open_text(plan, cx);
         }
@@ -1834,6 +1857,7 @@ fn main() {
                         trim: None,
                         photos: None,
                         viewer: None,
+                        index_panel: None,
                         frames: Default::default(),
                         window_panel: None,
                         bar_editor: false,
@@ -1896,7 +1920,8 @@ fn main() {
                             if s.busy
                                 && (s.window_panel.is_some()
                                     || s.photos.is_some()
-                                    || s.viewer.is_some())
+                                    || s.viewer.is_some()
+                                    || s.index_panel.is_some())
                             {
                                 s.message(
                                     tr!(

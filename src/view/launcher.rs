@@ -44,6 +44,7 @@ fn glyph(job: &str) -> I {
         "ImageEditor" | "ImageEditorFromClipboard" => I::Pen,
         "ImageViewer" => I::Eye,
         "Metadata" => I::Info,
+        "IndexFolder" => I::List,
         "ImageEffects" | "ImageBeautifier" => I::Image,
         "OCR" => I::ScanText,
         "ScanQR" | "QRCode" => I::QrCode,

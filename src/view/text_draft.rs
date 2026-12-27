@@ -11,6 +11,7 @@ struct Fields {
 }
 
 pub struct Draft {
+    format: Option<crate::indexer::Format>,
     review: Review,
     fields: Option<Fields>,
     counts: (usize, usize),
@@ -32,8 +33,12 @@ fn checked_name(value: &str) -> anyhow::Result<Option<String>> {
     );
     Ok(Some(value.into()))
 }
-fn save_copy(cfg: &Config, text: &str) -> anyhow::Result<PathBuf> {
-    let output = media::output(cfg, "txt", None)?;
+fn save_copy(
+    cfg: &Config,
+    text: &str,
+    format: Option<crate::indexer::Format>,
+) -> anyhow::Result<PathBuf> {
+    let output = media::output(cfg, format.map_or("txt", |f| f.extension()), None)?;
     let mut tmp = tempfile::NamedTempFile::new_in(&cfg.folder)?;
     tmp.write_all(text.as_bytes())?;
     tmp.as_file().sync_all()?;
@@ -44,8 +49,14 @@ fn counts(text: &str) -> (usize, usize) {
     (text.chars().count(), text.len())
 }
 impl Draft {
+    pub(super) fn listing(index: crate::indexer::Listing, plan: Arc<Config>) -> Self {
+        let mut draft = Self::new(Review::new(Content::Text(index.text), plan));
+        draft.format = Some(index.format);
+        draft
+    }
     fn new(review: Review) -> Self {
         Self {
+            format: None,
             review,
             fields: None,
             counts: (0, 0),
@@ -65,6 +76,11 @@ impl Draft {
         let text = cx.new(|cx| TextareaState::new(w, cx).rows(10).default_value(seed));
         let name = cx.new(|cx| {
             InputState::new(w, cx)
+                .default_value(
+                    self.format
+                        .map(|f| format!("index.{}", f.extension()))
+                        .unwrap_or_default(),
+                )
                 .placeholder(tr!("Optional · notes.md", "Необязательно · notes.md"))
         });
         cx.subscribe(
@@ -113,7 +129,11 @@ impl Draft {
                 I::Undo2,
                 |s, cx| s.leave_text(cx),
             ))
-            .child(title(label("UploadText")))
+            .child(title(if self.format.is_some() {
+                label("IndexFolder")
+            } else {
+                label("UploadText")
+            }))
             .child(div().flex_1())
             .child(muted(tr_format!(
                 "{} characters · {} bytes",
@@ -184,9 +204,27 @@ impl Draft {
                 .child(btn(
                     cx,
                     "save-text",
-                    tr!("Save .txt", "Сохранить .txt"),
+                    format!(
+                        "{} .{}",
+                        tr!("Save", "Сохранить"),
+                        self.format.map_or("txt", |f| f.extension())
+                    ),
                     I::Download,
                     |s, cx| s.submit_text(true, cx),
+                ))
+                .child(tool(
+                    cx,
+                    "copy-draft",
+                    tr!("Copy all text", "Копировать весь текст"),
+                    I::Copy,
+                    |s, cx| {
+                        if let Some(fields) = s.text_draft.as_ref().and_then(|d| d.fields.as_ref())
+                        {
+                            let text = fields.text.read(cx).value().to_string();
+                            cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            s.message(tr!("Text copied", "Текст скопирован"), cx)
+                        }
+                    },
                 ))
                 .child(div().flex_1());
             if self.review.plan.profiles.iter().any(|p| p.supports("text")) {
@@ -320,11 +358,12 @@ impl Shell {
             return self.fail(tr!("Enter text up to 8 MB", "Введите текст до 8 МБ"), cx);
         }
         let plan = t.review.plan.clone();
+        let format = t.format;
         if local {
             return self.run(
                 tr!("Saving text…", "Сохраняю текст…"),
                 cx,
-                move || save_copy(&plan, &content),
+                move || save_copy(&plan, &content, format),
                 |s, file, cx| {
                     s.text_draft = None;
                     cx.reveal_path(&file);
@@ -373,6 +412,14 @@ impl Shell {
 
 #[cfg(feature = "visual-tests")]
 impl Draft {
+    pub(super) fn check_index(&self, cx: &Cx) {
+        let fields = self.fields.as_ref().unwrap();
+        assert_eq!(fields.name.read(cx).value().as_ref(), "index.json");
+        let body = fields.text.read(cx).value();
+        let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(json["Folders"][0]["Files"][0]["Name"], "notes.txt");
+        assert!(!body.contains("file contents"));
+    }
     pub(crate) fn demo(plan: Arc<Config>, confirm: bool) -> Self {
         let mut d=Self::new(Review::new(Content::Text("Build notes\n\n- Windows x64\n- English and Russian\n- GIF and MP4 export\n\nDraft for review.".into()),plan));
         d.changed = confirm;
@@ -418,8 +465,10 @@ mod tests {
         cfg.files.pattern = Some("sample".into());
         let text = "Привет\n🦀";
         assert_eq!(counts(text), (8, 17));
-        let one = save_copy(&cfg, text).unwrap();
-        let two = save_copy(&cfg, "new text").unwrap();
+        let one = save_copy(&cfg, text, None).unwrap();
+        let two = save_copy(&cfg, "new text", None).unwrap();
+        let listing = save_copy(&cfg, "{}", Some(crate::indexer::Format::Json)).unwrap();
+        assert_eq!(listing.extension().unwrap(), "json");
         assert_ne!(one, two);
         assert_eq!(std::fs::read_to_string(one).unwrap(), text);
         assert_eq!(std::fs::read_to_string(two).unwrap(), "new text");

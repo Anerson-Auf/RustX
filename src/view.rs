@@ -1,5 +1,9 @@
 use super::*;
 mod desktop;
+mod index_panel;
+pub(crate) use index_panel::IndexPanel;
+#[cfg(feature = "visual-tests")]
+pub(crate) use index_panel::exercise_index;
 mod viewer;
 pub(crate) use viewer::Viewer;
 #[cfg(feature = "visual-tests")]
@@ -206,6 +210,7 @@ fn label(job: &str) -> &'static str {
         "DragDropUpload" => tr!("Drop files to upload", "Открыть очередь отправки"),
         "StopUploads" => tr!("Stop upload queue", "Остановить очередь"),
         "UploadText" => tr!("Upload text", "Отправить текст"),
+        "IndexFolder" => tr!("Index folder", "Список файлов"),
         "ClipboardUpload" => tr!("Upload clipboard", "Отправить из буфера"),
         "UploadURL" => tr!("Upload from URL", "Загрузка по ссылке"),
         "ClipboardUploadWithContentViewer" => {
@@ -1090,6 +1095,12 @@ impl Shell {
                             s.capture("Metadata", None, cx)
                         })
                         .bg(rgb(PANEL)),
+                    )
+                    .child(
+                        btn(cx, "index", label("IndexFolder"), I::List, |s, cx| {
+                            s.capture("IndexFolder", None, cx)
+                        })
+                        .bg(rgb(PANEL)),
                     ),
             );
         content = content.child(
@@ -1888,6 +1899,15 @@ impl Shell {
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
             .child(self.clipboard_url_options(cx, None))
+            .child(toggle(
+                cx,
+                tr!(
+                    "List copied folders instead of sending files",
+                    "Создавать список файлов для папок из буфера"
+                ),
+                self.config.clipboard_index,
+                |c| c.clipboard_index = !c.clipboard_index,
+            ))
             .child(self.files_button(file_form::Scope::Global, cx))
             .child(
                 line()
@@ -2030,7 +2050,7 @@ impl Shell {
                     button(cx, ("key-server", i), profile.clone(), move |s, cx| {
                         let binding = &mut s.config.keys[i];
                         let n = binding.profile.map_or(0, |n| n + 1);
-                        let kind = if binding.job == "UploadText" {
+                        let kind = if matches!(binding.job.as_str(), "UploadText" | "IndexFolder") {
                             "text"
                         } else if binding.job == "ShortenURL" {
                             "shorten"
@@ -2508,7 +2528,10 @@ impl Render for Shell {
                 },
             ));
         }
-        let body = if let Some(v) = &self.viewer {
+        let body = if let Some(panel) = &self.index_panel {
+            nav = panel.header(cx, self.busy);
+            panel.body(cx)
+        } else if let Some(v) = &self.viewer {
             nav = v.header(cx);
             v.body(cx, self.busy)
         } else if self.bar_editor {
@@ -2548,7 +2571,13 @@ impl Render for Shell {
             .filter(|r| r.enabled && r.automatic)
             .count();
         let status = if self.status.is_empty() {
-            if let Some(v) = &self.viewer {
+            if self.index_panel.is_some() {
+                tr!(
+                    "Names and sizes only · check the list before sending",
+                    "Только имена и размеры · проверьте список перед отправкой"
+                )
+                .into()
+            } else if let Some(v) = &self.viewer {
                 v.hint()
             } else if self.window_panel.is_some() {
                 tr!(
@@ -2611,6 +2640,12 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
+                if let Some(p) = &s.index_panel {
+                    if let [folder] = files.paths() {
+                        s.open_index(folder.clone(), p.plan.clone(), cx);
+                    }
+                    return;
+                }
                 if let Some(v) = &s.viewer {
                     return s.open_viewer(files.paths().to_vec(), v.meta, v.plan.clone(), cx);
                 }
@@ -2738,6 +2773,12 @@ impl Render for Shell {
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                     _ if s.viewer.is_some() && e.keystroke.key != "tab" => s.viewer_key(e, w, cx),
+                    "escape" if s.index_panel.is_some() => {
+                        s.leave_index(cx);
+                        w.focus(&s.focus, cx);
+                    }
+                    "enter" if s.index_panel.is_some() => s.generate_index(cx),
+                    _ if s.index_panel.is_some() && e.keystroke.key != "tab" => {}
                     "escape" if s.bar_editor => {
                         s.bar_editor = false;
                         s.message("", cx);
@@ -2875,6 +2916,7 @@ impl Render for Shell {
                             && !self.bar_editor
                             && self.window_panel.is_none()
                             && self.viewer.is_none()
+                            && self.index_panel.is_none()
                             && self.photos.is_none()
                             && self.trim.is_none()
                             && !self.inbox.page

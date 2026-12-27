@@ -296,6 +296,9 @@ pub struct Config {
     pub copy: bool,
     pub copy_url: bool,
     pub clipboard_url: crate::download::ClipboardUrl,
+    pub clipboard_index: bool,
+    pub indexer: crate::indexer::Options,
+    pub binary_units: bool,
     pub files: crate::file_rules::Rules,
     pub watches: Vec<crate::watch::Rule>,
     pub after: crate::links::Policy,
@@ -350,6 +353,9 @@ impl Default for Config {
             copy: true,
             copy_url: true,
             clipboard_url: Default::default(),
+            clipboard_index: false,
+            indexer: Default::default(),
+            binary_units: false,
             files: Default::default(),
             watches: Vec::new(),
             after: Default::default(),
@@ -813,6 +819,9 @@ impl Config {
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
                 self.toolbar.import(v, &mut skipped);
+                if let Some(binary) = v["BinaryUnits"].as_bool() {
+                    self.binary_units = binary;
+                }
                 if let Some(pause) = v["DisableHotkeys"].as_bool() {
                     self.keys_paused = pause;
                 }
@@ -915,7 +924,7 @@ impl Config {
                         && job != "StopUploads"
                         && let Some(routes) = routes
                     {
-                        if job == "UploadText" {
+                        if matches!(job, "UploadText" | "IndexFolder") {
                             profile = routes[2].filter(|&i| self.profiles[i].supports("text"));
                             if profile.is_none() {
                                 skipped += 1;
@@ -1072,6 +1081,27 @@ mod tests {
                 .unwrap()
                 .contains("Ignore this title")
         );
+    }
+    #[test]
+    fn folder_index_preserves_text_destination_and_shortcut_options() {
+        let prefs = json!({"BinaryUnits":true,"DefaultTaskSettings":{"ToolsSettings":{"IndexerSettings":{"Output":"Json","MaxDepthLevel":3,"UseCustomCSSFile":true,"CustomCSSFilePath":"do not read"}},"UploadSettings":{"ClipboardUploadAutoIndexFolder":true}}});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F3"},"TaskSettings":{"Job":"IndexFolder","UseDefaultDestinations":false,"TextDestination":"CustomTextUploader","UseDefaultToolsSettings":false,"ToolsSettings":{"IndexerSettings":{"Output":0,"SkipFiles":true,"MaxDepthLevel":2,"IndentationText":"--"}}}},
+        {"HotkeyInfo":{"Hotkey":"Control, F4"},"TaskSettings":{"Job":"ClipboardUpload","UseDefaultUploadSettings":false,"UploadSettings":{"ClipboardUploadAutoIndexFolder":false}}}]});
+        let servers = json!({"CustomUploadersList":[{"RequestURL":"https://example.invalid","DestinationType":"TextUploader"}],"CustomTextUploaderSelected":0});
+        let (cfg, _) = Config::default().merge(vec![prefs, hot, servers]).unwrap();
+        assert_eq!(cfg.keys.len(), 2);
+        assert_eq!(cfg.indexer.output, crate::indexer::Format::Json);
+        assert_eq!(cfg.indexer.max_depth_level, 3);
+        assert!(cfg.clipboard_index && cfg.binary_units);
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert_eq!(plan.text, Some(0));
+        assert_eq!(plan.indexer.output, crate::indexer::Format::Txt);
+        assert_eq!(plan.indexer.indentation_text, "--");
+        assert!(plan.indexer.skip_files && plan.binary_units);
+        let second = cfg.snapshot(Some(&cfg.keys[1]));
+        assert!(!second.clipboard_index);
+        assert_eq!(second.indexer, cfg.indexer);
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("do not read"));
     }
     #[test]
     fn image_viewer_and_metadata_ignore_expired_server_settings() {

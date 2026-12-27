@@ -73,6 +73,7 @@ pub const GROUPS: [&[&str]; 5] = [
     &[
         "FileUpload",
         "FolderUpload",
+        "IndexFolder",
         "DragDropUpload",
         "UploadURL",
         "StopUploads",
