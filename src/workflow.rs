@@ -62,6 +62,7 @@ pub struct Workflow {
     pub record_highlight: Option<bool>,
     pub highlighter: Option<crate::highlight::Options>,
     pub quick: Option<bool>,
+    pub sheet: Option<crate::clips::timeline::Sheet>,
     pub pin_options: Option<crate::region::PinOptions>,
     pub detect_windows: Option<bool>,
     pub detect_controls: Option<bool>,
@@ -161,6 +162,9 @@ impl Workflow {
         if overrides("UseDefaultToolsSettings") {
             flow.highlighter = crate::highlight::Options::from_sharex(
                 &task["ToolsSettings"]["MouseHighlighterOptions"],
+            );
+            flow.sheet = crate::clips::timeline::Sheet::from_sharex(
+                &task["ToolsSettings"]["VideoThumbnailOptions"],
             );
             flow.pin_options = crate::region::PinOptions::from_sharex(
                 &task["ToolsSettings"]["PinToScreenOptions"],
@@ -327,6 +331,7 @@ impl Workflow {
             quick,
             detect_windows,
             detect_controls,
+            sheet,
             pin_options,
             video_fps,
             gif_fps,
@@ -393,6 +398,7 @@ impl Config {
             detect_windows: self.detect_windows,
             detect_controls: self.detect_controls,
             guides: self.guides,
+            sheet: self.sheet,
             pin_options: self.pin_options,
             video_fps: self.video_fps,
             gif_fps: self.gif_fps,

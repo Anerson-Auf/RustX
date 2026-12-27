@@ -1,3 +1,8 @@
+pub mod process;
+pub mod timeline;
+#[cfg(test)]
+#[path = "clips/tests.rs"]
+mod trim_tests;
 use crate::{config::Config, media};
 use anyhow::{Context, Result, bail, ensure};
 use std::{

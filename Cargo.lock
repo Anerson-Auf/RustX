@@ -6553,6 +6553,7 @@ dependencies = [
  "dirs 6.0.0",
  "embed-resource",
  "fontdue",
+ "gif",
  "gpui-kit",
  "image",
  "notify",

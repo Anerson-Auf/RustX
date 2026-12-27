@@ -222,6 +222,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Config {
     pub language: crate::i18n::Language,
+    pub sheet: crate::clips::timeline::Sheet,
     pub pin_options: crate::region::PinOptions,
     pub detect_windows: bool,
     pub detect_controls: bool,
@@ -270,6 +271,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::System,
+            sheet: Default::default(),
             pin_options: Default::default(),
             detect_windows: true,
             detect_controls: true,
@@ -1107,6 +1109,22 @@ mod tests {
         assert!(item.as_text(&c));
         assert_eq!(item.remote.as_deref(), Some("hidden.rs"));
         assert!(!c.watches[0].enabled);
+    }
+    #[test]
+    fn trim_import_maps_grid_defaults_and_shortcut_overrides() {
+        let app = json!({"DefaultTaskSettings":{"ToolsSettings":{"VideoThumbnailOptions":{"ColumnCount":4,"ThumbnailCount":12,"Spacing":7}}}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F4"},"TaskSettings":{
+            "Job":"VideoThumbnailer","UseDefaultToolsSettings":false,"ToolsSettings":{"VideoThumbnailOptions":{
+            "ThumbnailCount":900,"ColumnCount":6,"Padding":-1,"MaxThumbnailWidth":240}}
+        }}]});
+        let (cfg, _) = Config::default().merge(vec![app, keys]).unwrap();
+        assert_eq!(cfg.sheet.grid(), (4, 3));
+        assert_eq!(cfg.sheet.space, 7);
+        let layout = cfg.snapshot(Some(&cfg.keys[0])).sheet;
+        assert_eq!(
+            (layout.grid(), layout.width, layout.padding),
+            ((6, 6), 240, 0)
+        );
     }
     #[test]
     fn highlight_import_preserves_shortcut_defaults() {
