@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 #[macro_use]
 mod i18n;
+mod batch;
 mod clips;
 mod cloud;
 mod config;
@@ -98,6 +99,7 @@ struct Shell {
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
+    batch: Option<batch::Queue>,
     new_template: Option<view::Template>,
     clip_inputs: Option<[Entity<component::input::InputState>; 2]>,
 }
@@ -329,14 +331,15 @@ impl Shell {
         self.pick_with(kind, self.config.snapshot(None), cx)
     }
     fn pick_with(&mut self, kind: &'static str, plan: Arc<Config>, cx: &mut Cx) {
-        let folder = matches!(kind, "folder" | "flow-folder");
+        let folder = matches!(kind, "folder" | "flow-folder" | "send-folder");
         let workflow_key = self.workflow_key;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: !folder,
             directories: folder,
-            multiple: false,
+            multiple: kind == "file",
             prompt: Some(
                 match kind {
+                    "send-folder" => tr!("Upload folder", "Отправить папку"),
                     "folder" | "flow-folder" => tr!("Capture folder", "Папка снимков"),
                     "import" => tr!("ShareX settings", "Настройки ShareX"),
                     "effect-preset" => tr!(
@@ -352,9 +355,12 @@ impl Shell {
             ),
         });
         cx.spawn(async move |weak, cx| {
-            if let Ok(Ok(Some(mut paths))) = picker.await
-                && let Some(path) = paths.pop()
-            {
+            if let Ok(Ok(Some(mut paths))) = picker.await {
+                if matches!(kind, "file" | "send-folder") {
+                    let _ = weak.update(cx, move |s, cx| s.review_files(paths, plan, cx));
+                    return;
+                }
+                let Some(path) = paths.pop() else { return };
                 let _ = weak.update(cx, move |s, cx| match kind {
                     "import" => s.import(path, cx),
                     "effect-preset" => s.run(
@@ -420,13 +426,7 @@ impl Shell {
                         s.config.folder = path;
                         s.save(cx)
                     }
-                    _ => s.upload_with(
-                        path,
-                        plan.checked_destination(&s.config, true),
-                        plan.copy_url,
-                        plan.tasks.link_qr,
-                        cx,
-                    ),
+                    _ => unreachable!(),
                 });
             }
         })
@@ -754,6 +754,9 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
+        if job == "StopUploads" {
+            return self.stop_batch(cx);
+        }
         if job == "StopAutoCapture" || (job == "AutoCapture" && self.series.is_some()) {
             if let Some(stop) = &self.series {
                 stop.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -784,6 +787,17 @@ impl Shell {
             return;
         }
         if self.busy {
+            return;
+        }
+        if self.batch.is_some() {
+            native::show(self.window);
+            self.message(
+                tr!(
+                    "Close the upload queue first",
+                    "Сначала закройте очередь отправки"
+                ),
+                cx,
+            );
             return;
         }
         let plan = self.config.snapshot(binding);
@@ -830,6 +844,21 @@ impl Shell {
                 return;
             }
             "FileUpload" => return self.pick_with("file", plan, cx),
+            "FolderUpload" => return self.pick_with("send-folder", plan, cx),
+            "DragDropUpload" => {
+                native::show(self.window);
+                self.clear_review(cx);
+                self.sources = None;
+                self.batch = Some(batch::Queue::new(plan));
+                self.page = Page::Capture;
+                return self.message(
+                    tr!(
+                        "Drop files or a folder here",
+                        "Перетащите сюда файлы или папку"
+                    ),
+                    cx,
+                );
+            }
             "ClipboardUpload" | "ClipboardUploadWithContentViewer" | "ShortenURL" => {
                 return self.review_clipboard(plan, job == "ShortenURL", cx);
             }
@@ -1586,6 +1615,7 @@ fn main() {
                         open_profile: None,
                         new_server: false,
                         review: None,
+                        batch: None,
                         new_template: None,
                         clip_inputs: None,
                     };
@@ -1610,6 +1640,10 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            if s.batch.as_ref().is_some_and(|q| q.active) {
+                                s.stop_batch(cx);
+                                return false;
+                            }
                             if s.recording.is_some() {
                                 s.message(
                                     tr!(

@@ -16,6 +16,9 @@ impl Shell {
             while let Ok(question) = receiver.recv().await {
                 if weak
                     .update(cx, |s, cx| {
+                        if s.batch.as_ref().is_some_and(|q| q.active && q.stopping) {
+                            return;
+                        }
                         s.prompt = Some(Prompt {
                             question,
                             input: None,
@@ -70,7 +73,7 @@ impl Prompt {
                         tr!("Cancel", "Отмена"),
                         I::X,
                         |s, cx| {
-                            s.prompt = None;
+                            s.cancel_prompt(cx);
                             cx.notify();
                         },
                     )),
@@ -161,5 +164,13 @@ impl Prompt {
                 },
             },
         }
+    }
+}
+impl Shell {
+    pub(crate) fn cancel_prompt(&mut self, cx: &mut Cx) {
+        if self.batch.as_ref().is_some_and(|q| q.active) {
+            self.stop_batch(cx)
+        }
+        self.prompt = None;
     }
 }

@@ -4,6 +4,7 @@ mod profile_picker;
 mod prompt;
 mod response_test;
 pub(crate) use prompt::Prompt;
+mod queue;
 mod review;
 pub(crate) use profile_picker::Template;
 pub(crate) use response_test::ResponseTest;
@@ -158,7 +159,10 @@ fn label(job: &str) -> &'static str {
         "GifConverter" => tr!("Convert to GIF", "Конвертировать в GIF"),
         "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
-        "FileUpload" => tr!("Upload file", "Отправить файл"),
+        "FileUpload" => tr!("Upload files", "Отправить файлы"),
+        "FolderUpload" => tr!("Upload folder", "Отправить папку"),
+        "DragDropUpload" => tr!("Drop files to upload", "Открыть очередь отправки"),
+        "StopUploads" => tr!("Stop upload queue", "Остановить очередь"),
         "ClipboardUpload" => tr!("Upload clipboard", "Отправить из буфера"),
         "ClipboardUploadWithContentViewer" => {
             tr!("Review clipboard upload", "Проверить и отправить из буфера")
@@ -211,6 +215,9 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
 }
 impl Shell {
     fn home(&self, cx: &Cx, compact: bool) -> Div {
+        if let Some(q) = &self.batch {
+            return q.view(cx, compact);
+        }
         if let Some(review) = &self.review {
             return review.view(cx);
         }
@@ -384,9 +391,9 @@ impl Shell {
             .child(btn(
                 cx,
                 "send-file",
-                tr!("File", "Файл"),
+                tr!("Files", "Файлы"),
                 I::FileUp,
-                |s, cx| s.pick("file", cx),
+                |s, cx| s.capture("DragDropUpload", None, cx),
             ))
             .child(if compact {
                 tool(
@@ -1582,6 +1589,8 @@ impl Shell {
                     || matches!(
                         key.job.as_str(),
                         "FileUpload"
+                            | "FolderUpload"
+                            | "DragDropUpload"
                             | "ShortenURL"
                             | "ClipboardUpload"
                             | "ClipboardUploadWithContentViewer"
@@ -1616,7 +1625,7 @@ impl Shell {
                             "ClipboardUpload" | "ClipboardUploadWithContentViewer"
                         ) {
                             "clipboard"
-                        } else if binding.job == "FileUpload"
+                        } else if jobs::file_upload(&binding.job)
                             || jobs::Recorder::from_job(&binding.job).is_some()
                         {
                             "file"
@@ -1843,6 +1852,16 @@ impl Render for Shell {
             nav = nav.child(
                 {
                     let click = move |s: &mut Shell, cx: &mut Cx| {
+                        if s.batch.as_ref().is_some_and(|q| q.active) {
+                            return s.message(
+                                tr!(
+                                    "Stop the queue before leaving",
+                                    "Сначала остановите очередь"
+                                ),
+                                cx,
+                            );
+                        }
+                        s.batch = None;
                         s.pin_settings = false;
                         s.pin_menu = None;
                         s.new_binding = None;
@@ -2036,6 +2055,15 @@ impl Render for Shell {
                 if s.prompt.is_some() {
                     return;
                 }
+                if s.editing.is_some() {
+                    return s.fail(
+                        tr!(
+                            "Finish setting the shortcut or press Esc",
+                            "Завершите настройку сочетания или нажмите Esc"
+                        ),
+                        cx,
+                    );
+                }
                 if s.review.is_some() {
                     s.message(
                         tr!(
@@ -2056,8 +2084,22 @@ impl Render for Shell {
                     );
                     return;
                 }
+                if let Some(q) = &s.batch {
+                    if q.items.is_empty() {
+                        s.review_files(files.paths().to_vec(), q.plan.clone(), cx);
+                    } else {
+                        s.fail(
+                            tr!(
+                                "Close the current queue first",
+                                "Сначала закройте текущую очередь"
+                            ),
+                            cx,
+                        );
+                    }
+                    return;
+                }
                 if files.paths().len() != 1 {
-                    s.fail(tr!("Drop one file at a time", "Перетащите один файл"), cx);
+                    s.review_files(files.paths().to_vec(), s.config.snapshot(None), cx);
                     return;
                 }
                 let p = files.paths()[0].clone();
@@ -2069,21 +2111,27 @@ impl Render for Shell {
                     .as_str()
                 {
                     "sxcu" | "sxb" | "json" => s.import(p, cx),
-                    _ => s.edit(p, cx),
+                    _ if batch::picture(&p) => s.edit(p, cx),
+                    _ => s.review_files(vec![p], s.config.snapshot(None), cx),
                 }
             }))
             .on_key_down(cx.listener(
                 |s, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                     "escape" if s.prompt.is_some() => {
-                        s.prompt = None;
+                        s.cancel_prompt(cx);
                         w.focus(&s.focus, cx);
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.batch.is_some() => {
+                        s.close_batch(cx);
+                        w.focus(&s.focus, cx)
+                    }
                     _ if s.editing.is_some() => s.bind(&e.keystroke, cx),
                     "v" if e.keystroke.modifiers.control
                         && s.page == Page::Capture
-                        && s.review.is_none() =>
+                        && s.review.is_none()
+                        && s.batch.is_none() =>
                     {
                         s.paste_image(cx)
                     }
@@ -2148,9 +2196,10 @@ impl Render for Shell {
                             .child(status.clone())
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
-                    .when(self.review.is_none() && !destination.is_empty(), |r| {
-                        r.child(div().max_w(px(200.)).truncate().child(destination))
-                    }),
+                    .when(
+                        self.batch.is_none() && self.review.is_none() && !destination.is_empty(),
+                        |r| r.child(div().max_w(px(200.)).truncate().child(destination)),
+                    ),
             )
     }
 }

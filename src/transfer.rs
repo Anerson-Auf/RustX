@@ -19,7 +19,6 @@ pub enum Content {
         height: u32,
     },
     Text(String),
-    File(PathBuf),
     Link(String),
 }
 
@@ -51,18 +50,6 @@ impl Content {
                         height,
                     });
                 }
-                ClipboardEntry::ExternalPaths(files) if !shorten => {
-                    ensure!(
-                        files.paths().len() == 1,
-                        tr!("Copy one file at a time", "Скопируйте один файл")
-                    );
-                    let path = files.paths()[0].clone();
-                    ensure!(
-                        path.is_absolute() && !path.to_string_lossy().starts_with(r"\\"),
-                        tr!("Choose a local file", "Выберите локальный файл")
-                    );
-                    return Ok(Self::File(path));
-                }
                 _ => {}
             }
         }
@@ -85,7 +72,6 @@ impl Content {
         match self {
             Self::Text(_) => ("text", cfg.text),
             Self::Picture { .. } => ("img", cfg.image),
-            Self::File(_) => ("file", cfg.file),
             Self::Link(_) => ("shorten", cfg.shortener),
         }
     }
@@ -98,7 +84,6 @@ impl Content {
                 related: Default::default(),
             }),
             Self::Text(body) => session.send(p, Source::Text(&body)),
-            Self::File(path) => session.send(p, Source::File(&path)),
             Self::Picture { png, .. } => {
                 std::fs::create_dir_all(&dir)?;
                 let mut file = tempfile::Builder::new()
@@ -161,6 +146,21 @@ impl Shell {
         let Some(item) = cx.read_from_clipboard() else {
             return self.fail(tr!("Clipboard is empty", "Буфер обмена пуст"), cx);
         };
+        if !shorten {
+            let paths: Vec<_> = item
+                .entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    ClipboardEntry::ExternalPaths(files) => Some(files.paths()),
+                    _ => None,
+                })
+                .flatten()
+                .cloned()
+                .collect();
+            if !paths.is_empty() {
+                return self.review_files(paths, plan, cx);
+            }
+        }
         self.run(
             tr!("Preparing preview…", "Готовлю предпросмотр…"),
             cx,
@@ -215,11 +215,6 @@ impl Shell {
         };
         let review = self.review.take().unwrap();
         review.release(cx);
-        let path = if let Content::File(path) = &review.content {
-            Some(path.clone())
-        } else {
-            None
-        };
         let copy = matches!(review.content, Content::Link(_)) || review.plan.copy_url;
         let qr = review.plan.tasks.link_qr;
         let session = self.upload_session(&profile, cx);
@@ -231,7 +226,7 @@ impl Shell {
                     .content
                     .send(session, &profile, review.plan.folder.clone())
             },
-            move |s, uploaded, cx| s.uploaded(uploaded, path, copy, qr, cx),
+            move |s, uploaded, cx| s.uploaded(uploaded, None, copy, qr, cx),
         )
     }
 }

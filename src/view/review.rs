@@ -32,21 +32,6 @@ impl Review {
                         .object_fit(ObjectFit::Contain),
                 )
             }
-            Content::File(path) => {
-                top = top.child(muted(tr!("File", "Файл")));
-                col()
-                    .gap_3()
-                    .items_center()
-                    .justify_center()
-                    .size_full()
-                    .child(icon(I::FileUp))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_center()
-                            .child(path.display().to_string()),
-                    )
-            }
             Content::Text(value) | Content::Link(value) => {
                 let text = slice(value, self.offset);
                 if value.len() > CHUNK {

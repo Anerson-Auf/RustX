@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -22,6 +22,11 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 s.pin_menu=(name=="pinmenu").then(||s.config.keys[0].clone());
                 s.prompt=matches!(name,"prompt"|"options").then(||view::Prompt::demo(name=="options"));
                 s.clear_review(cx);
+                s.batch=match name{
+                    "batch-empty"=>Some(batch::Queue::new(s.config.snapshot(None))),
+                    "batch"|"batch-done"=>Some(batch::Queue::preview(s.config.snapshot(None),name=="batch-done",width<700.)),
+                    _=>None,
+                };
                 if matches!(name,"clipboard"|"clipimage"){
                     s.config.text=Some(5);
                     let content=if name=="clipboard"{
@@ -39,6 +44,8 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 s.config.interval=if name=="settings"{86400.0}else{3.0};
                 s.status=match name{
                     "clipboard"|"clipimage"=>tr!("Review the contents and destination before sending","Проверьте содержимое и сервер перед отправкой"),
+                    "batch"=>tr!("Check files and servers before sending","Проверьте файлы и серверы перед отправкой"),
+                    "batch-done"=>tr!("Uploaded 2 of 4 · check remaining files","Отправлено 2 из 4 · проверьте оставшиеся файлы"),
                     "series"=>tr!("Timed captures · Esc to stop", "Серия снимков · Esc для остановки"),
                     "recording"=>tr!("Recording in progress","Идёт запись"),
                     "paused"|"discard"=>tr!("Recording paused","Запись приостановлена"),
