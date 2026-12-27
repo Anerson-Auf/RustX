@@ -13,7 +13,25 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 
 Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
 
-A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts pointing to a skipped uploader are skipped too.
+A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. In a backup, an invalid destination index leaves that destination unassigned. Shortcuts that require a skipped uploader are skipped too. Local window and display tools ignore uploader overrides.
+
+## Desktop tools
+
+| ShareX action | RustX behavior |
+| --- | --- |
+| `InspectWindow`, `BorderlessWindow` | Open the window list with details for the active window when available. Choose the target before applying a change. |
+| `ActiveWindowBorderless`, `ActiveWindowTopMost` | Toggle the frame or topmost state of the foreground window. Windows may block changes to elevated apps. |
+| `MonitorTest` | Open five test patterns on the display under the pointer. Esc or switching away closes the test. |
+| `ToggleActionsToolbar`, `ToggleTrayMenu` | Toggle the floating toolbar or open the RustX tray menu. |
+| `DisableHotkeys`, `ExitShareX` | Toggle global shortcuts or ask to quit RustX. |
+
+**Toolbar.** RustX reads up to 32 entries from `ActionsToolbarList` in order. `None` adds a separator. Unknown actions and extra entries count as skipped. If no usable actions remain, RustX keeps the current toolbar. It reads `ActionsToolbarPosition`, `ActionsToolbarLockPosition`, `ActionsToolbarStayTopMost` and `ActionsToolbarRunAtStartup`. The startup flag opens the toolbar when RustX starts. Windows may still include the toolbar in captures on some systems.
+
+**Window settings.** RustX reads `ExcludeTaskbarArea` and `AutoCloseWindow` from `ToolsSettings.BorderlessWindowSettings`. Shortcuts with `UseDefaultToolsSettings` set to false can override these defaults. RustX ignores stored window titles. Frame changes are temporary. Apps can redraw their own borders or refuse a restore.
+
+**Shortcut settings.** `DisableHotkeys` releases all shortcuts except the pause toggle. `DisableHotkeysOnFullscreen` leaves keys registered and suppresses most actions. Pause, stop and abort recording, stop timed captures, stop uploads, toggle shortcuts and toggle the active window frame remain available.
+
+**Unsupported shortcuts.** RustX skips `PhotoEditor`, `PixelEditor`, `ImageViewer`, `BackgroundRemover`, `AnalyzeImage`, `Metadata`, `IndexFolder` and `NetworkMonitor`.
 
 ## Region capture and pins
 
@@ -31,7 +49,7 @@ The same section supplies the following [region capture](https://getsharex.com/d
 | `ActiveMonitorMode` | Freeze only the display under the pointer when starting an interactive capture. Space is limited to that display. Saved rectangles keep their original coordinates |
 | `MultiRegionMode` | Each new region joins the current screenshot. Quick capture waits for Enter. Recording, scrolling and timed captures still require a single rectangle |
 
-Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. RustX uses its own toolbar, information layout and mouse controls. Custom ShareX info templates, toolbar layouts and mouse mappings are skipped.
+Use **Settings → Region capture → Options** for defaults. Individual shortcuts can override the magnifier, coordinate readout, crosshair and active monitor. Region screenshot shortcuts also offer a multi-region override. RustX uses its own toolbar, information layout and mouse controls. Custom ShareX info templates, region toolbar layouts and mouse mappings are skipped.
 
 `PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
 

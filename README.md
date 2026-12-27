@@ -169,6 +169,27 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish.
 
+**Keep capture tools within reach.** Choose **Tools → Actions toolbar**. Drag the handle on the left to move the strip. Use the settings icon beside **Actions toolbar** to choose commands, add separators, lock the position or show it at startup.
+
+<img src="docs/readme/toolbar.png" alt="Floating toolbar with region, desktop, window, recording, pin, OCR and clipboard actions">
+
+**Inspect a window.** Choose **Tools → Inspect window**. Select a window from the list or click **Pick in 3 s** and point at it. Copy the process name, class, coordinates and DPI. Choose **Borderless** to expand the window across its display or **Always on top** to keep it visible. Use **Restore** to undo changes. RustX also tries to restore changed windows on normal exit.
+
+<details><summary>Window details and toolbar settings</summary>
+
+<img src="docs/readme/inspect.png" alt="Sample window details and restore controls" width="100%">
+<img src="docs/readme/toolbars.png" alt="Customizing the floating toolbar" width="100%">
+
+</details>
+
+**Check a display.** Open **Tools → Monitor test**. Keys 1–5 switch between grayscale, RGB, gradient, pixel patterns and motion. Adjust the selected value with ↑ and ↓. Hold Shift for larger steps. Space pauses motion, H hides the controls, M switches displays and Esc exits.
+
+<details><summary>Gradient controls</summary>
+
+<img src="docs/readme/gradient.png" alt="Two-color gradient with separate channel and direction controls">
+
+</details>
+
 **Take timed screenshots.** Set the interval and frame count in Settings. Select a region and press <kbd>I</kbd>. Press Esc or use the **Stop timed captures** shortcut to finish early. Completed screenshots stay in History.
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
@@ -275,7 +296,9 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 | Ctrl + Alt + F10 | Capture the active window |
 | Ctrl + Alt + F11 | Start or stop recording |
 
-Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Editor, Tools or App, choose an action and press the keys. Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX or right-click to capture a region.
+Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Editor, Tools or App, choose an action and press the keys. Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX. Right-click for the action menu or hold Shift and right-click to capture a region.
+
+Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts. A shortcut assigned to **Pause or resume shortcuts** stays active. **Pause in fullscreen** suppresses most commands while keeping the keys registered. [See exceptions and ShareX import options](docs/sharex.md#desktop-tools).
 
 | In the editor | Action |
 | --- | --- |
