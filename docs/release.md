@@ -7,4 +7,18 @@ Use PowerShell 7.4+, Git and an authenticated GitHub CLI under the Windows accou
 3. Run again without `-Check`. The script verifies origin and atomically pushes main and the next patch tag. If HEAD is already tagged, it resumes that version.
 4. GitHub Actions tests and builds the x64 executable and setup package. The local script checks the candidate commit and version, signs the update payload, uploads a draft and verifies all three SHA-256 digests before publishing. For public releases it also checks the installer and update payload against the workflow, tag and source commit with `gh attestation verify` before signing.
 
-For local packaging without publishing, run the Inno Setup 6 compiler with `/DBinary` pointing to the release executable, `/DVersion` set to the version number and `packaging/windows/setup.iss` as the script. RustX verifies its own update signature. The installer does not carry an Authenticode signature.
+## Build an installer without publishing
+
+With Inno Setup 6 installed in its default location, run the following from the project directory on a clean, tagged `main`. Both remote refs must match the checkout.
+
+```powershell
+.\packaging\windows\release.ps1 -InstallerOnly
+```
+
+The script builds one x64 binary with the locked dependencies and one Cargo job. It uses a temporary folder inside `dist` for build output. Before moving the installer to `dist\RustX-<version>-windows-x64-setup.exe`, it compares the executable and public update key inside the package with the build inputs using SHA-256. It checks the file versions and remote refs again. An existing installer is never overwritten. The check expects the two files and non-solid ZIP compression specified in `setup.iss`. Update the verifier when changing that layout.
+
+## If Actions cannot start
+
+Option 4 also builds the local installer when the tagged `package` job has zero steps and GitHub reports an account billing failure. A failed test, compilation error, cancellation or missing artifact stops the release. Run `.\packaging\windows\billing.tests.ps1` to check this decision offline.
+
+After a billing failure the release command exits with an error even if the local build succeeds. The installer is for manual installation. This path does not run the CI test suite, sign updates or publish a GitHub Release. To resume, rerun the original tagged workflow after resolving billing. Run option 4 again on the same commit once the workflow succeeds. The installer does not carry an Authenticode signature.

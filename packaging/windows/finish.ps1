@@ -22,7 +22,19 @@ while ($true) {
     $run = $runs | Where-Object headBranch -eq $tag | Select-Object -First 1
     if (!$run) { $run = $runs | Select-Object -First 1 }
     if ($run -and $run.status -eq 'completed') {
-        if ($run.conclusion -ne 'success') { throw "Release workflow failed $($run.url)" }
+        if ($run.conclusion -ne 'success') {
+            . "$PSScriptRoot/billing.ps1"
+            $readApi = {
+                param($path)
+                gh api "repos/$repo/$path" | ConvertFrom-Json
+            }
+            if (Test-RustXRunnerBillingBlock $run $tag $Commit $readApi) {
+                Write-Warning "Actions billing prevented the package job from starting. No release will be published. $($run.url)"
+                & "$PSScriptRoot/installer.ps1" -Version $Version -Commit $Commit
+                throw "Local installer only. Rerun the tagged workflow after resolving billing, then resume release $tag."
+            }
+            throw "Release workflow failed $($run.url)"
+        }
         $artifacts = gh api "repos/$repo/actions/runs/$($run.databaseId)/artifacts" | ConvertFrom-Json
         $candidate = @($artifacts.artifacts | Where-Object { $_.name -eq 'candidate' -and !$_.expired })
         if ($candidate.Count -eq 1) { break }

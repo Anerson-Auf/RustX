@@ -1,10 +1,11 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param([switch]$Check, [switch]$Next, [switch]$PushOnly)
+param([switch]$Check, [switch]$Next, [switch]$PushOnly, [switch]$InstallerOnly)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Join-Path $PSScriptRoot '..\..')
 try {
+    if ($InstallerOnly -and ($Next -or $PushOnly -or $Check)) { throw 'Use -InstallerOnly by itself' }
     if (!$Next) {
         $remote = git remote get-url origin
         if ($remote -notmatch '^https://github.com/Anerson-Auf/RustX(\.git)?$') { throw 'Unexpected remote' }
@@ -30,7 +31,12 @@ try {
     if ($existing) {
         if (@($existing).Count -ne 1) { throw 'Multiple tags' }
         $version = $existing.Substring(1)
+        if ($InstallerOnly) {
+            & "$PSScriptRoot/installer.ps1" -Version $version -Commit $head
+            return
+        }
     } else {
+        if ($InstallerOnly) { throw 'Local packaging requires an existing tag on main' }
         if ((git ls-remote --tags origin "refs/tags/v$version")) { throw 'Tag exists' }
         git push --atomic origin "${head}:refs/heads/main" "${head}:refs/tags/v$version"
         git fetch origin --tags
