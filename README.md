@@ -250,7 +250,9 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, shared folders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Imgur and GitHub Gist. Protected or expired tokens need to be entered again. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
-**Set up a server.** Open **Servers → New** to start with a template. Choose Nextcloud, ownCloud, Seafile, Chevereto, Pomf or Hastebin to use your own host. Edit the JSON, save the profile and select a destination for each content type.
+**Set up a server.** Open **Servers → New**, edit the JSON template and choose a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
+
+**Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, use Plik with `OneShot` enabled. You can also set a password and an expiration time.
 
 <details><summary>View server templates</summary>
 

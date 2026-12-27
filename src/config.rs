@@ -1796,6 +1796,42 @@ mod tests {
         }
     }
     #[test]
+    fn immich_and_plik_preserve_routes_and_require_review() {
+        let defaults = json!({"DefaultTaskSettings":{"ImageDestination":"FileUploader","ImageFileDestination":"Immich","FileDestination":"Plik","TextDestination":"FileUploader","TextFileDestination":"Plik"}});
+        let accounts = json!({"ImmichURL":"https://photos.invalid/api/assets","ImmichAPIKey":"token","ImmichAutoCreateShareableLink":true,"ImmichShowMetadata":true,"PlikSettings":{"URL":"https://send.invalid","APIKey":"token","OneShot":true,"TTL":2,"TTLUnit":0,"IsSecured":true,"Login":"demo","Password":"$DPAPIEncrypted$fake"}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{"Job":"ScreenRecorder","UseDefaultDestinations":false,"FileDestination":"Immich"}}]});
+        let (cfg, _) = Config {
+            auto: true,
+            ..Default::default()
+        }
+        .merge(vec![defaults, accounts, keys])
+        .unwrap();
+        let photos = &cfg.profiles[cfg.image.unwrap()];
+        let files = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(photos.field("RustXService"), "Immich");
+        assert_eq!(photos.0["Share"], true);
+        assert_eq!(photos.0["ShowMetadata"], true);
+        assert_eq!(files.field("RustXService"), "Plik");
+        assert_eq!(files.field("Password"), "");
+        assert_eq!(files.0["IsSecured"], true);
+        assert_eq!(files.0["OneShot"], true);
+        assert_eq!(files.0["TTLUnit"], 0);
+        assert_eq!(files.0["TTL"], 2);
+        assert_eq!(cfg.keys[0].profile, cfg.image);
+        assert_eq!(cfg.text, cfg.file);
+        assert!(!cfg.auto);
+        let dir = tempfile::tempdir().unwrap();
+        for profile in [photos, files] {
+            let path = dir
+                .path()
+                .join(format!("{}.json", profile.field("RustXService")));
+            profile.export(&path).unwrap();
+            let (copy, _) = Config::default().import(&path).unwrap();
+            assert_eq!(copy.profiles[0].0, profile.0);
+        }
+    }
+
+    #[test]
     fn shared_folder_routes_preserve_indices_and_require_local_review() {
         let accounts = json!({"LocalhostAccountList":[{},{"LocalhostRoot":"D:\\Public","Name":"images","RustXFolderApproved":true,"UserName":"private","Password":"private"},{"LocalhostRoot":"\\\\test.invalid\\docs","Name":"docs"}],
            "LocalhostSelectedImages":1,"LocalhostSelectedFiles":2,"LocalhostSelectedText":0});

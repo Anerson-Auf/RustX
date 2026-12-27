@@ -232,3 +232,196 @@ fn protected_fields_and_invalid_server_paths() {
     }
     assert!(folder(&Profile(json!({"Folder":"a/../b"}))).is_err());
 }
+
+#[test]
+fn immich_uses_the_same_origin_for_media_and_optional_share() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("test.png");
+    std::fs::write(&path, b"image data").unwrap();
+    for suffix in ["", "/api", "/api/assets/"] {
+        let (socket, base) = local();
+        let share = suffix == "/api";
+        let server = mock(
+            socket,
+            if share {
+                vec![
+                    r#"{"id":"asset-1"}"#.into(),
+                    r#"{"key":"example_link"}"#.into(),
+                ]
+            } else {
+                vec![r#"{"id":"asset-1"}"#.into()]
+            },
+        );
+        let p = Profile(
+            json!({"RustXService":"Immich","Server":format!("{base}/photos-app{suffix}"),"APIKey":"sample","Share":share,"AllowDownload":false}),
+        );
+        let sent = upload::send(&p, Source::File(&path, Some("demo.png"))).unwrap();
+        let calls = server.join().unwrap();
+        assert!(calls[0].starts_with("POST /photos-app/api/assets "));
+        assert!(calls[0].contains("name=\"assetData\"; filename=\"demo.png\""));
+        assert!(calls[0].contains("image data"));
+        for req in &calls {
+            assert!(req.to_ascii_lowercase().contains("x-api-key: sample"));
+        }
+        if share {
+            assert_eq!(sent.url, format!("{base}/photos-app/share/example_link"));
+            assert!(calls[1].starts_with("POST /photos-app/api/shared-links "));
+            let body: Value =
+                serde_json::from_str(calls[1].split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["assetIds"], json!(["asset-1"]));
+            for field in ["allowUpload", "allowDownload", "showMetadata"] {
+                assert_eq!(body[field], false);
+            }
+        } else {
+            assert_eq!(sent.url, format!("{base}/photos-app/photos/asset-1"));
+        }
+    }
+}
+
+#[test]
+fn plik_sends_metadata_before_content_and_uses_assigned_file_name() {
+    let (socket, base) = local();
+    let server=mock(socket,vec![r#"{"id":"session-1","protectedByPassword":true,"oneShot":true,"uploadToken":"once","files":{"0":{"id":"result_1","fileName":"note two.txt"}}}"#.into(),"{}".into()]);
+    let p = Profile(
+        json!({"RustXService":"Plik","Server":format!("{base}/plik/"),"APIKey":"sample","IsSecured":true,"Login":"demo","Password":"testing","Comment":"short","TTL":1.5,"TTLUnit":1,"OneShot":true,"Removable":true}),
+    );
+    let sent = upload::send(&p, Source::Text("sample body", Some("a #.txt"))).unwrap();
+    assert_eq!(
+        sent.url,
+        format!("{base}/plik/file/session-1/result_1/note%20two.txt")
+    );
+    let calls = server.join().unwrap();
+    assert!(calls[0].starts_with("POST /plik/upload "));
+    assert!(!calls[0].to_ascii_lowercase().contains("x-uploadtoken"));
+    let meta: Value = serde_json::from_str(calls[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert_eq!(
+        meta["files"]["0"],
+        json!({"fileName":"a #.txt","fileType":"text/plain","fileSize":11})
+    );
+    assert_eq!(meta["ttl"], 5400);
+    assert_eq!(meta["oneShot"], true);
+    assert_eq!(meta["login"], "demo");
+    assert_eq!(meta["comments"], "short");
+    assert!(calls[1].starts_with("POST /plik/file/session-1/result_1/a%20%23.txt "));
+    assert!(
+        calls[1]
+            .to_ascii_lowercase()
+            .contains("x-uploadtoken: once")
+    );
+    assert!(calls[1].contains("sample body"));
+    assert!(!calls[1].contains("testing"));
+    assert!(
+        calls[1]
+            .to_ascii_lowercase()
+            .contains("authorization: basic ")
+    );
+    for req in calls {
+        assert!(req.to_ascii_lowercase().contains("x-pliktoken: sample"));
+    }
+}
+#[test]
+fn plik_does_not_drop_link_protection_or_follow_untrusted_ids() {
+    let settings = json!({"PlikSettings":{"URL":"https://test.invalid","APIKey":"token","IsSecured":true,"Login":"demo","Password":"$DPAPIEncrypted$abc","TTLUnit":3},"ImmichURL":"https://media.invalid/api","ImmichAPIKey":"$DPAPIEncrypted$abc","ImmichAutoCreateShareableLink":true});
+    let accounts = Hosted::accounts(&settings, &Value::Null).collect::<Vec<_>>();
+    assert_eq!(accounts.len(), 2);
+    for (provider, p) in accounts {
+        assert!(!p.json().contains("DPAPIEncrypted"));
+        match provider {
+            Hosted::Immich => {
+                assert!(!p.supports("text"));
+                assert_eq!(p.0["Share"], true);
+                assert_eq!(p.field("APIKey"), "");
+            }
+            Hosted::Plik => {
+                assert!(upload::send(&p, Source::Text("test", None)).is_err());
+                assert_eq!(p.field("Password"), "");
+                assert_eq!(p.0["IsSecured"], true);
+            }
+            _ => panic!("Unexpected provider"),
+        }
+    }
+    let (socket, base) = local();
+    let server=mock(socket,vec![r#"{"id":"../unsafe","uploadToken":"once","files":{"0":{"id":"file","fileName":"a.txt"}}}"#.into()]);
+    let p = Profile(json!({"RustXService":"Plik","Server":base,"APIKey":"token"}));
+    assert!(upload::send(&p, Source::Text("test", None)).is_err());
+    assert_eq!(server.join().unwrap().len(), 1);
+}
+
+#[test]
+fn plik_expiry_matches_the_sharex_time_units() {
+    for (provider, key) in [
+        (Hosted::Plik, "IsSecured"),
+        (Hosted::Plik, "OneShot"),
+        (Hosted::Immich, "AllowDownload"),
+    ] {
+        let profile = Profile(json!({"Server":"https://example.invalid", (key):"false"}));
+        assert!(provider.endpoint(&profile).is_err());
+        let insecure = Profile(json!({"Server":"http://example.invalid"}));
+        assert!(provider.endpoint(&insecure).is_err());
+    }
+    for (unit, seconds) in [(0, 172800), (1, 7200), (2, 120), (3, -1)] {
+        assert_eq!(
+            media::plik_ttl(&json!({"TTLUnit":unit,"TTL":2})).unwrap(),
+            seconds
+        );
+    }
+    assert_eq!(media::plik_ttl(&json!({})).unwrap(), 1800);
+    for settings in [
+        json!({"TTLUnit":4}),
+        json!({"TTLUnit":"days"}),
+        json!({"TTL":0}),
+        json!({"TTL":-1}),
+        json!({"TTL":1e15}),
+    ] {
+        assert!(media::plik_ttl(&settings).is_err());
+    }
+}
+
+#[test]
+fn plik_requires_confirmation_before_sending_protected_content() {
+    for (password, once) in [(true, false), (false, true), (false, false)] {
+        let (socket, base) = local();
+        let reply =
+            r#"{"id":"id","uploadToken":"once","files":[{"id":"file","fileName":"demo.txt"}]}"#;
+        let mut replies = vec![reply.into()];
+        let allowed = !password && !once;
+        if allowed {
+            replies.push("{}".into());
+        }
+        let server = mock(socket, replies);
+        let p = Profile(
+            json!({"RustXService":"Plik","Server":base,"APIKey":"token","IsSecured":password,"Login":"demo","Password":"testing","OneShot":once}),
+        );
+        let sent = upload::send(&p, Source::Text("private content", Some("demo.txt")));
+        let calls = server.join().unwrap();
+        assert_eq!(sent.is_ok(), allowed);
+        assert_eq!(calls.len(), if allowed { 2 } else { 1 });
+        assert!(!calls[0].contains("private content"));
+        if !password {
+            assert!(!calls[0].contains("testing"));
+        }
+    }
+}
+
+#[test]
+fn immich_distinguishes_a_missing_share_key_from_a_failed_upload() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("clip.mp4");
+    std::fs::write(&path, b"video data").unwrap();
+    let (socket, base) = local();
+    let server = mock(
+        socket,
+        vec![
+            r#"{"id":"asset-1"}"#.into(),
+            r#"{"key":"../unsafe"}"#.into(),
+        ],
+    );
+    let p = Profile(
+        json!({"RustXService":"Immich","Server":base,"APIKey":"demo","Share":true,"ShowMetadata":true}),
+    );
+    let error = upload::send(&p, Source::File(&path, None)).err().unwrap();
+    assert_eq!(error.to_string(), share_failed());
+    let calls = server.join().unwrap();
+    assert!(calls[0].contains("video/mp4"));
+    assert!(calls[1].contains(r#""showMetadata":true"#));
+}

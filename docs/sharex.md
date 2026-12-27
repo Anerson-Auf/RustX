@@ -361,13 +361,19 @@ Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the defau
 | --- | --- |
 | Nextcloud, ownCloud | Enter the installation URL, username, app password and existing folder. Nextcloud uses `remote.php/dav/files`. ShareX's `OwnCloudHost` uses `remote.php/webdav` for compatibility. RustX asks the server to reject an overwrite. |
 | Seafile | Enter the site root or API URL ending in `/api2`, library ID, access token and folder. Only unencrypted libraries with a same-origin upload endpoint are supported. The server may rename a duplicate. |
+| Immich | Enter the site root, `/api` or `/api/assets` URL and an API key. Upload PNG, JPEG, GIF, BMP, WebP, MP4 or WebM. The default link opens the asset in your library. Enable `Share` to create a public link. `ShowMetadata` and `AllowDownload` control that link. |
+| Plik | Enter the site root and API key. Set `OneShot` for one download or `Removable` to let recipients delete the file. Set `IsSecured` and supply `Login` and `Password` for password protection. An optional `Comment` accompanies the file. |
 | Chevereto | Use the upload endpoint and API key. Choose the direct image URL or viewer page with `Direct`. A thumbnail link appears in History when available. |
 | Pomf | Supply the upload endpoint. Set `ResultURL` to the public base URL for servers returning relative links. |
 | Hastebin | Enter the base URL without `/documents`. Set `Syntax` for clipboard text. An optional `Token` is sent as a bearer token. |
 
 For ownCloud, Nextcloud and Seafile, **Share** requests a public link. With sharing off the returned URL requires account access. New templates start with sharing off. Imported accounts keep their explicit sharing settings. `ExpireDays` sets the lifetime for new links. Zero means no requested expiration. Set `Direct` to request a download or raw link. If sharing fails after upload, check the remote folder before retrying.
 
-Re-enter credentials that ShareX protected with DPAPI. A protected Seafile share password must be replaced before RustX can create a share. The library password is never imported.
+RustX reads `ImmichURL`, `ImmichAPIKey`, `ImmichAutoCreateShareableLink` and `ImmichShowMetadata`. If creating the link fails, check your Immich library before uploading again.
+
+For `PlikSettings`, RustX reads `TTL` in days (`TTLUnit` 0), hours (1) or minutes (2). The default is 30 minutes. Unit 3 requests no expiration. Server limits still apply. RustX sends the filename, size and options first. If the server does not confirm a requested password or one-time download, RustX stops before sending the file contents.
+
+Re-enter credentials that ShareX protected with DPAPI. A protected Seafile or Plik share password must be replaced before sharing. The Seafile library password is never imported.
 
 ## Cloud accounts
 

@@ -12,6 +12,8 @@ pub(crate) enum Template {
     Chevereto,
     Pomf,
     Hastebin,
+    Immich,
+    Plik,
     Sftp,
     Ftps,
     Ftp,
@@ -28,7 +30,9 @@ use crate::shorteners::Shortener as Link;
 use Template::*;
 const GROUPS: [&[Template]; 5] = [
     &[Custom, Shortener],
-    &[Nextcloud, OwnCloud, Seafile, Chevereto, Pomf, Hastebin],
+    &[
+        Nextcloud, OwnCloud, Seafile, Immich, Plik, Chevereto, Pomf, Hastebin,
+    ],
     &[Sftp, Ftps, Ftp, S3, SharedFolder],
     &[Dropbox, GoogleDrive, OneDrive, Imgur, Gist],
     &[
@@ -54,6 +58,8 @@ impl Template {
             Chevereto => "Chevereto",
             Pomf => "Pomf",
             Hastebin => "Hastebin",
+            Immich => "Immich",
+            Plik => "Plik",
             Sftp => "SFTP",
             Ftps => "FTPS",
             Ftp => "FTP",
@@ -87,6 +93,12 @@ impl Template {
                 json!({"RustXService":"Chevereto","Server":"https://","APIKey":"","Direct":true})
             }
             Pomf => json!({"RustXService":"Pomf","Server":"https://","ResultURL":""}),
+            Immich => {
+                json!({"RustXService":"Immich","Server":"https://","APIKey":"","Share":false,"ShowMetadata":false,"AllowDownload":true})
+            }
+            Plik => {
+                json!({"RustXService":"Plik","Server":"https://","APIKey":"","IsSecured":false,"Login":"","Password":"","TTL":30,"TTLUnit":2,"Removable":false,"OneShot":false,"Comment":""})
+            }
             Hastebin => {
                 json!({"RustXService":"Hastebin","Server":"https://","Token":"","Syntax":"","UseExtension":true})
             }
@@ -145,7 +157,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
             let name = template.title();
             let symbol = match template {
                 Shortener | Links(_) => I::Link2,
-                Chevereto | Imgur => I::Image,
+                Chevereto | Imgur | Immich => I::Image,
                 Hastebin | Gist => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
                 Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive => I::CloudUpload,

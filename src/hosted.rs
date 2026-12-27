@@ -11,8 +11,12 @@ use reqwest::{
 use serde_json::{Value, json};
 use std::io::Read;
 
+mod media;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hosted {
+    Immich,
+    Plik,
     OwnCloud,
     Seafile,
     Chevereto,
@@ -20,12 +24,14 @@ pub enum Hosted {
     Hastebin,
 }
 
-pub const PROVIDERS: [Hosted; 5] = [
+pub const PROVIDERS: [Hosted; 7] = [
     Hosted::OwnCloud,
     Hosted::Seafile,
     Hosted::Chevereto,
     Hosted::Pomf,
     Hosted::Hastebin,
+    Hosted::Immich,
+    Hosted::Plik,
 ];
 
 fn credential(value: &Value) -> &str {
@@ -43,6 +49,8 @@ impl Hosted {
             Self::Chevereto => "Chevereto",
             Self::Pomf => "Pomf",
             Self::Hastebin => "Hastebin",
+            Self::Immich => "Immich",
+            Self::Plik => "Plik",
         }
     }
 
@@ -59,6 +67,7 @@ impl Hosted {
         match self {
             Self::Hastebin => kind == "text",
             Self::Chevereto => kind == "img",
+            Self::Immich => matches!(kind, "img" | "file"),
             _ => matches!(kind, "file" | "text" | "img"),
         }
     }
@@ -74,7 +83,9 @@ impl Hosted {
             {
                 tr!("Enter credentials", "Нужны логин и пароль")
             }
-            Self::Chevereto if credential(&p.0["APIKey"]).is_empty() => {
+            Self::Chevereto | Self::Plik | Self::Immich
+                if credential(&p.0["APIKey"]).is_empty() =>
+            {
                 tr!("Enter API key", "Нужен API-ключ")
             }
             Self::Seafile if credential(&p.0["Token"]).is_empty() => {
@@ -87,7 +98,19 @@ impl Hosted {
             {
                 tr!("Enter share password", "Нужен пароль ссылки")
             }
-            Self::Seafile | Self::OwnCloud if p.0["Share"] != true => {
+            Self::Plik
+                if p.0["IsSecured"] == true
+                    && (p.field("Login").is_empty() || credential(&p.0["Password"]).is_empty()) =>
+            {
+                tr!("Enter link credentials", "Задайте логин и пароль ссылки")
+            }
+            Self::Plik if p.0["IsSecured"] == true => tr!("Password link", "Ссылка с паролем"),
+            Self::Plik if p.0["OneShot"] == true => tr!("One download", "Одно скачивание"),
+            Self::Immich if p.0["Share"] == true && p.0["ShowMetadata"] == true => tr!(
+                "Public link with metadata",
+                "Публичная ссылка с метаданными"
+            ),
+            Self::Immich | Self::Seafile | Self::OwnCloud if p.0["Share"] != true => {
                 tr!("Account access", "Доступ по аккаунту")
             }
             Self::Seafile if !p.field("SharePassword").is_empty() => {
@@ -104,6 +127,8 @@ impl Hosted {
             Self::Chevereto => &v["CheveretoUploader"]["UploadURL"],
             Self::Pomf => &v["PomfUploader"]["UploadURL"],
             Self::Hastebin => &v["HastebinCustomDomain"],
+            Self::Immich => &v["ImmichURL"],
+            Self::Plik => &v["PlikSettings"]["URL"],
         };
         field.as_str().unwrap_or_default().trim()
     }
@@ -141,6 +166,8 @@ impl Hosted {
                 }),
                 Self::Chevereto=>json!({"APIKey":credential(&v["CheveretoUploader"]["APIKey"]),"Direct":v["CheveretoDirectURL"]!=false}),
                 Self::Pomf=>json!({"ResultURL":v["PomfUploader"]["ResultURL"]}),
+                Self::Immich=>json!({"APIKey":credential(&v["ImmichAPIKey"]),"Share":v["ImmichAutoCreateShareableLink"]==true,"ShowMetadata":v["ImmichShowMetadata"]==true,"AllowDownload":true}),
+                Self::Plik=>media::plik_profile(&v["PlikSettings"]),
                 Self::Hastebin=>json!({"Syntax":v["HastebinSyntaxHighlighting"],"UseExtension":v["HastebinUseFileExtension"]!=false}),
             };
             profile["Name"]=kind.name().into();
@@ -151,6 +178,23 @@ impl Hosted {
     }
 
     pub fn endpoint(self, p: &Profile) -> Result<Url> {
+        let flags: &[&str] = match self {
+            Self::Immich => &["Share", "ShowMetadata", "AllowDownload"],
+            Self::Plik => {
+                media::plik_ttl(&p.0)?;
+                &["IsSecured", "OneShot", "Removable"]
+            }
+            _ => &[],
+        };
+        for &flag in flags {
+            ensure!(
+                p.0.get(flag).is_none_or(Value::is_boolean),
+                tr_format!(
+                    "Use true or false for {flag}",
+                    "Укажите true или false для {flag}"
+                )
+            );
+        }
         let url = web(p.field("Server"))?;
         ensure!(
             url.scheme() == "https"
@@ -172,6 +216,8 @@ impl Hosted {
         let link = match self {
             Self::OwnCloud => own_cloud(client, p, base, file)?,
             Self::Seafile => seafile(client, p, base, file)?,
+            Self::Immich => media::immich(client, p, base, file)?,
+            Self::Plik => media::plik(client, p, base, file)?,
             Self::Chevereto => {
                 ensure!(
                     file.mime.starts_with("image/"),
