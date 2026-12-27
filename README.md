@@ -58,6 +58,17 @@ Press Enter to save a new file, Ctrl + C to copy or P to pin. Saving from the ef
 
 </details>
 
+**Browse images.** Click a screenshot filename in History or choose **Tools → Image viewer**. Open a single picture to browse its folder, or select several files to keep that selection together. Use ← and → to switch images, scroll to zoom at the pointer and drag to pan. Press 1 for actual pixels, 0 to fit, P to pin or E to edit a copy.
+
+**Check what a file reveals.** Open **Tools → Metadata** or press I in the viewer. Filter by tag or value with Ctrl + F. Click a row to copy its value, or click the copy icon to copy the filtered list. **Clean PNG** saves a new image in the capture folder. For recordings, **Clean AV copy** keeps audio and video and drops subtitles, chapters and attachments. [Formats and limits](docs/sharex.md#viewer-and-metadata).
+
+<details><summary>Image viewer and metadata filter</summary>
+
+<img src="docs/readme/viewer.png" width="100%" alt="Image viewer with navigation, zoom, pin and edit controls">
+<img src="docs/readme/metadata.png" width="100%" alt="File properties and embedded PNG tags with a button to save a clean copy">
+
+</details>
+
 **Process a batch of images.** In **Tools → Batch images**, choose **Resize**, **Split grid**, **Watermark**, **Create ICO** or **Convert**. Select up to 32 files. Drop more into the preview or use the arrows to check another image. In smaller windows, open the **File** tab to set the format and filename. Click the folder below the preview to change the destination, then press Ctrl + S to save copies.
 
 <details><summary>View image tools and export options</summary>
@@ -207,6 +218,15 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 <details><summary>View the response tester</summary>
 
 <img src="docs/readme/response.png" alt="Sample JSON mapped to an image URL, thumbnail and private deletion link" width="100%">
+
+</details>
+
+**Share a folder listing.** Choose **Tools → Index folder**, select a local folder and choose TXT, HTML, XML or JSON. Set the depth and whether to include files, sizes and hidden entries. **Review list** creates an editable draft with the names of the selected entries. Check the names, remove anything private, then copy the text, save it locally with Ctrl + S or send it to a text server with Ctrl + Enter. [Import folder preferences](docs/sharex.md#folder-index).
+
+<details><summary>Folder options and JSON draft</summary>
+
+<img src="docs/readme/index-folder.png" width="100%" alt="Folder depth, hidden files, size and output format options">
+<img src="docs/readme/index-review.png" width="100%" alt="Reviewing the JSON listing before saving or sending it">
 
 </details>
 
