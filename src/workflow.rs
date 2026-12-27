@@ -74,6 +74,7 @@ pub struct Workflow {
     pub thumbnail: Option<bool>,
     pub link_qr: Option<bool>,
     pub copy_url: Option<bool>,
+    pub after: crate::links::Policy,
     pub review: Option<bool>,
     pub effects: Option<bool>,
     pub preset: Option<Vec<crate::effects::Effect>>,
@@ -250,6 +251,27 @@ impl Workflow {
         {
             flow.link_qr = Some(action(list, "ShowQRCode"));
             flow.copy_url = Some(action(list, "CopyURLToClipboard"));
+            flow.after.panel = Some(
+                action(list, "ShowAfterUploadWindow")
+                    || action(list, "ShareURL")
+                    || action(list, "OpenURL"),
+            );
+            flow.after.shorten = Some(action(list, "UseURLShortener"));
+        }
+        if overrides("UseDefaultAdvancedSettings") {
+            let v = &task["AdvancedSettings"];
+            flow.after.threshold = v["AutoShortenURLLength"].as_u64().map(|n| n as usize);
+            flow.after.close = v["AutoCloseAfterUploadForm"].as_bool();
+            if let Some(fmt) = v["ClipboardContentFormat"].as_str() {
+                if fmt.trim().is_empty() {
+                    flow.after.format = Some(crate::links::DEFAULT.into())
+                } else if crate::links::valid_format(fmt) {
+                    flow.after.format = Some(fmt.into())
+                } else {
+                    *skipped += 1;
+                    flow.after.format = Some(crate::links::DEFAULT.into())
+                }
+            }
         }
         // Preset selection belongs to the image settings. A shortcut can enable
         // effects even when they are disabled for the default capture job.
@@ -271,6 +293,7 @@ impl Workflow {
         flow
     }
     pub fn apply(&self, cfg: &mut Config) {
+        self.after.apply(&mut cfg.after);
         self.guides.apply(&mut cfg.guides);
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
@@ -356,6 +379,9 @@ impl Config {
             auto: self.auto,
             copy: self.copy,
             copy_url: self.copy_url,
+            after: self.after.clone(),
+            link_templates: self.link_templates.clone(),
+            trust_shortener: self.trust_shortener,
             output: self.output,
             review: self.review,
             effects: self.effects,

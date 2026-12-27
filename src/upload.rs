@@ -109,6 +109,7 @@ impl RequestValues<'_> {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Related {
+    pub short: Option<String>,
     pub thumbnail: Option<String>,
     pub deletion: Option<String>,
 }
@@ -136,6 +137,7 @@ fn links(p: &Profile, values: &RequestValues<'_>, reply: &Reply<'_>) -> Result<U
     Ok(Uploaded {
         url: link(p, values, p.field("URL"), reply)?,
         related: Related {
+            short: None,
             thumbnail: optional("ThumbnailURL"),
             deletion: optional("DeletionURL"),
         },
@@ -319,7 +321,9 @@ pub fn check_url(input: &str) -> Result<()> {
         "Скопируйте одну ссылку HTTP или HTTPS без логина и пароля"
     );
     ensure!(
-        input.len() <= 8192 && !input.contains(char::is_whitespace),
+        input.len() <= 8192
+            && !input.contains(char::is_whitespace)
+            && !input.contains(char::is_control),
         error
     );
     let url = Url::parse(input).context(error)?;

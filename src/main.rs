@@ -11,6 +11,7 @@ mod file_clipboard;
 mod history;
 mod hosted;
 mod jobs;
+mod links;
 mod media;
 mod native;
 mod post;
@@ -97,6 +98,9 @@ struct Shell {
     pin_menu: Option<config::Binding>,
     pin_settings: bool,
     guide_settings: bool,
+    sheet: Option<links::Sheet>,
+    last_link: Option<Arc<links::Link>>,
+    link_settings: bool,
     open_profile: Option<usize>,
     new_server: bool,
     review: Option<transfer::Review>,
@@ -288,6 +292,7 @@ impl Shell {
             cfg.profiles.push(profile.into());
         }
         cfg.auto = false;
+        cfg.trust_shortener = false;
         if self.locked {
             self.fail(
                 tr!(
@@ -802,6 +807,7 @@ impl Shell {
             );
             return;
         }
+        self.sheet = None;
         let plan = self.config.snapshot(binding);
         self.pin_menu = None;
         if job == "PinToScreenMenu" {
@@ -863,6 +869,36 @@ impl Shell {
             }
             "ClipboardUpload" | "ClipboardUploadWithContentViewer" | "ShortenURL" => {
                 return self.review_clipboard(plan, job == "ShortenURL", cx);
+            }
+            "FormatClipboardURL" | "LastUpload" => {
+                native::show(self.window);
+                let link = if job == "LastUpload" {
+                    let Some(last) = self.last_link.clone() else {
+                        return self.message(
+                            tr!("No uploads this session", "В этом сеансе ещё нет загрузок"),
+                            cx,
+                        );
+                    };
+                    last
+                } else {
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .unwrap_or_default();
+                    let url = text.trim();
+                    if let Err(e) = upload::check_url(url) {
+                        return self.fail(e, cx);
+                    }
+                    Arc::new(links::Link {
+                        url: url.into(),
+                        time: chrono::Local::now(),
+                        ..Default::default()
+                    })
+                };
+                self.clear_review(cx);
+                self.sources = None;
+                self.page = Page::Capture;
+                return self.show_link(link, cx);
             }
             "OpenScreenshotsFolder" => {
                 if let Err(e) = std::fs::create_dir_all(&plan.folder) {
@@ -1296,25 +1332,12 @@ impl Shell {
             return;
         }
         let dest = plan.checked_destination(&self.config, video);
-        self.upload_with(path, dest, plan.copy_url, plan.tasks.link_qr, cx)
+        self.upload_with(path, dest, plan, cx)
     }
     fn upload(&mut self, path: PathBuf, dest: Option<usize>, cx: &mut Cx) {
-        self.upload_with(
-            path,
-            dest,
-            self.config.copy_url,
-            self.config.tasks.link_qr,
-            cx,
-        )
+        self.upload_with(path, dest, self.config.snapshot(None), cx)
     }
-    fn upload_with(
-        &mut self,
-        path: PathBuf,
-        dest: Option<usize>,
-        copy_url: bool,
-        link_qr: bool,
-        cx: &mut Cx,
-    ) {
+    fn upload_with(&mut self, path: PathBuf, dest: Option<usize>, plan: Arc<Config>, cx: &mut Cx) {
         let Some(profile) = dest.and_then(|i| self.config.profiles.get(i)).cloned() else {
             self.page = Page::Servers;
             self.fail(
@@ -1326,46 +1349,14 @@ impl Shell {
             );
             return;
         };
+        let task = links::Pending::new(plan, Some(path.clone()));
         let session = self.upload_session(&profile, cx);
         self.run(
             tr!("Uploading…", "Отправляю…"),
             cx,
-            move || {
-                let uploaded = session.send(&profile, upload::Source::File(&path))?;
-                Ok((path, uploaded))
-            },
-            move |s, (path, uploaded), cx| s.uploaded(uploaded, Some(path), copy_url, link_qr, cx),
+            move || session.send(&profile, upload::Source::File(&path)),
+            move |s, uploaded, cx| s.uploaded(uploaded, task, cx),
         )
-    }
-
-    fn uploaded(
-        &mut self,
-        uploaded: upload::Uploaded,
-        path: Option<PathBuf>,
-        copy_url: bool,
-        link_qr: bool,
-        cx: &mut Cx,
-    ) {
-        let url = uploaded.url;
-        if let Some(file) = path
-            && let Some(row) = self.config.history.iter_mut().find(|r| r.path == file)
-        {
-            row.url = Some(url.clone());
-            row.related = uploaded.related;
-            self.save(cx);
-        }
-        if copy_url {
-            cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
-            self.message(
-                tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
-                cx,
-            )
-        } else {
-            self.message(url.clone(), cx)
-        }
-        if link_qr {
-            self.show_qr(url, cx)
-        }
     }
     fn check(&mut self, manual: bool, cx: &mut Cx) {
         if self.checking {
@@ -1616,6 +1607,9 @@ fn main() {
                         pin_menu: None,
                         pin_settings: false,
                         guide_settings: false,
+                        sheet: None,
+                        last_link: None,
+                        link_settings: false,
                         open_profile: None,
                         new_server: false,
                         review: None,

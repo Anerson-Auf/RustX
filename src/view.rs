@@ -1,5 +1,6 @@
 use super::*;
 mod guide_settings;
+mod links_panel;
 mod pin_settings;
 mod profile_picker;
 mod prompt;
@@ -169,6 +170,8 @@ fn label(job: &str) -> &'static str {
             tr!("Review clipboard upload", "Проверить и отправить из буфера")
         }
         "ShortenURL" => tr!("Shorten clipboard URL", "Сократить ссылку из буфера"),
+        "LastUpload" => tr!("Last upload", "Последняя загрузка"),
+        "FormatClipboardURL" => tr!("Format clipboard URL", "Оформить ссылку из буфера"),
         "OpenMainWindow" => tr!("Show RustX", "Показать RustX"),
         "OpenHistory" => tr!("History", "История"),
         "OpenImageHistory" => tr!("Image history", "История снимков"),
@@ -216,6 +219,9 @@ fn toggle(cx: &Cx, label: &'static str, value: bool, f: impl Fn(&mut Config) + '
 }
 impl Shell {
     fn home(&self, cx: &Cx, compact: bool) -> Div {
+        if let Some(sheet) = &self.sheet {
+            return self.links_panel(sheet, cx);
+        }
         if let Some(q) = &self.batch {
             return q.view(cx, compact);
         }
@@ -444,6 +450,14 @@ impl Shell {
                         .child(muted(item.when.clone())),
                 );
             if let Some(url) = item.url.clone() {
+                let info = Arc::new(links::Link::from(item));
+                r = r.child(tool(
+                    cx,
+                    ("link-formats", i),
+                    tr!("Link formats", "Форматы ссылки"),
+                    I::Ellipsis,
+                    move |s, cx| s.show_link(info.clone(), cx),
+                ));
                 for (kind, name, link, glyph) in [
                     (
                         "thumbnail-url",
@@ -612,6 +626,15 @@ impl Shell {
                 row()
                     .mt_2()
                     .child(title(tr!("History", "История")))
+                    .when_some(self.last_link.clone(), |r, link| {
+                        r.child(tool(
+                            cx,
+                            "last-link",
+                            tr!("Last upload", "Последняя загрузка"),
+                            I::Link2,
+                            move |s, cx| s.show_link(link.clone(), cx),
+                        ))
+                    })
                     .when(!self.config.history.is_empty(), |r| {
                         r.child(btn(
                             cx,
@@ -749,6 +772,7 @@ impl Shell {
                         };
                         *slot = if *slot == Some(i) { None } else { Some(i) };
                         s.config.auto = false;
+                        s.config.trust_shortener = false;
                         s.save(cx);
                         s.message(
                             tr!(
@@ -801,6 +825,7 @@ impl Shell {
                             }
                         }
                         s.config.auto = false;
+                        s.config.trust_shortener = false;
                         s.confirm = None;
                         s.listen(cx);
                         s.save(cx)
@@ -963,6 +988,21 @@ impl Shell {
             }
             content = content.child(col().gap_1().child(muted(group)).child(buttons))
         }
+        content = content.child(
+            col().gap_1().child(muted(tr!("Links", "Ссылки"))).child(
+                row().flex_wrap().child(
+                    btn(
+                        cx,
+                        "format-url",
+                        label("FormatClipboardURL"),
+                        I::Link2,
+                        |s, cx| s.capture("FormatClipboardURL", None, cx),
+                    )
+                    .bg(rgb(PANEL))
+                    .text_color(rgb(TEXT)),
+                ),
+            ),
+        );
         if let Some([start, duration]) = &self.clip_inputs {
             use component::input::Input;
             let from = tr!("Start (s)", "Начало (с)");
@@ -1286,17 +1326,11 @@ impl Shell {
                 c.tasks.reveal,
                 |c| c.tasks.reveal = !c.tasks.reveal,
             ))
-            .child(toggle(
-                cx,
-                tr!(
-                    "Show link as QR code after upload",
-                    "Показать QR-код ссылки после загрузки"
-                ),
-                c.tasks.link_qr,
-                |c| c.tasks.link_qr = !c.tasks.link_qr,
-            ))
     }
     fn settings(&self, cx: &Cx, narrow: bool) -> Div {
+        if self.link_settings {
+            return self.link_settings_view(cx);
+        }
         if self.guide_settings {
             return self.guide_settings_view(cx, narrow);
         }
@@ -1540,12 +1574,20 @@ impl Shell {
             .child(self.recording_settings(cx))
             .child(self.audio_settings(cx))
             .child(self.task_settings(cx))
-            .child(toggle(
-                cx,
-                tr!("Copy link after upload", "Копировать ссылку после загрузки"),
-                c.copy_url,
-                |c| c.copy_url = !c.copy_url,
-            ))
+            .child(
+                line()
+                    .child(tr!("After upload", "После загрузки"))
+                    .child(btn(
+                        cx,
+                        "link-settings",
+                        tr!("Link formats and actions", "Форматы ссылок и действия"),
+                        I::Link2,
+                        |s, cx| {
+                            s.link_settings = true;
+                            cx.notify()
+                        },
+                    )),
+            )
             .child(
                 row()
                     .mt_4()
@@ -1659,6 +1701,7 @@ impl Shell {
                             }
                         });
                         s.config.auto = false;
+                        s.config.trust_shortener = false;
                         s.listen(cx);
                         s.save(cx);
                         s.message(
@@ -1881,6 +1924,8 @@ impl Render for Shell {
                         }
                         s.batch = None;
                         s.guide_settings = false;
+                        s.link_settings = false;
+                        s.sheet = None;
                         s.pin_settings = false;
                         s.pin_menu = None;
                         s.new_binding = None;
@@ -2071,7 +2116,7 @@ impl Render for Shell {
             .text_color(rgb(TEXT))
             .bg(rgb(BG))
             .on_drop(cx.listener(|s, files: &ExternalPaths, _, cx| {
-                if s.prompt.is_some() {
+                if s.prompt.is_some() || s.sheet.is_some() {
                     return;
                 }
                 if s.editing.is_some() {
@@ -2142,6 +2187,12 @@ impl Render for Shell {
                         cx.notify()
                     }
                     _ if s.prompt.is_some() && e.keystroke.key != "tab" => {}
+                    "escape" if s.sheet.is_some() => {
+                        s.sheet = None;
+                        w.focus(&s.focus, cx);
+                        s.message("", cx)
+                    }
+                    "c" if s.sheet.is_some() && e.keystroke.modifiers.control => s.copy_result(cx),
                     "escape" if s.batch.is_some() => {
                         s.close_batch(cx);
                         w.focus(&s.focus, cx)
@@ -2150,6 +2201,7 @@ impl Render for Shell {
                     "v" if e.keystroke.modifiers.control
                         && s.page == Page::Capture
                         && s.review.is_none()
+                        && s.sheet.is_none()
                         && s.batch.is_none() =>
                     {
                         s.paste_image(cx)
@@ -2164,6 +2216,8 @@ impl Render for Shell {
                     "escape" => {
                         s.pin_menu = None;
                         s.guide_settings = false;
+                        s.link_settings = false;
+                        s.sheet = None;
                         s.pin_settings = false;
                         s.response_test = None;
                         s.clear_review(cx);
@@ -2217,7 +2271,10 @@ impl Render for Shell {
                             .tooltip(move |w, cx| Tooltip::new(status.clone()).build(w, cx)),
                     )
                     .when(
-                        self.batch.is_none() && self.review.is_none() && !destination.is_empty(),
+                        self.sheet.is_none()
+                            && self.batch.is_none()
+                            && self.review.is_none()
+                            && !destination.is_empty(),
                         |r| r.child(div().max_w(px(200.)).truncate().child(destination)),
                     ),
             )

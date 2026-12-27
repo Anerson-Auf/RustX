@@ -14,12 +14,23 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"guides"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"owncloud"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"recorder"),(Page::Tools,"tools"),(Page::Capture,"clipboard"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
                 s.pin_settings=name=="pinsettings";
                 s.guide_settings=name=="guides";
+                s.link_settings=name=="link-settings";
+                s.sheet=(name=="links").then(||{
+                    let mut link=links::Link::sample();
+                    if width<600.{
+                        link.short=None;
+                        link.issue=true;
+                        link.url.push_str(&"x".repeat(900));
+                        link.path=Some(format!("{}.png","Image".repeat(40)).into());
+                    }
+                    links::Sheet{link:Arc::new(link),template:"[![]($thumbnailurl)]($url)".into(),close:false}
+                });
                 s.pin_menu=(name=="pinmenu").then(||s.config.keys[0].clone());
                 s.prompt=matches!(name,"prompt"|"options").then(||view::Prompt::demo(name=="options"));
                 s.clear_review(cx);
@@ -54,9 +65,13 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }.into();
                 s.job_group=(name=="shortcuts").then_some(1);
                 s.workflow_key=match name{"workflow"=>Some(0),"recorder"=>Some(3),_=>None};
+                if name=="upload-shortcut"{
+                    s.workflow_key=Some(3);
+                    s.config.keys[3].job="FileUpload".into();
+                }
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
-                        s.config.history.push(Entry{related:if n==1{upload::Related{thumbnail:Some("https://example.org/thumb".into()),deletion:Some("https://example.org/remove".into())}}else{Default::default()},path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
+                        s.config.history.push(Entry{related:if n==1{upload::Related{short:None,thumbnail:Some("https://example.org/thumb".into()),deletion:Some("https://example.org/remove".into())}}else{Default::default()},path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
                     }
                 }
                 if name=="targets"{
@@ -119,6 +134,24 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
             }).unwrap();
         }
+        shell.update(cx,|s,cx|{
+            let mut cfg=s.config.snapshot(None);
+            Arc::make_mut(&mut cfg).copy_url=false;
+            let sample=links::Link::sample();
+            let task=links::Pending::new(cfg,None);
+            s.uploaded(upload::Uploaded{url:sample.url.clone(),related:upload::Related{
+                short:sample.short.clone(),thumbnail:sample.thumb.clone(),deletion:Some("https://example.org/delete".into())
+            }},task,cx);
+            let last=s.last_link.as_ref().unwrap();
+            assert_eq!(last.url,sample.url);
+            assert_eq!(last.best(),sample.best());
+            assert!(s.sheet.is_none());
+            let info=last.clone();
+            s.show_link(info,cx);
+            let sheet=s.sheet.as_ref().unwrap();
+            assert_eq!(sheet.link.format(&sheet.template).as_deref(),sample.short.as_deref());
+            assert_eq!(sheet.link.thumb,sample.thumb);
+        });
         cx.update(region::preview_pins).await.unwrap();
         let path="target/home.png".into();
         let input=if std::env::args().any(|a|a=="--compact"){region::Input::Effects(path,true)}else{region::Input::File(path)};

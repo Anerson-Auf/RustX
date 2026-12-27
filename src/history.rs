@@ -55,6 +55,10 @@ struct Item {
     date: Option<String>,
     #[serde(rename = "URL")]
     url: Option<String>,
+    #[serde(rename = "ShortenedURL")]
+    short: Option<String>,
+    #[serde(rename = "ThumbnailURL")]
+    thumbnail: Option<String>,
 }
 impl Item {
     fn entry(self) -> Option<Entry> {
@@ -78,15 +82,8 @@ impl Item {
         {
             return None;
         }
-        let url = self.url.filter(|s| {
-            s.len() <= 4096
-                && !s.chars().any(char::is_control)
-                && reqwest::Url::parse(s).is_ok_and(|v| {
-                    matches!(v.scheme(), "http" | "https")
-                        && v.username().is_empty()
-                        && v.password().is_none()
-                })
-        });
+        let valid = |s: &String| s.len() <= 4096 && crate::upload::check_url(s).is_ok();
+        let url = self.url.filter(valid);
         let when = self
             .date
             .as_deref()
@@ -98,7 +95,11 @@ impl Item {
             path,
             url,
             when,
-            related: Default::default(),
+            related: crate::upload::Related {
+                short: self.short.filter(valid),
+                thumbnail: self.thumbnail.filter(valid),
+                deletion: None,
+            },
         })
     }
 }
@@ -187,6 +188,14 @@ mod tests {
         let mut current = vec![rows[1].clone()];
         assert_eq!(merge(&mut current, rows), 1);
         assert_eq!(current[0].url.as_deref(), Some("https://example.org/a"));
+    }
+    #[test]
+    fn keeps_only_shareable_history_links() {
+        let input=br#"[{"FilePath":"D:/x.png","URL":"https://img.example.org/image","ShortenedURL":"https://s.example.org/x","ThumbnailURL":"https://a:b@host/t","DeletionURL":"https://example.org/delete"}]"#;
+        let rows = parse(input.as_slice()).unwrap();
+        let r = &rows[0].related;
+        assert_eq!(r.short.as_deref(), Some("https://s.example.org/x"));
+        assert!(r.thumbnail.is_none() && r.deletion.is_none());
     }
     #[test]
     fn bounds_history_and_requires_valid_json() {

@@ -1,0 +1,310 @@
+use super::*;
+use crate::links::{self, Link, Sheet};
+
+#[derive(Clone, Copy)]
+pub(super) enum Target {
+    Result,
+    Settings,
+    Shortcut(usize),
+}
+impl Shell {
+    pub(super) fn formats(&self, cx: &Cx, selected: Option<&str>, target: Target) -> Div {
+        let cfg = &self.config;
+        let mut list = links::presets().to_vec();
+        for f in cfg.link_templates.iter() {
+            if !list.iter().any(|(_, _, t)| *t == f.template) {
+                list.push(("ShareX", &f.name, &f.template))
+            }
+        }
+        if let Some(t) = selected
+            && !list.iter().any(|(_, _, s)| *s == t)
+        {
+            list.push(("ShareX", tr!("Custom", "Свой"), t))
+        }
+        let mut result = col().flex_shrink_0().gap_1();
+        if let Target::Shortcut(i) = target {
+            result = result.child(row().child(chip(
+                cx,
+                "common-link",
+                tr!("Use default", "Использовать общее"),
+                selected.is_none(),
+                move |s, cx| {
+                    s.config.keys[i].workflow.after.format = None;
+                    s.save(cx)
+                },
+            )))
+        }
+        let mut group = "";
+        let mut buttons = row();
+        for (id, (category, name, template)) in list.into_iter().enumerate() {
+            if let Target::Result = target
+                && let Some(sheet) = &self.sheet
+                && sheet.link.format(template).is_none()
+            {
+                continue;
+            }
+            if group != category {
+                if !group.is_empty() {
+                    result = result.child(buttons)
+                }
+                group = category;
+                buttons = row()
+                    .flex_shrink_0()
+                    .gap_1()
+                    .flex_wrap()
+                    .child(muted(group).w(px(94.)).flex_shrink_0())
+            }
+            let t = template.to_owned();
+            let hint = t.clone();
+            let active = selected == Some(template);
+            buttons = buttons.child(
+                chip(
+                    cx,
+                    ("result-template", id),
+                    name,
+                    active,
+                    move |s, cx| match target {
+                        Target::Shortcut(i) => {
+                            s.config.keys[i].workflow.after.format = Some(t.clone());
+                            s.save(cx)
+                        }
+                        Target::Settings => {
+                            s.config.after.format = Some(t.clone());
+                            s.save(cx)
+                        }
+                        Target::Result => {
+                            if let Some(sh) = s.sheet.as_mut() {
+                                sh.template = t.clone();
+                                cx.notify()
+                            }
+                        }
+                    },
+                )
+                .aria_label(format!("{group} · {name}"))
+                .h(px(28.))
+                .max_w(px(280.))
+                .overflow_hidden()
+                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+            );
+        }
+        result.child(buttons)
+    }
+}
+
+fn preview(link: &Link, template: &str) -> Stateful<Div> {
+    let value = link
+        .format(template)
+        .unwrap_or_else(|| link.best().to_owned());
+    div()
+        .id("link-value")
+        .w_full()
+        .flex_shrink_0()
+        .bg(rgb(PANEL))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(rgb(LINE))
+        .p_3()
+        .overflow_x_scroll()
+        .whitespace_nowrap()
+        .child(value)
+}
+
+impl Shell {
+    pub(super) fn links_panel(&self, sheet: &Sheet, cx: &Cx) -> Div {
+        let link = &sheet.link;
+        let header = row()
+            .child(tool(
+                cx,
+                "close-result",
+                tr!("Back · Esc", "Назад · Esc"),
+                I::Undo2,
+                |s, cx| {
+                    s.sheet = None;
+                    s.message("", cx)
+                },
+            ))
+            .child(title(tr!("Link formats", "Форматы ссылки")).flex_shrink_0())
+            .child(div().flex_1())
+            .when_some(link.path.as_ref().and_then(|p| p.file_name()), |r, name| {
+                r.child(muted(name.to_string_lossy().to_string()).max_w(px(238.)))
+            })
+            .when_some(link.elapsed, |r, n| {
+                r.child(muted(tr_format!("{n} ms", "{n} мс")).flex_shrink_0())
+            });
+        let url = match sheet.template.as_str() {
+            "$thumbnailurl" => link.thumb.as_deref().unwrap_or(&link.url),
+            "$shorturl" | "$result" => link.best(),
+            _ => &link.url,
+        };
+        let open = url.to_owned();
+        let qr = url.to_owned();
+        let mut actions = row().flex_wrap().child(primary(btn(
+            cx,
+            "copy-link-format",
+            tr!("Copy · Ctrl+C", "Копировать · Ctrl+C"),
+            I::Copy,
+            |s, cx| s.copy_result(cx),
+        )));
+        if upload::check_url(url).is_ok() {
+            actions = actions
+                .child(btn(
+                    cx,
+                    "open-link",
+                    tr!("Open link", "Открыть ссылку"),
+                    I::Link2,
+                    move |_, cx| cx.open_url(&open),
+                ))
+                .child(btn(cx, "link-qr", "QR", I::QrCode, move |s, cx| {
+                    s.show_qr(qr.clone(), cx)
+                }));
+        }
+        let mut body = col()
+            .gap_2()
+            .child(preview(link, &sheet.template))
+            .child(actions.flex_shrink_0());
+        if link.issue {
+            body = body.child(div().flex_shrink_0().text_color(rgb(ORANGE)).child(tr!(
+                "Link not shortened. Check Settings → After upload.",
+                "Ссылка не сокращена. Проверьте «Настройки → После загрузки»."
+            )))
+        }
+        body = body.child(self.formats(cx, Some(&sheet.template), Target::Result));
+        if link.short.is_none()
+            && let Some(p) = links::shortener(&self.config)
+        {
+            body = body.child(line().child(muted(p.host())).child(btn(
+                cx,
+                "shorten-result",
+                tr!("Send URL to shortener", "Отправить адрес сокращателю"),
+                I::Link2,
+                |s, cx| s.shorten_result(cx),
+            )))
+        }
+        col()
+            .flex_1()
+            .gap_3()
+            .child(header)
+            .child(body.flex_1().id("result-body").overflow_y_scroll())
+    }
+
+    pub(super) fn link_settings_view(&self, cx: &Cx) -> Div {
+        let c = &self.config;
+        let policy = &c.after;
+        let sample = Link::sample();
+        let mut body = col()
+            .gap_1()
+            .child(toggle(
+                cx,
+                tr!("Copy link after upload", "Копировать ссылку после загрузки"),
+                c.copy_url,
+                |c| c.copy_url = !c.copy_url,
+            ))
+            .child(toggle(
+                cx,
+                tr!("Show upload result", "Показывать результат загрузки"),
+                policy.panel.unwrap_or(false),
+                |c| c.after.panel = Some(!c.after.panel.unwrap_or(false)),
+            ))
+            .child(toggle(
+                cx,
+                tr!(
+                    "Close result after copying",
+                    "Закрывать результат после копирования"
+                ),
+                policy.close.unwrap_or(false),
+                |c| c.after.close = Some(!c.after.close.unwrap_or(false)),
+            ))
+            .child(toggle(
+                cx,
+                tr!("Show QR code", "Показывать QR-код"),
+                c.tasks.link_qr,
+                |c| c.tasks.link_qr = !c.tasks.link_qr,
+            ))
+            .child(
+                muted(tr!(
+                    "Clipboard format · example",
+                    "Формат для буфера обмена · пример"
+                ))
+                .mt_3(),
+            )
+            .child(preview(&sample, policy.template()))
+            .child(self.formats(cx, Some(policy.template()), Target::Settings))
+            .child(muted(tr!(
+                "Missing values fall back to a plain link.",
+                "Если нет нужных данных, копируется обычная ссылка."
+            )))
+            .child(title(tr!("URL shortener", "Сокращение ссылок")).mt_3());
+        if let Some(p) = links::shortener(c) {
+            body = body
+                .child(muted(p.host()))
+                .child(toggle(
+                    cx,
+                    tr!(
+                        "Allow automatic URL sharing with this server",
+                        "Разрешить автоотправку ссылок этому серверу"
+                    ),
+                    c.trust_shortener,
+                    |c| c.trust_shortener = !c.trust_shortener,
+                ))
+                .child(toggle(
+                    cx,
+                    tr!("Shorten every link", "Сокращать все ссылки"),
+                    policy.shorten.unwrap_or(false),
+                    |c| c.after.shorten = Some(!c.after.shorten.unwrap_or(false)),
+                ));
+            if !policy.shorten.unwrap_or(false) {
+                let n = policy.threshold.unwrap_or_default();
+                let mut options = row().gap_1().flex_wrap();
+                let mut limits = vec![0, 50, 100, 200];
+                if !limits.contains(&n) {
+                    limits.push(n)
+                }
+                for limit in limits {
+                    options = options.child(chip(
+                        cx,
+                        ("limit", limit),
+                        if limit == 0 {
+                            tr!("Off", "Выкл.").into()
+                        } else {
+                            format!("> {limit}")
+                        },
+                        limit == n,
+                        move |s, cx| {
+                            s.config.after.threshold = Some(limit);
+                            s.save(cx)
+                        },
+                    ));
+                }
+                body = body.child(
+                    line()
+                        .flex_wrap()
+                        .child(tr!("Shorten by length", "Сокращать по длине"))
+                        .child(options),
+                )
+            }
+        } else {
+            body = body.child(muted(tr!(
+                "Select a URL shortener in Servers.",
+                "Выберите сокращатель ссылок в разделе «Серверы»."
+            )))
+        }
+        col()
+            .flex_1()
+            .gap_2()
+            .child(
+                row()
+                    .child(tool(
+                        cx,
+                        "link-settings-back",
+                        tr!("Back · Esc", "Назад · Esc"),
+                        I::Undo2,
+                        |s, cx| {
+                            s.link_settings = false;
+                            s.message("", cx)
+                        },
+                    ))
+                    .child(title(tr!("After upload", "После загрузки"))),
+            )
+            .child(body.flex_1().id("links-settings-body").overflow_y_scroll())
+    }
+}

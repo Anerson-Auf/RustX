@@ -80,7 +80,7 @@ impl Stamp {
 pub enum State {
     Ready,
     Sending,
-    Sent(String),
+    Sent(Arc<crate::links::Link>),
     Unconfirmed(String),
     Failed(String),
 }
@@ -251,7 +251,7 @@ impl Queue {
             .iter()
             .filter_map(|i| {
                 if let State::Sent(url) = &i.state {
-                    Some(url.as_str())
+                    Some(url.best())
                 } else {
                     None
                 }
@@ -426,7 +426,7 @@ impl Shell {
         q.start();
         self.next_file(cx);
     }
-    fn next_file(&mut self, cx: &mut Cx) {
+    pub(crate) fn next_file(&mut self, cx: &mut Cx) {
         let Some(q) = &mut self.batch else { return };
         let count = q.items.len();
         let Some(i) = q.advance() else {
@@ -463,8 +463,26 @@ impl Shell {
                     cx,
                 );
             }
-            if q.plan.copy_url {
-                cx.write_to_clipboard(ClipboardItem::new_string(q.links()));
+            let plan = q.plan.clone();
+            let single = match &q.items[0].state {
+                State::Sent(link) if count == 1 => Some(link.clone()),
+                _ => None,
+            };
+            let issue = q
+                .items
+                .iter()
+                .any(|f| matches!(&f.state,State::Sent(l) if l.issue));
+            if plan.copy_url {
+                let mut text = String::new();
+                for item in &q.items {
+                    if let State::Sent(link) = &item.state {
+                        if !text.is_empty() {
+                            text.push_str("\r\n")
+                        }
+                        text.push_str(&link.clipboard(&plan.after))
+                    }
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
                 self.message(
                     tr_format!(
                         "Uploaded {sent} · links copied",
@@ -475,6 +493,17 @@ impl Shell {
             } else {
                 self.message(tr_format!("Uploaded {sent}", "Отправлено {sent}"), cx)
             }
+            if let Some(link) = single {
+                self.link_actions(link, &plan, cx)
+            } else if issue {
+                self.message(
+                    tr!(
+                        "Uploaded · some links could not be shortened",
+                        "Загружено · часть ссылок не удалось сократить"
+                    ),
+                    cx,
+                )
+            }
             return;
         };
         q.page = i / PAGE;
@@ -483,7 +512,8 @@ impl Shell {
         let as_text = f.as_text(&q.plan);
         let path = f.path.clone();
         let profile = q.plan.profiles[f.server.unwrap()].clone();
-        let qr = count == 1 && q.plan.tasks.link_qr;
+        let mut task = crate::links::Pending::new(q.plan.clone(), Some(path.clone()));
+        task.queue = Some(i);
         let session = self.upload_session(&profile, cx);
         self.run(
             &tr_format!("Uploading {} of {count}", "Отправка {} из {count}", i + 1),
@@ -493,11 +523,7 @@ impl Shell {
                 let Some(q) = &mut s.batch else { return };
                 let item = &mut q.items[i];
                 match result {
-                    Ok(uploaded) => {
-                        item.state = State::Sent(uploaded.url.clone());
-                        let path = item.path.clone();
-                        s.uploaded(uploaded, Some(path), false, qr, cx);
-                    }
+                    Ok(uploaded) => return s.uploaded(uploaded, task, cx),
                     Err(e) if e.is::<upload::MissingLink>() => {
                         item.state = State::Unconfirmed(e.to_string())
                     }
@@ -542,7 +568,10 @@ impl Queue {
             let state = if !result {
                 State::Ready
             } else if i < 2 {
-                State::Sent(format!("https://example.org/shared/{i}"))
+                State::Sent(Arc::new(crate::links::Link {
+                    url: format!("https://example.org/shared/{i}"),
+                    ..Default::default()
+                }))
             } else {
                 State::Failed(tr!("Server did not respond", "Сервер не ответил").into())
             };
@@ -677,7 +706,10 @@ mod tests {
         }
         let mut q = Queue::scan(plan().snapshot(None), vec![dir.path().to_owned()]).unwrap();
         assert_eq!(q.advance(), Some(0));
-        q.items[0].state = State::Sent("https://example.org/1".into());
+        q.items[0].state = State::Sent(Arc::new(crate::links::Link {
+            url: "https://example.org/1".into(),
+            ..Default::default()
+        }));
         assert_eq!(q.advance(), Some(1));
         q.items[1].state = State::Failed("offline".into());
         q.stopping = true;
@@ -689,7 +721,10 @@ mod tests {
         );
         q.start();
         assert_eq!(q.advance(), Some(1));
-        q.items[1].state = State::Sent("https://example.org/2".into());
+        q.items[1].state = State::Sent(Arc::new(crate::links::Link {
+            url: "https://example.org/2".into(),
+            ..Default::default()
+        }));
         assert_eq!(q.advance(), Some(2));
         q.items[2].state = State::Unconfirmed("missing".into());
         q.start();

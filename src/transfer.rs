@@ -80,8 +80,11 @@ impl Content {
         use upload::Source;
         match self {
             Self::Link(url) => Ok(upload::Uploaded {
-                url: session.shorten(p, &url)?,
-                related: Default::default(),
+                related: upload::Related {
+                    short: Some(session.shorten(p, &url)?),
+                    ..Default::default()
+                },
+                url,
             }),
             Self::Text(body) => session.send(p, Source::Text(&body)),
             Self::Picture { png, .. } => {
@@ -215,8 +218,13 @@ impl Shell {
         };
         let review = self.review.take().unwrap();
         review.release(cx);
-        let copy = matches!(review.content, Content::Link(_)) || review.plan.copy_url;
-        let qr = review.plan.tasks.link_qr;
+        let mut plan = review.plan.clone();
+        if matches!(review.content, Content::Link(_)) {
+            let cfg = Arc::make_mut(&mut plan);
+            cfg.copy_url = true;
+            cfg.after.format = None;
+        }
+        let task = crate::links::Pending::new(plan, None);
         let session = self.upload_session(&profile, cx);
         self.run(
             tr!("Sending…", "Отправляю…"),
@@ -226,7 +234,7 @@ impl Shell {
                     .content
                     .send(session, &profile, review.plan.folder.clone())
             },
-            move |s, uploaded, cx| s.uploaded(uploaded, None, copy, qr, cx),
+            move |s, uploaded, cx| s.uploaded(uploaded, task, cx),
         )
     }
 }

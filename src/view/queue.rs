@@ -233,7 +233,7 @@ impl Queue {
             })
             .unwrap_or_else(|| tr!("Choose server", "Выберите сервер").into());
         let detail = match &f.state {
-            State::Sent(url) => url.clone(),
+            State::Sent(url) => url.best().to_owned(),
             State::Unconfirmed(reason) => {
                 tr_format!("Check server · {reason}", "Проверьте сервер · {reason}")
             }
@@ -324,7 +324,17 @@ impl Queue {
             line = line.child(muted(server).max_w(width));
         }
         if let State::Sent(link) = &f.state {
-            let link = link.clone();
+            if !self.active {
+                let details = link.clone();
+                line = line.child(tool(
+                    cx,
+                    ("batch-formats", i),
+                    tr!("Link formats", "Форматы ссылки"),
+                    I::Ellipsis,
+                    move |s, cx| s.show_link(details.clone(), cx),
+                ));
+            }
+            let link = link.best().to_owned();
             line = line.child(tool(
                 cx,
                 ("batch-link", i),

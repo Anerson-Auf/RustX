@@ -63,6 +63,8 @@ pub const GROUPS: [&[&str]; 5] = [
         "ClipboardUpload",
         "ClipboardUploadWithContentViewer",
         "ShortenURL",
+        "FormatClipboardURL",
+        "LastUpload",
         "OpenMainWindow",
         "OpenScreenshotsFolder",
         "OpenHistory",
@@ -77,6 +79,7 @@ pub fn file_upload(job: &str) -> bool {
 pub fn imported(name: &str) -> Option<&'static str> {
     let name = match name {
         "ActiveMonitor" => "Monitor",
+        "ClipboardViewer" => "ClipboardUploadWithContentViewer",
         "ScreenColorPicker" => "ColorPicker",
         "ClassicRuler" => "Ruler",
         "QRCodeDecodeFromScreen" | "QRCodeScanRegion" => "ScanQR",
@@ -151,6 +154,9 @@ mod tests {
             ("PinToScreen", "PinToScreenMenu"),
             ("QRCodeScanRegion", "ScanQR"),
             ("ClassicRuler", "Ruler"),
+            ("ClipboardViewer", "ClipboardUploadWithContentViewer"),
+            ("FormatClipboardURL", "FormatClipboardURL"),
+            ("LastUpload", "LastUpload"),
         ] {
             assert_eq!(imported(alias), Some(job));
         }

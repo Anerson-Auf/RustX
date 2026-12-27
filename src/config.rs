@@ -252,6 +252,9 @@ pub struct Config {
     pub series_region: Option<crate::native::Rect>,
     pub copy: bool,
     pub copy_url: bool,
+    pub after: crate::links::Policy,
+    pub link_templates: std::sync::Arc<Vec<crate::links::Format>>,
+    pub trust_shortener: bool,
     pub auto: bool,
     pub updates: bool,
     pub keys: Vec<Binding>,
@@ -291,6 +294,9 @@ impl Default for Config {
             series_region: None,
             copy: true,
             copy_url: true,
+            after: Default::default(),
+            link_templates: Default::default(),
+            trust_shortener: false,
             auto: false,
             updates: true,
             history: vec![],
@@ -655,6 +661,9 @@ impl Config {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
+                if let Some(list) = v["ClipboardContentFormats"].as_array() {
+                    self.link_templates = crate::links::formats(list, &mut skipped);
+                }
                 if let Some(seconds) = v["AutoCaptureRepeatTime"].as_f64() {
                     self.interval = (seconds.clamp(1.0, 86400.0) * 1000.0).round() / 1000.0;
                 }
@@ -745,6 +754,7 @@ impl Config {
             }
         }
         self.auto = false;
+        self.trust_shortener = false;
         let mut msg = tr_format!(
             "Servers {} · shortcuts {} · skipped {}",
             "Серверов {} · сочетаний {} · пропущено {}",
@@ -776,6 +786,55 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn after_upload_actions_templates_and_shortcut_inheritance() {
+        let app = json!({
+            "DefaultTaskSettings":{
+                "AfterUploadJob":"ShowAfterUploadWindow, CopyURLToClipboard, ShowQRCode",
+                "AdvancedSettings":{
+                    "ClipboardContentFormat":"[img]$url[/img]",
+                    "AutoShortenURLLength":100,
+                    "AutoCloseAfterUploadForm":true
+                }
+            },
+            "ClipboardContentFormats":[
+                {"Description":"Photo","Format":"![]($url)"},
+                {"Description":"Private","Format":"$url $deletionurl"}
+            ]
+        });
+        let keys = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"F7"},"TaskSettings":{
+                "Job":"FileUpload","UseDefaultAfterUploadJob":false,
+                "AfterUploadJob":"UseURLShortener","UseDefaultAdvancedSettings":false,
+                "AdvancedSettings":{"AutoShortenURLLength":0,"ClipboardContentFormat":""}
+            }},
+            {"HotkeyInfo":{"Hotkey":"F8"},"TaskSettings":{
+                "Job":"ClipboardUpload","UseDefaultAfterUploadJob":true,"AfterUploadJob":"None"
+            }}
+        ]});
+        let original = Config {
+            trust_shortener: true,
+            ..Config::default()
+        };
+        let (c, _) = original.merge(vec![app, keys]).unwrap();
+        assert!(!c.trust_shortener);
+        assert_eq!(c.link_templates.len(), 1);
+        assert_eq!(c.link_templates[0].name, "Photo");
+        let file = c.snapshot(Some(&c.keys[0]));
+        assert!(
+            !file.copy_url && !file.tasks.link_qr && file.after.wants_short("https://example.org")
+        );
+        assert_eq!(file.after.template(), "$result");
+        assert_eq!(file.after.panel, Some(false));
+        let clip = c.snapshot(Some(&c.keys[1]));
+        assert!(
+            clip.copy_url && clip.tasks.link_qr && !clip.after.wants_short("https://example.org")
+        );
+        assert_eq!(clip.after.threshold, Some(100));
+        assert_eq!(clip.after.template(), "[img]$url[/img]");
+        assert_eq!(clip.after.panel, Some(true));
+        assert_eq!(clip.after.close, Some(true));
+    }
     #[test]
     fn shorteners_never_default_to_a_file_server() {
         let uploader =

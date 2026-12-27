@@ -1,8 +1,13 @@
 use super::*;
 use crate::workflow::{Output, Workflow};
 
+fn upload_only(job: &str) -> bool {
+    crate::jobs::file_upload(job)
+        || matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
+}
 pub(super) fn configurable(job: &str) -> bool {
-    crate::jobs::Recorder::from_job(job).is_some()
+    upload_only(job)
+        || crate::jobs::Recorder::from_job(job).is_some()
         || matches!(
             job,
             "RectangleRegion"
@@ -146,7 +151,7 @@ impl Shell {
                 tr_format!("{} s", "{} с", applied.record_ms as f64 / 1000.)
             };
             body = body.child(muted(format!("{fps} FPS · {stop}")));
-        } else {
+        } else if !upload_only(&key.job) {
             if !sequence {
                 let mut buttons = row().flex_wrap().gap_1();
                 for (index, choice) in [
@@ -213,7 +218,7 @@ impl Shell {
                 );
             }
         }
-        if !editor {
+        if !editor && !upload_only(&key.job) {
             numbers!(
                 delay,
                 tr!("Delay", "Задержка"),
@@ -268,32 +273,35 @@ impl Shell {
             }
             body = body.child(choices(tr!("Area", "Область"), areas))
         }
-        body = body.child(
-            line()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .child(applied.folder.display().to_string()),
-                )
-                .when(flow.folder.is_some(), |b| {
-                    b.child(btn(
+        if !upload_only(&key.job) {
+            body = body.child(
+                line()
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .child(applied.folder.display().to_string()),
+                    )
+                    .when(flow.folder.is_some(), |b| {
+                        b.child(btn(
+                            cx,
+                            "reset-folder",
+                            common,
+                            I::RotateCcw,
+                            move |s, cx| s.change_flow(i, cx, |f| f.folder = None),
+                        ))
+                    })
+                    .child(btn(
                         cx,
-                        "reset-folder",
-                        common,
-                        I::RotateCcw,
-                        move |s, cx| s.change_flow(i, cx, |f| f.folder = None),
-                    ))
-                })
-                .child(btn(
-                    cx,
-                    "flow-folder",
-                    tr!("Folder", "Папка"),
-                    I::FolderOpen,
-                    |s, cx| s.pick("flow-folder", cx),
-                )),
-        );
-        if !sequence
+                        "flow-folder",
+                        tr!("Folder", "Папка"),
+                        I::FolderOpen,
+                        |s, cx| s.pick("flow-folder", cx),
+                    )),
+            );
+        }
+        if !upload_only(&key.job)
+            && !sequence
             && (video
                 || matches!(
                     applied.output,
@@ -353,9 +361,55 @@ impl Shell {
                         "Автоотправка отключена в разделе «Серверы»."
                     )));
                 }
-                toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));
-                toggle_flow!(link_qr, tr!("Show link QR", "Показать QR ссылки"));
             }
+        }
+        if !editor && !sequence {
+            body = body.child(title(tr!("After upload", "После загрузки")).mt_3());
+            toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));
+            toggle_flow!(link_qr, tr!("Show link QR", "Показать QR ссылки"));
+            toggle_flow!(after.panel, tr!("Show result", "Показать результат"));
+            toggle_flow!(
+                after.shorten,
+                tr!("Shorten every link", "Сокращать все ссылки")
+            );
+            if !applied.after.shorten.unwrap_or_default() {
+                let mut options = row().flex_wrap();
+                let mut limits = vec![None, Some(0), Some(50), Some(100), Some(200)];
+                if !limits.contains(&flow.after.threshold) {
+                    limits.push(flow.after.threshold)
+                }
+                for (id, limit) in limits.into_iter().enumerate() {
+                    let name = match limit {
+                        None => common.into(),
+                        Some(0) => tr!("Off", "Выкл.").into(),
+                        Some(n) => format!("> {n}"),
+                    };
+                    options = options.child(chip(
+                        cx,
+                        ("key-length", id),
+                        name,
+                        flow.after.threshold == limit,
+                        move |s, cx| s.change_flow(i, cx, |f| f.after.threshold = limit),
+                    ))
+                }
+                body = body.child(choices(
+                    tr!("Shorten by length", "Сокращать по длине"),
+                    options,
+                ));
+            }
+            if !self.config.trust_shortener {
+                body = body.child(muted(tr!(
+                    "Automatic shortening is locked in Settings → After upload.",
+                    "Автосокращение отключено в настройках после загрузки."
+                )))
+            }
+            body = body
+                .child(muted(tr!("Clipboard format", "Формат для буфера обмена")).mt_2())
+                .child(self.formats(
+                    cx,
+                    flow.after.format.as_deref(),
+                    links_panel::Target::Shortcut(i),
+                ))
         }
         col().gap_2().flex_1().child(header).child(
             div()
