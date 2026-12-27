@@ -32,6 +32,8 @@ pub const GROUPS: [&[&str]; 5] = [
     &[
         "ImageEditor",
         "ImageViewer",
+        "BackgroundRemover",
+        "AnalyzeImage",
         "ImageEffects",
         "ImageBeautifier",
         "ImageEditorFromClipboard",
@@ -104,7 +106,12 @@ pub fn local_tool(job: &str) -> bool {
     crate::photos::Kind::from_job(job).is_some()
         || matches!(
             job,
-            "MonitorTest" | "ImageViewer" | "Metadata" | "StripMetadata"
+            "BackgroundRemover"
+                | "AnalyzeImage"
+                | "MonitorTest"
+                | "ImageViewer"
+                | "Metadata"
+                | "StripMetadata"
         )
         || window_tool(job)
         || matches!(

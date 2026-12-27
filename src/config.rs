@@ -262,6 +262,8 @@ pub struct Config {
     pub work_area: bool,
     pub close_after_frame: bool,
     pub sheet: crate::clips::timeline::Sheet,
+    pub cutout: crate::cutout::Options,
+    pub vision: std::sync::Arc<crate::vision::Options>,
     pub pin_options: crate::region::PinOptions,
     pub detect_windows: bool,
     pub detect_controls: bool,
@@ -319,6 +321,8 @@ impl Default for Config {
             work_area: false,
             close_after_frame: false,
             sheet: Default::default(),
+            cutout: Default::default(),
+            vision: Default::default(),
             pin_options: Default::default(),
             detect_windows: true,
             detect_controls: true,
@@ -1178,8 +1182,29 @@ mod tests {
         assert!(!serde_json::to_string(&cfg).unwrap().contains("do not read"));
     }
     #[test]
+    fn image_tools_import_global_and_override_settings() {
+        let settings = json!({"DefaultTaskSettings":{"ToolsSettings":{"BackgroundRemoverOptions":{"SelectedModelFileName":"test.onnx","SelectedDevice":"GPU"},"AIOptions":{"Provider":1,"GeminiModel":"example","GeminiAPIKey":"hidden"}}}});
+        let hot = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F3"},"TaskSettings":{"Job":"AnalyzeImage","UseDefaultToolsSettings":false,"ToolsSettings":{"AIOptions":{"Provider":"OpenAILegacy","OpenAIModel":"other","Input":"test"},"BackgroundRemoverOptions":{"SelectedModelFileName":"../untrusted.onnx","SelectedDevice":2}}}}]});
+        let (cfg, _) = Config::default().merge(vec![settings, hot]).unwrap();
+        assert_eq!(cfg.cutout.model, "test.onnx");
+        assert!(cfg.cutout.device == crate::cutout::Device::Gpu);
+        assert!(cfg.vision.provider == crate::vision::Provider::Gemini);
+        assert!(cfg.vision.key.is_empty());
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert!(plan.vision.provider == crate::vision::Provider::Legacy);
+        assert_eq!(plan.vision.model, "other");
+        assert_eq!(plan.vision.prompt, "test");
+        assert!(plan.cutout.model.is_empty());
+        assert!(plan.cutout.device == crate::cutout::Device::Cpu);
+    }
+    #[test]
     fn image_viewer_and_metadata_ignore_expired_server_settings() {
-        let names = ["ImageViewer", "Metadata"];
+        let names = [
+            "ImageViewer",
+            "Metadata",
+            "BackgroundRemover",
+            "AnalyzeImage",
+        ];
         let hotkeys=names.iter().enumerate().map(|(i,name)|json!({
             "HotkeyInfo":{"Hotkey":format!("Control, F{}",i+1)},
             "TaskSettings":{"Job":name,"OverrideCustomUploader":true,"CustomUploaderIndex":99,"AfterCaptureJob":"UploadImageToHost"}

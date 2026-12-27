@@ -5,6 +5,7 @@ mod batch;
 mod clips;
 mod cloud;
 mod config;
+mod cutout;
 mod download;
 mod editor;
 mod effects;
@@ -36,6 +37,7 @@ mod updates;
 mod upload;
 mod utilities;
 mod view;
+mod vision;
 mod watch;
 mod workflow;
 
@@ -922,8 +924,11 @@ impl Shell {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
             }
-            if matches!(job, "Metadata" | "ImageViewer") {
-                return self.pick_viewer(job == "Metadata", self.config.snapshot(binding), cx);
+            if matches!(
+                job,
+                "Metadata" | "ImageViewer" | "BackgroundRemover" | "AnalyzeImage"
+            ) {
+                return self.pick_viewer(job, self.config.snapshot(binding), cx);
             }
             if !matches!(job, "Restore" | "OpenMainWindow") && !self.busy {
                 self.message(
@@ -1033,11 +1038,14 @@ impl Shell {
             );
             return;
         }
-        if matches!(job, "Metadata" | "ImageViewer") {
+        if matches!(
+            job,
+            "Metadata" | "ImageViewer" | "BackgroundRemover" | "AnalyzeImage"
+        ) {
             if !cfg!(feature = "visual-tests") {
                 native::show(self.window);
             }
-            return self.pick_viewer(job == "Metadata", plan, cx);
+            return self.pick_viewer(job, plan, cx);
         }
         if let Some(kind) = photos::Kind::from_job(job) {
             if !cfg!(feature = "visual-tests") {

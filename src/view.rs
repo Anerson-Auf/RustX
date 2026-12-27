@@ -203,6 +203,8 @@ fn label(job: &str) -> &'static str {
         "GifConverter" => tr!("Convert to GIF", "Конвертировать в GIF"),
         "StripMetadata" => tr!("Strip metadata", "Убрать метаданные"),
         "Metadata" => tr!("Metadata", "Метаданные"),
+        "BackgroundRemover" => tr!("Remove background", "Удалить фон"),
+        "AnalyzeImage" => tr!("Analyze image", "Анализ изображения"),
         "ImageViewer" => tr!("Image viewer", "Просмотр изображений"),
         "HashCheck" => tr!("File SHA-256", "SHA-256 файла"),
         "FileUpload" => tr!("Upload files", "Отправить файлы"),
@@ -1088,6 +1090,26 @@ impl Shell {
                         btn(cx, "viewer", label("ImageViewer"), I::Eye, |s, cx| {
                             s.capture("ImageViewer", None, cx)
                         })
+                        .bg(rgb(PANEL)),
+                    )
+                    .child(
+                        btn(
+                            cx,
+                            "background",
+                            label("BackgroundRemover"),
+                            I::Eraser,
+                            |s, cx| s.capture("BackgroundRemover", None, cx),
+                        )
+                        .bg(rgb(PANEL)),
+                    )
+                    .child(
+                        btn(
+                            cx,
+                            "analyze",
+                            label("AnalyzeImage"),
+                            I::MessageSquare,
+                            |s, cx| s.capture("AnalyzeImage", None, cx),
+                        )
                         .bg(rgb(PANEL)),
                     )
                     .child(

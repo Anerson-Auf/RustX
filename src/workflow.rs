@@ -65,6 +65,8 @@ pub struct Workflow {
     pub highlighter: Option<crate::highlight::Options>,
     pub quick: Option<bool>,
     pub sheet: Option<crate::clips::timeline::Sheet>,
+    pub cutout: Option<crate::cutout::Options>,
+    pub vision: Option<Arc<crate::vision::Options>>,
     pub pin_options: Option<crate::region::PinOptions>,
     pub detect_windows: Option<bool>,
     pub detect_controls: Option<bool>,
@@ -184,6 +186,10 @@ impl Workflow {
                 .map(|q| q.clamp(1, 100) as u8);
         }
         if overrides("UseDefaultToolsSettings") {
+            flow.cutout =
+                crate::cutout::Options::import(&task["ToolsSettings"]["BackgroundRemoverOptions"]);
+            flow.vision =
+                crate::vision::Options::import(&task["ToolsSettings"]["AIOptions"]).map(Arc::new);
             let frame = &task["ToolsSettings"]["BorderlessWindowSettings"];
             flow.work_area = frame["ExcludeTaskbarArea"].as_bool();
             flow.close_after_frame = frame["AutoCloseWindow"].as_bool();
@@ -349,6 +355,12 @@ impl Workflow {
         if let Some(opt) = &self.indexer {
             cfg.indexer.clone_from(opt);
         }
+        if let Some(opt) = &self.cutout {
+            cfg.cutout.clone_from(opt);
+        }
+        if let Some(opt) = &self.vision {
+            cfg.vision.clone_from(opt);
+        }
         self.guides.apply(&mut cfg.guides);
         macro_rules! assign{
             ($($field:ident),*)=>{$(if let Some(v)=self.$field{cfg.$field=v;})*}
@@ -436,6 +448,8 @@ impl Config {
             detect_controls: self.detect_controls,
             guides: self.guides,
             sheet: self.sheet,
+            cutout: self.cutout.clone(),
+            vision: self.vision.clone(),
             pin_options: self.pin_options,
             video_fps: self.video_fps,
             gif_fps: self.gif_fps,

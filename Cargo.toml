@@ -32,7 +32,7 @@ base64 = "0.22"
 tiny-skia = "0.12"
 fontdue = "0.9"
 qrcode = {version="0.14",default-features=false}
-windows = { version = "0.61", features=["Media_Ocr","Graphics_Imaging","Storage_Streams","Globalization","Security_Cryptography"] }
+windows = { version = "0.61", features=["AI_MachineLearning","Win32_System_WinRT","Media_Ocr","Graphics_Imaging","Storage_Streams","Globalization","Security_Cryptography"] }
 rqrr = {version="0.10",default-features=false}
 [build-dependencies]
 embed-resource = "3"

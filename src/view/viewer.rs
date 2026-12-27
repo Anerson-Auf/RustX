@@ -1,10 +1,12 @@
 use super::*;
+mod studio;
 use crate::{
     clips::process,
     inspector::{self, Document},
 };
 use component::input::{Input, InputState};
 use std::{cell::Cell, rc::Rc};
+use studio::{Mode, Studio};
 
 #[derive(Default, Clone, Copy)]
 struct Camera {
@@ -72,6 +74,7 @@ pub struct Viewer {
     pub(super) plan: Arc<Config>,
     doc: Option<Document>,
     pub(super) meta: bool,
+    studio: Studio,
     camera: Camera,
     area: Rc<Cell<Bounds<Pixels>>>,
     dpi: f32,
@@ -88,6 +91,7 @@ impl Viewer {
             plan,
             doc: None,
             meta,
+            studio: Default::default(),
             camera: Default::default(),
             area: Default::default(),
             dpi: 1.,
@@ -104,6 +108,13 @@ impl Viewer {
         &self.files[self.pos]
     }
     fn frame(&self) -> Option<&Arc<RenderImage>> {
+        if self.studio.mode == Mode::Cutout
+            && !self.studio.original
+            && !self.meta
+            && let Some(img) = self.studio.result.as_ref()
+        {
+            return Some(img);
+        }
         self.doc.as_ref()?.frame.as_ref()
     }
     fn dimensions(&self) -> Option<[f32; 2]> {
@@ -111,6 +122,7 @@ impl Viewer {
         Some([s.width.0 as f32, s.height.0 as f32])
     }
     fn clear(&mut self, cx: &mut Cx) {
+        self.studio.clear(cx);
         if let Some(img) = self.doc.take().and_then(|d| d.frame) {
             cx.drop_image(img, None)
         }
@@ -119,6 +131,7 @@ impl Viewer {
         self.export = None;
     }
     pub(super) fn prepare(&mut self, w: &mut Window, cx: &mut Cx) {
+        self.studio.prepare(&self.plan, w, cx);
         self.dpi = w.scale_factor();
         if self.search.is_none() && self.tags() {
             let field = cx.new(|cx| {
@@ -159,6 +172,11 @@ impl Viewer {
     pub(super) fn hint(&self) -> String {
         if let Some(p) = &self.saved {
             return format!("{} · {}", tr!("Saved", "Сохранено"), p.display());
+        }
+        if !self.tags()
+            && let Some(hint) = self.studio_hint()
+        {
+            return hint;
         }
         if let Some(d) = &self.doc {
             if let Some(t) = d.note {
@@ -224,7 +242,7 @@ impl Viewer {
                 I::FolderOpen,
                 |s, cx| {
                     if let Some(v) = &s.viewer {
-                        s.pick_viewer(v.meta, v.plan.clone(), cx);
+                        s.pick_viewer(v.job(), v.plan.clone(), cx);
                     }
                 },
             ));
@@ -259,7 +277,17 @@ impl Viewer {
                 |s, cx| s.toggle_tags(cx),
             ))
         }
-        h
+        self.studio_header(h, cx)
+    }
+    fn job(&self) -> &'static str {
+        if self.meta {
+            return "Metadata";
+        }
+        match self.studio.mode {
+            Mode::Browse => "ImageViewer",
+            Mode::Cutout => "BackgroundRemover",
+            Mode::Analyze => "AnalyzeImage",
+        }
     }
     fn picture(&self, cx: &Cx, img: Arc<RenderImage>) -> Div {
         let bounds = self.area.clone();
@@ -286,8 +314,16 @@ impl Viewer {
             .min_h_0()
             .w_full()
             .overflow_hidden()
-            .bg(rgb(0x08090c))
-            .cursor(if self.camera.grab.is_some() {
+            .bg(rgb(
+                if self.studio.mode == Mode::Cutout && self.studio.light {
+                    0xefefef
+                } else {
+                    0x08090c
+                },
+            ))
+            .cursor(if self.studio.sample {
+                CursorStyle::Crosshair
+            } else if self.camera.grab.is_some() {
                 CursorStyle::ClosedHand
             } else {
                 CursorStyle::OpenHand
@@ -306,6 +342,9 @@ impl Viewer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                    if s.sample_at(e.position, cx) {
+                        return;
+                    }
                     if let Some(v) = &mut s.viewer {
                         w.focus(&s.focus, cx);
                         if e.click_count == 2 {
@@ -533,7 +572,7 @@ impl Viewer {
             if !self.tags()
                 && let Some(img) = self.frame()
             {
-                return self.picture(cx, img.clone());
+                return self.studio_body(cx, busy, img.clone());
             }
             return self.table(cx, doc);
         }
@@ -567,7 +606,9 @@ impl Shell {
             self.open_viewer(vec![path], media, self.config.snapshot(None), cx);
         }
     }
-    pub(crate) fn pick_viewer(&mut self, meta: bool, plan: Arc<Config>, cx: &mut Cx) {
+    pub(crate) fn pick_viewer(&mut self, job: &str, plan: Arc<Config>, cx: &mut Cx) {
+        let meta = job == "Metadata";
+        let mode = Mode::from_job(job);
         if self.busy {
             return;
         }
@@ -586,7 +627,7 @@ impl Shell {
         });
         cx.spawn(async move |weak, cx| {
             if let Ok(Ok(Some(files))) = pick.await {
-                let _ = weak.update(cx, |s, cx| s.open_viewer(files, meta, plan, cx));
+                let _ = weak.update(cx, |s, cx| s.open_mode(files, meta, mode, plan, cx));
             }
         })
         .detach()
@@ -595,6 +636,21 @@ impl Shell {
         &mut self,
         files: Vec<PathBuf>,
         meta: bool,
+        plan: Arc<Config>,
+        cx: &mut Cx,
+    ) {
+        let mode = self
+            .viewer
+            .as_ref()
+            .map(|v| v.studio.mode)
+            .unwrap_or_default();
+        self.open_mode(files, meta, mode, plan, cx)
+    }
+    fn open_mode(
+        &mut self,
+        files: Vec<PathBuf>,
+        meta: bool,
+        mode: Mode,
         plan: Arc<Config>,
         cx: &mut Cx,
     ) {
@@ -623,7 +679,9 @@ impl Shell {
             move || inspector::browse(files, !meta),
             move |s, files, cx| {
                 s.close_viewer(cx);
-                s.viewer = Some(Viewer::new(files, plan, meta));
+                let mut v = Viewer::new(files, plan, meta);
+                v.studio.mode = mode;
+                s.viewer = Some(v);
                 s.load_viewer(cx);
             },
         )
@@ -680,6 +738,11 @@ impl Shell {
             && !self.busy
             && v.doc.as_ref().is_some_and(|d| !d.video && d.note.is_none())
         {
+            if v.studio.mode != Mode::Browse {
+                v.studio.clear(cx);
+                v.studio.mode = Mode::Browse;
+                v.saved = None;
+            }
             v.meta = !v.meta;
             v.camera.grab = None;
             if !v.meta && v.frame().is_none() {
@@ -840,27 +903,44 @@ impl Shell {
             return;
         };
         let ctrl = e.keystroke.modifiers.control;
-        let in_search = v.tags()
-            && v.search
-                .as_ref()
-                .is_some_and(|f| f.focus_handle(cx).is_focused(w));
+        let in_search = v.studio.focused(w, cx)
+            || v.tags()
+                && v.search
+                    .as_ref()
+                    .is_some_and(|f| f.focus_handle(cx).is_focused(w));
         match e.keystroke.key.as_str() {
+            "escape" if v.studio.reviewing() && !self.busy => {
+                self.viewer.as_mut().unwrap().studio.dismiss_review();
+                w.focus(&self.focus, cx);
+                self.message("", cx);
+            }
             "escape" if in_search => w.focus(&self.focus, cx),
+            "escape" if v.studio.mode != Mode::Browse && !self.busy => {
+                self.change_mode(Mode::Browse, cx);
+                w.focus(&self.focus, cx);
+            }
             "escape" => {
                 self.close_viewer(cx);
                 w.focus(&self.focus, cx);
             }
-            "o" if ctrl => self.pick_viewer(v.meta, v.plan.clone(), cx),
+            "o" if ctrl => self.pick_viewer(v.job(), v.plan.clone(), cx),
             "f" if ctrl && v.tags() => {
                 if let Some(f) = &v.search {
                     f.update(cx, |f, cx| f.focus(w, cx));
                 }
             }
-            _ if in_search => return,
+            _ if in_search || v.studio.reviewing() => return,
             "left" => self.step_viewer(-1, cx),
             "right" => self.step_viewer(1, cx),
             "i" => self.toggle_tags(cx),
-            "s" if ctrl && v.tags() => self.save_viewer(cx),
+            "s" if ctrl
+                && (v.tags()
+                    || v.studio.mode == Mode::Cutout
+                        && v.studio.result.is_some()
+                        && !v.studio.original) =>
+            {
+                self.save_viewer(cx)
+            }
             "c" if ctrl => self.copy_viewer(cx),
             "p" => self.viewer_action(false, cx),
             "e" => self.viewer_action(true, cx),
@@ -1042,6 +1122,62 @@ pub(crate) async fn exercise_viewer(
     shell.update(cx, |s, cx| {
         let v = s.viewer.as_ref().unwrap();
         assert!(!v.tags() && v.frame().is_some());
+        s.change_mode(Mode::Cutout, cx);
+        s.remove_background(cx);
+    });
+    wait(shell, cx).await;
+    for name in ["cutout", "analysis", "analysis-review"] {
+        window
+            .update(cx, |_, w, cx| {
+                shell.update(cx, |s, cx| {
+                    match name {
+                        "analysis" => {
+                            let v = s.viewer.as_mut().unwrap();
+                            assert!(v.studio.result.is_some());
+                            assert!(v.saved.as_ref().unwrap().is_file());
+                            Arc::make_mut(&mut v.plan).vision = Arc::new(crate::vision::Options {
+                                provider: crate::vision::Provider::Legacy,
+                                url: "http://127.0.0.1:1234/v1".into(),
+                                model: "local-vision".into(),
+                                prompt: tr!(
+                                    "Describe the colors in this image.",
+                                    "Опиши цвета на этом изображении."
+                                )
+                                .into(),
+                                ..Default::default()
+                            });
+                            s.change_mode(Mode::Analyze, cx);
+                        }
+                        "analysis-review" => {
+                            s.viewer_scale(1., cx);
+                            s.review_analysis(false, cx)
+                        }
+                        _ => {}
+                    }
+                    assert!(!s.error, "{}", s.status);
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image()
+                    .unwrap()
+                    .save(format!("target/{name}.png"))
+                    .unwrap();
+            })
+            .unwrap();
+        if name == "cutout" {
+            shell.update(cx, |s, cx| s.save_viewer(cx));
+            wait(shell, cx).await;
+        }
+    }
+    window
+        .update(cx, |_, w, cx| {
+            shell.update(cx, |s, cx| {
+                s.viewer.as_mut().unwrap().studio.exercise_address(w, cx)
+            });
+        })
+        .unwrap();
+    window.update(cx, |_, w, cx| w.draw(cx).clear(cx)).unwrap();
+    shell.update(cx, |s, cx| {
+        s.viewer.as_ref().unwrap().studio.check_address(cx);
         s.close_viewer(cx);
         assert!(s.viewer.is_none());
     });
