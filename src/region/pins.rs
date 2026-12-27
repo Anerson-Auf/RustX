@@ -255,41 +255,34 @@ fn open_pin(
         native::monitor()
     };
     let layout = Layout::new((s.width.0, s.height.0), bounds, location, options);
-    gpui_kit::open_window(
-        WindowOptions {
-            window_background: WindowBackgroundAppearance::Transparent,
-            ..popup()
-        },
-        cx,
-        move |w, cx| {
-            if !cfg!(feature = "visual-tests") {
-                native::place_pin(native::hwnd(w), layout.rect, options.top);
-            }
-            let handle = w.window_handle();
-            cx.default_global::<Pins>().0.push(handle);
-            cx.new(|cx| {
-                let focus = cx.focus_handle();
-                w.focus(&focus, cx);
-                cx.on_release(move |s: &mut Pin, app| {
-                    app.drop_image(s.image.clone(), None);
-                    app.default_global::<Pins>()
-                        .0
-                        .retain(|h| h.window_id() != handle.window_id());
-                })
-                .detach();
-                Pin {
-                    image,
-                    focus,
-                    layout,
-                    hover: false,
-                    drag: None,
-                    copying: false,
-                    status: None,
-                    serial: 0,
-                }
+    transparent_window(popup(), cx, move |w, cx| {
+        if !cfg!(feature = "visual-tests") {
+            native::place_pin(native::hwnd(w), layout.rect, options.top);
+        }
+        let handle = w.window_handle();
+        cx.default_global::<Pins>().0.push(handle);
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            w.focus(&focus, cx);
+            cx.on_release(move |s: &mut Pin, app| {
+                app.drop_image(s.image.clone(), None);
+                app.default_global::<Pins>()
+                    .0
+                    .retain(|h| h.window_id() != handle.window_id());
             })
-        },
-    )
+            .detach();
+            Pin {
+                image,
+                focus,
+                layout,
+                hover: false,
+                drag: None,
+                copying: false,
+                status: None,
+                serial: 0,
+            }
+        })
+    })
 }
 pub fn center_pin(image: Arc<RenderImage>, options: PinOptions, cx: &mut App) {
     open_pin(image, None, options, cx).detach_and_log_err(cx)

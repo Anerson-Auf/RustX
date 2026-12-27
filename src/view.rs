@@ -135,6 +135,7 @@ fn label(job: &str) -> &'static str {
     match job {
         "PrintScreen" => tr!("Full screen", "Весь экран"),
         "RectangleRegion" => tr!("Region", "Область"),
+        "RectangleTransparent" => tr!("Live region", "Область без паузы"),
         "ActiveWindow" => tr!("Window", "Окно"),
         "ScreenRecorderGIF" => tr!("Record GIF", "Запись GIF"),
         "ScrollingCapture" => tr!("Scrolling capture", "Длинный снимок"),
@@ -321,11 +322,27 @@ impl Shell {
                 b
             })
         }
+        let action = |id: &'static str, name: &'static str, icon, f: fn(&mut Shell, &mut Cx)| {
+            if compact {
+                tool(cx, id, name, icon, f)
+            } else {
+                btn(cx, id, name, icon, f)
+            }
+        };
         let extras = row()
             .flex_wrap()
             .gap_1()
-            .child(btn(
+            .child(tool(
                 cx,
+                "live-region",
+                tr!(
+                    "Live region · select without freezing",
+                    "Выбор области без остановки экрана"
+                ),
+                I::Focus,
+                |s, cx| s.capture("RectangleTransparent", None, cx),
+            ))
+            .child(action(
                 "monitor",
                 tr!("Display", "Монитор"),
                 I::Monitor,
@@ -358,8 +375,7 @@ impl Shell {
                 |s, cx| s.capture("AutoCapture", None, cx),
             ))
             .when(self.last.is_some(), |b| {
-                b.child(btn(
-                    cx,
+                b.child(action(
                     "last",
                     tr!("Repeat", "Повторить"),
                     I::RotateCcw,
@@ -404,8 +420,7 @@ impl Shell {
                 I::QrCode,
                 |s, cx| s.qr(cx),
             ))
-            .child(btn(
-                cx,
+            .child(action(
                 "send-file",
                 tr!("Files", "Файлы"),
                 I::FileUp,

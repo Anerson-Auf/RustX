@@ -971,6 +971,7 @@ impl Shell {
                 native::show(self.window);
                 return self.choose_source(cx);
             }
+            "RectangleTransparent" => return self.live_capture(plan, cx),
             "QRCode" => return self.qr(cx),
             "ImageEditor" => return self.pick_with("edit", plan, cx),
             "ImageEffects" => return self.pick_with("effects", plan, cx),

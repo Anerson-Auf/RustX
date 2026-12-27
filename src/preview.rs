@@ -177,6 +177,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             folder_transfer(&shell,cx).await;
         }
+        cx.update(region::preview_live).await.unwrap();
         cx.update(region::preview_pins).await.unwrap();
         let path="target/home.png".into();
         let input=if std::env::args().any(|a|a=="--compact"){region::Input::Effects(path,true)}else{region::Input::File(path)};

@@ -4,6 +4,7 @@ use crate::utilities::Operation;
 pub const GROUPS: [&[&str]; 5] = [
     &[
         "RectangleRegion",
+        "RectangleTransparent",
         "PrintScreen",
         "ActiveWindow",
         "Monitor",
@@ -153,6 +154,7 @@ mod tests {
     fn shortcut_names_match_sharex() {
         for (alias, job) in [
             ("ActiveMonitor", "Monitor"),
+            ("RectangleTransparent", "RectangleTransparent"),
             ("UploadURL", "UploadURL"),
             ("ScreenColorPicker", "ColorPicker"),
             ("PinToScreenFromScreen", "PinToScreen"),

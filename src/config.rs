@@ -1103,6 +1103,22 @@ mod tests {
         assert!(!c.watches[0].enabled);
     }
     #[test]
+    fn live_region_import_keeps_its_own_capture_and_output_settings() {
+        let app = json!({"DefaultTaskSettings":{"CaptureSettings":{"ShowCursor":false}}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F4"},"TaskSettings":{
+            "Job":"RectangleTransparent","UseDefaultCaptureSettings":false,
+            "CaptureSettings":{"ShowCursor":true,"ScreenshotDelay":2,"RegionCaptureOptions":{"ActiveMonitorMode":true,"ShowScreenCrosshair":true}},
+            "UseDefaultAfterCaptureJob":false,"AfterCaptureJob":"CopyImageToClipboard"
+        }}]});
+        let (cfg, _) = Config::default().merge(vec![app, keys]).unwrap();
+        assert_eq!(cfg.keys[0].job, "RectangleTransparent");
+        let plan = cfg.snapshot(Some(&cfg.keys[0]));
+        assert!(plan.cursor && !cfg.cursor);
+        assert_eq!(plan.delay, 2);
+        assert!(plan.guides.lines() && plan.guides.monitor_only == Some(true));
+        assert!(plan.output == Output::Copy);
+    }
+    #[test]
     fn import_folders_without_starting_background_transfers() {
         let app = json!({"DefaultTaskSettings":{
             "WatchFolderEnabled":true,

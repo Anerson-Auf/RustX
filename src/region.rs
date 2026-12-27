@@ -3,6 +3,9 @@ mod effects_panel;
 mod guides;
 pub use guides::Guides;
 mod interaction;
+mod live;
+#[cfg(feature = "visual-tests")]
+pub(crate) use live::preview as preview_live;
 mod pins;
 mod targets;
 #[derive(Default)]
@@ -75,6 +78,12 @@ impl Choice {
     }
 }
 impl Remembered {
+    fn live(rect: Rect) -> Self {
+        Self {
+            rect,
+            review: false,
+        }
+    }
     pub fn imported(rect: Rect) -> Self {
         Self { rect, review: true }
     }
@@ -173,6 +182,31 @@ fn popup() -> WindowOptions {
         is_movable: false,
         ..Default::default()
     }
+}
+// The component theme normally fills Root with an opaque background, even
+// when the native swap chain has an alpha channel.
+pub(crate) fn transparent_window<V: Render>(
+    options: WindowOptions,
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) -> Task<anyhow::Result<(AnyWindowHandle, Entity<V>)>> {
+    let opening = cx.open_window(
+        WindowOptions {
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..options
+        },
+        move |w, cx| {
+            let view = build(w, cx);
+            cx.new(|cx| gpui_kit::base::Root::new(view, w, cx).bg(transparent_black()))
+        },
+    );
+    cx.spawn(async move |cx| {
+        let window = opening.await?;
+        let view = window
+            .update(cx, |root, _, _| root.view().clone().downcast::<V>().ok())?
+            .ok_or_else(|| anyhow::anyhow!("Overlay closed"))?;
+        Ok((window.into(), view))
+    })
 }
 pub enum Input {
     Preset(Rect),
