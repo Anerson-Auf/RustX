@@ -626,6 +626,11 @@ impl Config {
             tr!("No ShareX files found", "Файлы ShareX не найдены")
         );
         let mut skipped = 0;
+        let mut blank_urls = 0;
+        let mut invalid_profiles = 0;
+        let mut unknown_actions = 0;
+        let mut invalid_keys = 0;
+        let mut shortener_issue = None;
         let mut destinations = Destinations::default();
         let defaults = docs
             .iter()
@@ -708,12 +713,25 @@ impl Config {
                         self.add(p).ok()
                     })
                     .collect();
-                skipped += destinations
+                let blank = list
+                    .iter()
+                    .zip(&destinations.custom)
+                    .filter(|(raw, slot)| {
+                        slot.is_none()
+                            && raw["RequestURL"]
+                                .as_str()
+                                .is_none_or(|url| url.trim().is_empty())
+                    })
+                    .count();
+                let unavailable = destinations
                     .ftp
                     .iter()
                     .chain(&destinations.custom)
                     .filter(|v| v.is_none())
                     .count();
+                skipped += unavailable;
+                blank_urls += blank;
+                invalid_profiles += unavailable - blank;
                 let mut s3 = Profile(v["AmazonS3Settings"].clone());
                 destinations.s3 = None;
                 if !s3.field("Bucket").is_empty()
@@ -810,6 +828,15 @@ impl Config {
             self.shortener = destinations.shortener(raw, defaults, defaults, &self.profiles);
             if self.shortener.is_none() && defaults.get("URLShortenerDestination").is_some() {
                 skipped += 1;
+                shortener_issue = Some(
+                    if defaults["URLShortenerDestination"] == "BITLY"
+                        && !Shortener::Bitly.configured(raw)
+                    {
+                        tr!("Bitly token missing", "Нет токена Bitly")
+                    } else {
+                        tr!("Shortener unavailable", "Нет сокращателя ссылок")
+                    },
+                );
             }
         }
         for v in &docs {
@@ -876,6 +903,7 @@ impl Config {
                     }
                     let Some(job) = crate::jobs::imported(t["Job"].as_str().unwrap_or("")) else {
                         skipped += 1;
+                        unknown_actions += 1;
                         continue;
                     };
                     let info = &item["HotkeyInfo"];
@@ -885,6 +913,7 @@ impl Config {
                     }
                     if crate::native::combo(&combo).is_none() {
                         skipped += 1;
+                        invalid_keys += 1;
                         continue;
                     }
                     // A local export must survive a missing ShareX uploader override.
@@ -972,6 +1001,40 @@ impl Config {
             self.keys.len(),
             skipped
         );
+        if skipped > 0 {
+            // Only report categories. Imported names, URLs and task descriptions can contain secrets.
+            let other = skipped
+                - blank_urls
+                - invalid_profiles
+                - unknown_actions
+                - invalid_keys
+                - usize::from(shortener_issue.is_some());
+            let mut reasons = Vec::new();
+            for (count, label) in [
+                (blank_urls, tr!("empty RequestURL", "пустой RequestURL")),
+                (
+                    invalid_profiles,
+                    tr!("invalid profiles", "некорректные профили"),
+                ),
+                (
+                    unknown_actions,
+                    tr!("unsupported actions", "действия без поддержки"),
+                ),
+                (
+                    invalid_keys,
+                    tr!("invalid shortcuts", "некорректные клавиши"),
+                ),
+                (other, tr!("other settings", "прочие настройки")),
+            ] {
+                if count > 0 {
+                    reasons.push(format!("{label} × {count}"));
+                }
+            }
+            if let Some(reason) = shortener_issue {
+                reasons.push(reason.to_owned());
+            }
+            msg.push_str(&format!(" ({})", reasons.join(", ")));
+        }
         if upload {
             msg.push_str(tr!(
                 " · enable automatic uploads manually",
@@ -1081,6 +1144,17 @@ mod tests {
                 .unwrap()
                 .contains("Ignore this title")
         );
+    }
+    #[test]
+    fn import_report_explains_skips_without_profile_data() {
+        let prefs = json!({"DefaultTaskSettings":{"URLShortenerDestination":"BITLY"}});
+        let uploaders = json!({"CustomUploadersList":[{"Name":"private name","RequestURL":""},{"RequestURL":"  "},{"RequestURL":"https://example.invalid/private-url"}]});
+        let hot = json!({"Hotkeys":[{"TaskSettings":{"Job":"private action"}},{"HotkeyInfo":{"Hotkey":"private key"},"TaskSettings":{"Job":"PrintScreen"}}]});
+        let (_, msg) = Config::default()
+            .merge(vec![prefs, uploaders, hot])
+            .unwrap();
+        assert!(msg.contains("RequestURL × 2") && msg.contains("Bitly"));
+        assert!(msg.contains("× 1") && !msg.contains("private"));
     }
     #[test]
     fn folder_index_preserves_text_destination_and_shortcut_options() {
