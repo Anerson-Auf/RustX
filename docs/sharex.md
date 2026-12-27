@@ -67,7 +67,15 @@ A shortcut can save, copy, pin, read text or scan a QR code. Copy, pin, OCR and 
 
 **Timed screenshots.** `AutoCapture` toggles a series. `StartAutoCapture` starts one and `StopAutoCapture` ends it early. RustX reads `AutoCaptureRepeatTime` (1 second to 24 hours) and `AutoCaptureRegion` from ApplicationConfig.json. Review the proposed area before starting. Clear it under **Settings → Timed capture area** if your display layout changes. The series uses the RustX frame count and saves locally.
 
-**Clipboard shortcuts.** `ClipboardUpload` and `ClipboardUploadWithContentViewer` both open a review screen. Text and images use the clipboard contents at the time the shortcut was pressed. An image is sent as a PNG. For a copied file, check the local path. RustX reads its current contents when you confirm. Only one file is supported. A clipboard task can have different destinations for images, files and text. The server button cycles through available profiles for the current upload. `ShortenURL` reviews a single HTTP or HTTPS URL.
+**Clipboard shortcuts.** `ClipboardUpload` and `ClipboardUploadWithContentViewer` both open a review screen. Text and images use the clipboard contents at the time the shortcut was pressed. An image is sent as a PNG. Files and folders copied in Explorer open in the queue. A clipboard task can have different destinations for images, files and text. The server button cycles through available profiles for the current upload. `ShortenURL` reviews a single HTTP or HTTPS URL.
+
+**File shortcuts.** `FileUpload` opens a multi-file picker, `FolderUpload` includes subfolders and `DragDropUpload` opens the drop area. A single image dropped outside the queue still opens in the editor. `StopUploads` stops the queue after the current request. It cannot revoke a file already sent. Use **Settings → Add shortcut → App** to bind these actions.
+
+RustX queues up to 100 files and scans at most 2,048 entries. Choose a smaller folder if either limit is reached. The queue skips network paths, offline files and links through reparse points. When walking a folder it also skips hidden, system and dot-prefixed entries, `UploadersConfig.json`, shortcuts and common key or profile formats. Review the list for other private files. RustX checks file size and timestamps again before sending.
+
+Queue entries use the shortcut's server overrides or the configured destinations. PNG, JPEG, GIF, WebP, BMP, AVIF and TIFF use the image destination when set. TXT, MD, LOG and CSV can go to a separate text destination as UTF-8 text up to 8 MB. These rows show **Text** beside the size. Choose a file server to send original bytes. Other files use the file destination. Custom extension lists and automatic renaming are unsupported.
+
+Files are sent individually. The queue does not recreate local subfolders on the server. Resolve duplicate filenames on the same profile before sending. Copy links before closing the queue. Existing capture history entries retain their returned links. For custom HTTP profiles, a successful HTTP response without a usable link is excluded from bulk retries to avoid duplicate uploads.
 
 ## Editing and exporting
 

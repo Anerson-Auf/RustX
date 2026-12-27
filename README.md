@@ -120,7 +120,17 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 </details>
 
-**Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image, text or file path and use the server button to change the destination for this upload. Click **Upload** to send it. Press Esc to cancel.
+**Send a folder or several files.** Choose **Capture → Files**. Drop a folder or select up to 100 files. Check each destination, click a server to change it or use **Set for all**. The × beside a file removes it from the queue and leaves it on disk. Click **Upload** to start.
+
+<details><summary>View the upload queue</summary>
+
+<img src="docs/readme/queue.png" width="100%" alt="Upload queue with a destination and size beside each file">
+
+RustX sends one file at a time. **Stop** finishes the current transfer and keeps the remaining files in the queue. Copy individual links or use **Copy links** for the whole list. Retrying skips completed uploads. If the server accepted a request but returned no usable link, check the server before resending.
+
+</details>
+
+**Review a clipboard upload.** Choose **Clipboard** on the Capture page. Check the image or text and use the server button to change the destination for this upload. Files copied in Explorer open in the upload queue. Click **Upload** to send. Press Esc to cancel before sending.
 
 **Shorten a link.** Import a ShareX URL shortener, select **Links** in **Servers**, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
