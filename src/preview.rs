@@ -85,7 +85,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 if name=="home"{
                     for (n,ext) in [(1,"png"),(2,"mp4"),(3,"gif"),(4,"png")]{
-                        s.config.history.push(Entry{related:if n==1{upload::Related{short:None,thumbnail:Some("https://example.org/thumb".into()),deletion:Some("https://example.org/remove".into())}}else{Default::default()},path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
+                        s.config.history.push(Entry{related:if n==1{upload::Related{remote:None,short:None,thumbnail:Some("https://example.org/thumb".into()),deletion:Some("https://example.org/remove".into())}}else{Default::default()},path:format!("RustX_2026-12-26_15-2{n}-16.405.{ext}").into(),url:(n==1).then(||"https://example.org/1".into()),when:format!("26.12  15:2{n}")});
                     }
                 }
                 if name=="targets"{
@@ -153,7 +153,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
             Arc::make_mut(&mut cfg).copy_url=false;
             let sample=links::Link::sample();
             let task=links::Pending::new(cfg,None);
-            s.uploaded(upload::Uploaded{url:sample.url.clone(),related:upload::Related{
+            s.uploaded(upload::Uploaded{url:sample.url.clone(),related:upload::Related{remote:None,
                 short:sample.short.clone(),thumbnail:sample.thumb.clone(),deletion:Some("https://example.org/delete".into())
             }},task,cx);
             let last=s.last_link.as_ref().unwrap();
@@ -198,7 +198,8 @@ async fn folder_transfer(shell: &Entity<Shell>, cx: &mut AsyncApp) {
             assert!(n > 0 && data.len() < 8192);
             data.extend_from_slice(&buf[..n]);
         }
-        assert!(data.starts_with(b"POST /upload "));
+        assert!(data.starts_with(b"POST /upload?file=masked.png "));
+        assert!(!String::from_utf8_lossy(&data).contains("auto.png"));
         write!(
             client,
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhttps://example.org/new"
@@ -208,8 +209,10 @@ async fn folder_transfer(shell: &Entity<Shell>, cx: &mut AsyncApp) {
     shell.update(cx, |s, cx| {
         s.inbox.entries.clear();
         s.config.profiles =
-            vec![config::Profile(serde_json::json!({"RequestURL":url,"Body":"Binary"})).into()];
+            vec![config::Profile(serde_json::json!({"RequestURL":url,"Body":"Binary","Parameters":{"file":"{filename}"}})).into()];
         let mut rule = watch::Rule::new(root.path().into());
+        rule.files.pattern=Some("masked".into());
+        rule.files.rename=Some(true);
         rule.server = Some(0);
         rule.enabled = true;
         s.config.watches = vec![rule];
@@ -249,7 +252,7 @@ async fn folder_transfer(shell: &Entity<Shell>, cx: &mut AsyncApp) {
             assert_eq!(s.inbox.pending(),1);
             assert!(matches!(s.inbox.entries[0].item.state,batch::State::Ready));
             if automatic{
-                assert!(matches!(&s.inbox.entries[1].item.state,batch::State::Sent(link) if link.url=="https://example.org/new"))
+                assert!(matches!(&s.inbox.entries[1].item.state,batch::State::Sent(link) if link.url=="https://example.org/new" && link.remote.as_deref()==Some("masked.png")))
             }
         });
         assert!(path.exists())

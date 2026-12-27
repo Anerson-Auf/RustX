@@ -159,24 +159,23 @@ pub(crate) struct Content {
 impl Content {
     pub fn new(source: Source<'_>) -> Result<Self> {
         match source {
-            Source::Text(s) => {
+            Source::Text(s, alias) => {
                 ensure!(
                     s.len() <= 8 << 20,
                     tr!("Text exceeds 8 MB", "Текст больше 8 МБ")
                 );
                 Ok(Self {
-                    name: format!("{}.txt", Uuid::new_v4().simple()),
+                    name: alias
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("{}.txt", Uuid::new_v4().simple())),
                     mime: "text/plain",
                     len: s.len() as u64,
                     reader: Box::new(Cursor::new(s.as_bytes().to_vec())),
                 })
             }
-            Source::File(path) => {
+            Source::File(path, _) => {
                 let file = File::open(path)?;
-                let name = path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .context(tr!("Invalid file name", "Неверное имя файла"))?;
+                let name = source.name()?;
                 Ok(Self {
                     name: name.into(),
                     mime: mime(path),
@@ -508,7 +507,7 @@ mod tests {
             let p = Profile(
                 json!({"RustXService":service.name(),"AccessToken":"example","Folder":"screens","FolderID":"demoID!123","Endpoint":"https://other.invalid"}),
             );
-            let mut file = Content::new(Source::Text("sample")).unwrap();
+            let mut file = Content::new(Source::Text("sample", None)).unwrap();
             if service != Service::Gist {
                 file.mime = "image/png";
                 file.name = "тест #50.png".into();
@@ -554,7 +553,7 @@ mod tests {
                 .request(
                     &Client::new(),
                     &p,
-                    Content::new(Source::Text("example")).unwrap()
+                    Content::new(Source::Text("example", None)).unwrap()
                 )
                 .is_err()
         );

@@ -832,7 +832,8 @@ impl Shell {
                             }
                         }
                         for entry in &mut s.inbox.entries {
-                            shift(&mut entry.item.server)
+                            shift(&mut entry.item.server);
+                            shift(&mut entry.item.text_server)
                         }
                         s.config.pause_folders();
                         s.refresh_folders(cx);

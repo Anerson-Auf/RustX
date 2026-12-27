@@ -253,6 +253,7 @@ pub struct Config {
     pub copy: bool,
     pub copy_url: bool,
     pub clipboard_url: crate::download::ClipboardUrl,
+    pub files: crate::file_rules::Rules,
     pub watches: Vec<crate::watch::Rule>,
     pub after: crate::links::Policy,
     pub link_templates: std::sync::Arc<Vec<crate::links::Format>>,
@@ -297,6 +298,7 @@ impl Default for Config {
             copy: true,
             copy_url: true,
             clipboard_url: Default::default(),
+            files: Default::default(),
             watches: Vec::new(),
             after: Default::default(),
             link_templates: Default::default(),
@@ -375,7 +377,7 @@ struct Destinations {
     s3: Option<usize>,
 }
 impl Destinations {
-    fn resolve(&self, v: &Value, t: &Value, kind: &str) -> Option<usize> {
+    fn resolve(&self, v: &Value, t: &Value, overrides: &Value, kind: &str) -> Option<usize> {
         let pick = |list: &[Option<usize>], key: &str| {
             let index = match v.get(key) {
                 Some(i) => usize::try_from(i.as_u64()?).ok()?,
@@ -397,9 +399,19 @@ impl Destinations {
             "CustomTextUploader" => "Text",
             _ => kind,
         };
-        let custom = pick(&self.custom, &format!("Custom{selection}UploaderSelected"));
-        let ftp = pick(&self.ftp, &format!("FTPSelected{kind}"));
+        let custom = if overrides["OverrideCustomUploader"] == true {
+            Self::override_index(&self.custom, &overrides["CustomUploaderIndex"])
+        } else {
+            pick(&self.custom, &format!("Custom{selection}UploaderSelected"))
+        };
+        let ftp = if overrides["OverrideFTP"] == true {
+            Self::override_index(&self.ftp, &overrides["FTPIndex"])
+        } else {
+            pick(&self.ftp, &format!("FTPSelected{kind}"))
+        };
         match request {
+            "" if overrides["OverrideCustomUploader"] == true => custom,
+            "" if overrides["OverrideFTP"] == true => ftp,
             "FTP" => ftp,
             "AmazonS3" => self.s3,
             "CustomImageUploader" | "CustomTextUploader" | "CustomFileUploader" => custom,
@@ -409,16 +421,28 @@ impl Destinations {
             _ => self.cloud.get(request).copied(),
         }
     }
-    fn override_for(&self, task: &Value) -> Option<Option<usize>> {
-        let (list, key) = if task["OverrideCustomUploader"] == true {
-            (&self.custom, "CustomUploaderIndex")
-        } else if task["OverrideFTP"] == true {
-            (&self.ftp, "FTPIndex")
-        } else {
-            return Some(None);
-        };
-        let index = task[key].as_u64()? as usize;
-        list.get(index).copied().flatten().map(Some)
+    fn override_index(list: &[Option<usize>], index: &Value) -> Option<usize> {
+        list.get(usize::try_from(index.as_u64()?).ok()?)
+            .copied()
+            .flatten()
+    }
+    // Account overrides select an index within a provider. A mixed task may use
+    // FTP for files, a custom HTTP server for images and a cloud account for text.
+    fn routes(
+        &self,
+        accounts: Option<&Value>,
+        defaults: &Value,
+        task: &Value,
+    ) -> Option<[Option<usize>; 3]> {
+        let from_task = task["UseDefaultDestinations"] == false;
+        if !from_task && task["OverrideFTP"] != true && task["OverrideCustomUploader"] != true {
+            return None;
+        }
+        let source = if from_task { task } else { defaults };
+        Some(
+            ["Image", "File", "Text"]
+                .map(|kind| accounts.and_then(|v| self.resolve(v, source, task, kind))),
+        )
     }
 }
 fn clear_protected(p: &mut Profile, key: &str) {
@@ -626,9 +650,9 @@ impl Config {
                     let idx = self.add(account)?;
                     destinations.cloud.insert(service.name(), idx);
                 }
-                self.image = destinations.resolve(v, defaults, "Image");
-                self.file = destinations.resolve(v, defaults, "File");
-                self.text = destinations.resolve(v, defaults, "Text");
+                self.image = destinations.resolve(v, defaults, defaults, "Image");
+                self.file = destinations.resolve(v, defaults, defaults, "File");
+                self.text = destinations.resolve(v, defaults, defaults, "Text");
                 self.shortener = v
                     .get("CustomURLShortenerSelected")
                     .and_then(Value::as_u64)
@@ -674,7 +698,14 @@ impl Config {
                 continue;
             }
             if let Some(t) = v.get("DefaultTaskSettings") {
-                crate::watch::import(t, None, None, &mut self.watches, &mut skipped);
+                crate::watch::import(
+                    t,
+                    None,
+                    None,
+                    Default::default(),
+                    &mut self.watches,
+                    &mut skipped,
+                );
                 if let Some(list) = v["ClipboardContentFormats"].as_array() {
                     self.link_templates = crate::links::formats(list, &mut skipped);
                 }
@@ -699,15 +730,19 @@ impl Config {
                 let mut keys = vec![];
                 for item in h {
                     let t = &item["TaskSettings"];
+                    let routes = destinations.routes(accounts, defaults, t);
+                    let mut workflow = Workflow::import(t, false, &mut skipped);
                     if t["WatchFolderList"].is_array() {
-                        let server = destinations.override_for(t).flatten();
-                        let routes = (server.is_none() && t["UseDefaultDestinations"] == false)
-                            .then(|| {
-                                ["Image", "File", "Text"].map(|kind| {
-                                    accounts.and_then(|v| destinations.resolve(v, t, kind))
-                                })
-                            });
-                        crate::watch::import(t, server, routes, &mut self.watches, &mut skipped);
+                        let single =
+                            routes.and_then(|[a, b, c]| if a == b && b == c { a } else { None });
+                        crate::watch::import(
+                            t,
+                            single,
+                            routes.filter(|_| single.is_none()),
+                            workflow.files.clone(),
+                            &mut self.watches,
+                            &mut skipped,
+                        );
                     }
                     let Some(job) = crate::jobs::imported(t["Job"].as_str().unwrap_or("")) else {
                         skipped += 1;
@@ -722,46 +757,40 @@ impl Config {
                         skipped += 1;
                         continue;
                     }
-                    let Some(mut profile) = destinations.override_for(t) else {
-                        skipped += 1;
-                        continue;
-                    };
-                    let mut workflow = Workflow::import(t, false, &mut skipped);
+                    let mut profile = None;
                     if job == "ShortenURL" {
-                        if let Some(n) = profile
-                            && !self.profiles[n].shortens_urls()
-                        {
-                            skipped += 1;
-                            continue;
+                        if t["OverrideCustomUploader"] == true {
+                            profile = Destinations::override_index(
+                                &destinations.custom,
+                                &t["CustomUploaderIndex"],
+                            )
+                            .filter(|&n| self.profiles[n].shortens_urls());
+                            if profile.is_none() {
+                                skipped += 1;
+                                continue;
+                            }
                         }
-                    } else if job == "StopUploads" {
-                        profile = None;
-                    } else if t["UseDefaultDestinations"] == false
-                        && profile.is_none()
-                        && (crate::jobs::file_upload(job)
-                            || matches!(
-                                job,
-                                "ClipboardUpload" | "ClipboardUploadWithContentViewer"
-                            ))
+                    } else if job != "StopUploads"
+                        && let Some(routes) = routes
                     {
-                        let routes = ["Image", "File", "Text"]
-                            .map(|kind| accounts.and_then(|v| destinations.resolve(v, t, kind)));
-                        if crate::jobs::file_upload(job) && routes.iter().all(Option::is_none) {
-                            skipped += 1;
-                            continue;
-                        }
-                        workflow.clipboard_routes = Some(routes);
-                    } else if t["UseDefaultDestinations"] == false && profile.is_none() {
-                        let target = if crate::jobs::Recorder::from_job(job).is_some() {
-                            "File"
+                        if crate::jobs::file_upload(job)
+                            || matches!(job, "ClipboardUpload" | "ClipboardUploadWithContentViewer")
+                        {
+                            if crate::jobs::file_upload(job) && routes.iter().all(Option::is_none) {
+                                skipped += 1;
+                                continue;
+                            }
+                            workflow.clipboard_routes = Some(routes);
                         } else {
-                            "Image"
-                        };
-                        profile =
-                            accounts.and_then(|values| destinations.resolve(values, t, target));
-                        if profile.is_none() {
-                            workflow.upload = Some(false);
-                            skipped += 1;
+                            let video = crate::jobs::Recorder::from_job(job).is_some();
+                            profile = routes[usize::from(video)];
+                            if profile.is_none() {
+                                skipped += 1;
+                                if t["OverrideFTP"] == true || t["OverrideCustomUploader"] == true {
+                                    continue;
+                                }
+                                workflow.upload = Some(false);
+                            }
                         }
                     }
                     upload |= workflow.upload == Some(true);
@@ -1024,6 +1053,54 @@ mod tests {
             (Some(0), Some(0), Some(0))
         );
         assert_eq!(cfg.keys[2].job, "StopUploads");
+    }
+    #[test]
+    fn mixed_account_overrides_and_file_rules_apply_to_shortcuts_and_watches() {
+        let cfg = json!({"DefaultTaskSettings":{
+            "ImageDestination":"CustomImageUploader","FileDestination":"FTP","TextDestination":"Hastebin",
+            "AdvancedSettings":{"ImageExtensions":["svg"],"TextExtensions":["rs","ts"]},
+            "UploadSettings":{"NameFormatPattern":"shared","FileUploadUseNamePattern":true}
+        }});
+        let accounts = json!({"CustomUploadersList":[{"RequestURL":"https://a.invalid"},{"RequestURL":"https://b.invalid"}],
+            "HastebinCustomDomain":"https://text.invalid",
+            "FTPAccountList":[{"Host":"one.invalid","Protocol":"FTPS"},{"Host":"two.invalid","Protocol":"FTPS"}]});
+        let hotkeys = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"F6"},"TaskSettings":{"Job":"FolderUpload",
+                "OverrideCustomUploader":true,"CustomUploaderIndex":1,"OverrideFTP":true,"FTPIndex":1,
+                "UseDefaultUploadSettings":false,"UploadSettings":{"NameFormatPattern":"hidden"},
+                "UseDefaultAdvancedSettings":false,"AdvancedSettings":{"ImageExtensions":[]},
+                "WatchFolderList":[{"FolderPath":"D:/Watch"}]}},
+            {"HotkeyInfo":{"Hotkey":"F7"},"TaskSettings":{"Job":"FileUpload",
+                "UseDefaultAdvancedSettings":true,"AdvancedSettings":{"TextExtensions":[]},
+                "UseDefaultUploadSettings":true,"UploadSettings":{"NameFormatPattern":"unused"}}}
+        ]});
+        let (imported, _) = Config::default()
+            .merge(vec![hotkeys, cfg, accounts])
+            .unwrap();
+        let c: Config = serde_json::from_slice(&serde_json::to_vec(&imported).unwrap()).unwrap();
+        let plan = c.snapshot(Some(&c.keys[0]));
+        assert_eq!(plan.image, Some(1));
+        assert_eq!(plan.file, Some(3));
+        assert_eq!(plan.text, c.text);
+        assert_eq!(plan.profiles[plan.text.unwrap()].host(), "text.invalid");
+        assert_eq!(plan.files.kind(Path::new("logo.svg")), "file");
+        assert_eq!(plan.files.kind(Path::new("draft.rs")), "text");
+        let other = c.snapshot(Some(&c.keys[1]));
+        assert_eq!(other.files.kind(Path::new("logo.SVG")), "img");
+        assert_eq!(other.files.kind(Path::new("draft.rs")), "text");
+        assert_eq!(
+            other.files.remote(Path::new("private.rs")).as_deref(),
+            Some("shared.rs")
+        );
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("private.rs");
+        std::fs::write(&path, "sample").unwrap();
+        let stamp = crate::batch::Stamp::from(&path.metadata().unwrap());
+        let item = c.watches[0].item(&c, path, stamp);
+        assert_eq!(item.server, plan.text);
+        assert!(item.as_text(&c));
+        assert_eq!(item.remote.as_deref(), Some("hidden.rs"));
+        assert!(!c.watches[0].enabled);
     }
     #[test]
     fn import_folders_without_starting_background_transfers() {

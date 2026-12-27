@@ -14,12 +14,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub fn output(dir: &Path, ext: &str) -> Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    Ok(dir.join(format!(
-        "RustX_{}.{ext}",
-        chrono::Local::now().format("%Y-%m-%d_%H-%M-%S%.3f")
-    )))
+pub fn output(cfg: &Config, ext: &str, dimensions: Option<(u32, u32)>) -> Result<PathBuf> {
+    fs::create_dir_all(&cfg.folder)?;
+    let stem = cfg.files.stem(dimensions);
+    let mut path = cfg.folder.join(format!("{stem}.{ext}"));
+    // Keep the no-clobber check at publication even after choosing an available name.
+    if path.try_exists()? {
+        path = cfg
+            .folder
+            .join(format!("{stem}-{}.{ext}", uuid::Uuid::new_v4().simple()));
+    }
+    Ok(path)
 }
 pub fn capture_frame(area: Option<Rect>, cursor: bool, delay: u32) -> Result<image::RgbImage> {
     thread::sleep(Duration::from_millis(170 + delay as u64 * 1000));
@@ -105,7 +110,7 @@ pub fn save_alpha(mut img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
     write_png(img, cfg)
 }
 fn write_png(img: image::RgbaImage, cfg: &Config) -> Result<PathBuf> {
-    let path = output(&cfg.folder, "png")?;
+    let path = output(cfg, "png", Some(img.dimensions()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(&cfg.folder)?;
     let mut writer = BufWriter::new(tmp.as_file_mut());
     img.write_to(&mut writer, image::ImageFormat::Png)?;
@@ -121,7 +126,7 @@ pub fn save(frame: image::RgbImage, cfg: &Config) -> Result<PathBuf> {
         "BMP" => "bmp",
         _ => "png",
     };
-    let path = output(&cfg.folder, ext)?;
+    let path = output(cfg, ext, Some(frame.dimensions()))?;
     let mut tmp = tempfile::NamedTempFile::new_in(&cfg.folder)?;
     let mut buf = BufWriter::new(tmp.as_file_mut());
     if ext == "jpg" {

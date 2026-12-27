@@ -9,6 +9,7 @@ mod download;
 mod editor;
 mod effects;
 mod file_clipboard;
+mod file_rules;
 mod history;
 mod hosted;
 mod jobs;
@@ -1248,9 +1249,7 @@ impl Shell {
         plan: Arc<Config>,
         cx: &mut Cx,
     ) {
-        let name = chrono::Local::now()
-            .format("RustX_%Y-%m-%d_%H-%M-%S.png")
-            .to_string();
+        let name = format!("{}.png", plan.files.stem(None));
         let start = if plan.folder.is_dir() {
             plan.folder.clone()
         } else {
@@ -1363,12 +1362,21 @@ impl Shell {
             return;
         }
         let dest = plan.checked_destination(&self.config, video);
-        self.upload_with(path, dest, plan, cx)
+        let remote = plan.files.clean_name(&path);
+        self.upload_with(path, dest, plan, remote, cx)
     }
     fn upload(&mut self, path: PathBuf, dest: Option<usize>, cx: &mut Cx) {
-        self.upload_with(path, dest, self.config.snapshot(None), cx)
+        let remote = self.config.files.remote(&path);
+        self.upload_with(path, dest, self.config.snapshot(None), remote, cx)
     }
-    fn upload_with(&mut self, path: PathBuf, dest: Option<usize>, plan: Arc<Config>, cx: &mut Cx) {
+    fn upload_with(
+        &mut self,
+        path: PathBuf,
+        dest: Option<usize>,
+        plan: Arc<Config>,
+        remote: Option<String>,
+        cx: &mut Cx,
+    ) {
         let Some(profile) = dest.and_then(|i| self.config.profiles.get(i)).cloned() else {
             self.page = Page::Servers;
             self.fail(
@@ -1385,7 +1393,7 @@ impl Shell {
         self.run(
             tr!("Uploading…", "Отправляю…"),
             cx,
-            move || session.send(&profile, upload::Source::File(&path)),
+            move || session.send(&profile, upload::Source::File(&path, remote.as_deref())),
             move |s, uploaded, cx| s.uploaded(uploaded, task, cx),
         )
     }

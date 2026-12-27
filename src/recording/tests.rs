@@ -1,4 +1,16 @@
 use super::*;
+use std::path::Path;
+fn parts_for(folder: &Path, gif: bool) -> Parts {
+    Parts::new(
+        &Config {
+            folder: folder.into(),
+            ..Default::default()
+        },
+        gif,
+        (120, 80),
+    )
+    .unwrap()
+}
 
 #[test]
 fn discard_is_explicit_and_never_queued_twice() {
@@ -23,7 +35,7 @@ fn discard_is_explicit_and_never_queued_twice() {
 #[test]
 fn filename_collision_keeps_both_files_and_cleanup_is_scoped() {
     let dir = tempfile::tempdir().unwrap();
-    let mut parts = Parts::new(dir.path(), false).unwrap();
+    let mut parts = parts_for(dir.path(), false);
     let source = parts.dir.join(parts.name(0));
     fs::write(&source, b"part").unwrap();
     fs::write(&parts.output, b"existing").unwrap();
@@ -101,7 +113,7 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
         (true, false, Action::Save),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let mut parts = Parts::new(dir.path(), gif).unwrap();
+        let mut parts = parts_for(dir.path(), gif);
         let (tx, rx) = mpsc::sync_channel(1);
         let (events, stream) = async_channel::bounded(4);
         let handle = thread::spawn(move || {

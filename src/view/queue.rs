@@ -161,6 +161,35 @@ impl Queue {
             ));
         }
         if !self.active && left > 0 {
+            let label = tr!("Random names", "Случайные имена");
+            let active = self.masking();
+            let toggle = |s: &mut Shell, cx: &mut Cx| {
+                if let Some(q) = &mut s.batch {
+                    q.toggle_names();
+                    let msg = if q.masking() {
+                        tr!(
+                            "Random names for pending files only",
+                            "Случайные имена для оставшихся файлов"
+                        )
+                    } else {
+                        tr!("Restored the previous names", "Возвращены прежние имена")
+                    };
+                    s.message(msg, cx)
+                }
+            };
+            if compact {
+                footer = footer.child(tool(cx, "random-names", label, I::EyeOff, toggle).when(
+                    active,
+                    |b| {
+                        b.bg(rgb(0x3c271d))
+                            .text_color(rgb(ORANGE))
+                            .child(icon(I::Check))
+                            .w(px(58.))
+                    },
+                ));
+            } else {
+                footer = footer.child(chip(cx, "random-names", label, active, toggle));
+            }
             if !self
                 .plan
                 .profiles
@@ -261,7 +290,10 @@ impl Queue {
                     ""
                 },
                 size_label(f.stamp.size),
-                source.unwrap_or_else(|| f.path.parent().unwrap_or(&f.path).display().to_string())
+                f.outgoing()
+                    .map(|n| format!("→ {n}"))
+                    .or(source)
+                    .unwrap_or_else(|| f.path.parent().unwrap_or(&f.path).display().to_string())
             ),
         };
         let glyph = match &f.state {

@@ -551,7 +551,7 @@ mod tests {
             )
             .unwrap()
         });
-        let result = send(&p, Source::Text(payload)).unwrap();
+        let result = send(&p, Source::Text(payload, None)).unwrap();
         assert_eq!(result.url, "https://demo.invalid/p");
         server.join().unwrap();
     }

@@ -66,7 +66,7 @@ impl Clip {
             Format::Gif => "gif",
             Format::Frame => "png",
         };
-        let output = media::output(&cfg.folder, ext)?;
+        let output = media::output(cfg, ext, None)?;
         let input = input.canonicalize()?;
         ensure!(
             input.is_file(),

@@ -52,13 +52,15 @@ fn webdav_upload_is_private_unless_sharing_is_on() {
         }
         let server = mock(socket, replies);
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a #1.png");
+        let path = dir.path().join("private.png");
         std::fs::write(&path, "image data").unwrap();
         let p = Profile(
             json!({"RustXService":"OwnCloud","Server":format!("{base}/nextcloud"),"Username":"a@b","Password":"dummy","Folder":"/test folder/","Share":share,"Direct":true,"ExpireDays":7}),
         );
-        let sent = upload::send(&p, Source::File(&path)).unwrap();
+        let sent = upload::send(&p, Source::File(&path, Some("a #1.png"))).unwrap();
+        assert_eq!(sent.related.remote.as_deref(), Some("a #1.png"));
         let requests = server.join().unwrap();
+        assert!(requests.iter().all(|r| !r.contains("private.png")));
         let target = "/nextcloud/remote.php/dav/files/a@b/test%20folder/a%20%231.png";
         assert!(requests[0].starts_with(&format!("PUT {target} ")));
         assert!(requests[0].ends_with("image data"));
@@ -101,7 +103,7 @@ fn seafile_uses_returned_name_and_sends_token_only_to_api() {
         json!({"RustXService":"Seafile","Server":format!("{base}/cloud/api2/"),"Library":"library-1","Folder":"/files",
         "Token":"dummy","Share":true,"Direct":true,"ExpireDays":5,"SharePassword":"example"}),
     );
-    let result = upload::send(&p, Source::Text("sample body")).unwrap();
+    let result = upload::send(&p, Source::Text("sample body", None)).unwrap();
     let requests = server.join().unwrap();
     assert!(requests[0].starts_with("GET /cloud/api2/repos/library-1/upload-link/?p=%2Ffiles "));
     assert!(requests[0].contains("Token dummy"));
@@ -122,7 +124,7 @@ fn rejects_cross_origin_seafile_uploads_and_missing_share_password() {
     let mut profile = Profile(
         json!({"RustXService":"Seafile","Server":base,"Token":"dummy","Library":"abc","Share":true,"RequirePassword":true}),
     );
-    let try_upload = |p: &Profile| upload::send(p, Source::Text("private"));
+    let try_upload = |p: &Profile| upload::send(p, Source::Text("private", None));
     assert!(try_upload(&profile).is_err());
     profile.0["SharePassword"] = "example".into();
     assert!(try_upload(&profile).is_err());
@@ -146,13 +148,13 @@ fn pomf_chevereto_and_hastebin_use_distinct_wire_formats() {
         json!({"RustXService":"Pomf","Server":format!("{base}/upload.php"),"ResultURL":"https://cdn.example.org/img"}),
     );
     assert_eq!(
-        upload::send(&pomf, Source::File(&path)).unwrap().url,
+        upload::send(&pomf, Source::File(&path, None)).unwrap().url,
         "https://cdn.example.org/img/key.png"
     );
     let chevereto = Profile(
         json!({"RustXService":"Chevereto","Server":format!("{base}/api/1/upload"),"APIKey":"dummy","Direct":false}),
     );
-    let sent = upload::send(&chevereto, Source::File(&path)).unwrap();
+    let sent = upload::send(&chevereto, Source::File(&path, None)).unwrap();
     assert_eq!(sent.url, "https://images.example.org/p");
     assert_eq!(
         sent.related.thumbnail.as_deref(),
@@ -160,7 +162,9 @@ fn pomf_chevereto_and_hastebin_use_distinct_wire_formats() {
     );
     let haste = Profile(json!({"RustXService":"Hastebin","Server":base,"Syntax":"rs"}));
     assert_eq!(
-        upload::send(&haste, Source::Text("plain")).unwrap().url,
+        upload::send(&haste, Source::Text("plain", None))
+            .unwrap()
+            .url,
         format!("{base}/abc.rs")
     );
     let requests = server.join().unwrap();

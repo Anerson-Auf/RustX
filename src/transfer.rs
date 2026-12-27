@@ -7,7 +7,6 @@ use anyhow::{Result, ensure};
 use gpui_kit::{App, ClipboardEntry, ClipboardItem, RenderImage};
 use std::{
     io::{Cursor, Write},
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -76,7 +75,7 @@ impl Content {
         }
     }
 
-    fn send(self, session: upload::Session, p: &Profile, dir: PathBuf) -> Result<upload::Uploaded> {
+    fn send(self, session: upload::Session, p: &Profile, cfg: &Config) -> Result<upload::Uploaded> {
         use upload::Source;
         match self {
             Self::Link(url) => Ok(upload::Uploaded {
@@ -86,16 +85,25 @@ impl Content {
                 },
                 url,
             }),
-            Self::Text(body) => session.send(p, Source::Text(&body)),
-            Self::Picture { png, .. } => {
-                std::fs::create_dir_all(&dir)?;
+            Self::Text(body) => {
+                let name = cfg.files.remote(std::path::Path::new("text.txt"));
+                session.send(p, Source::Text(&body, name.as_deref()))
+            }
+            Self::Picture {
+                png, width, height, ..
+            } => {
+                let dir = &cfg.folder;
+                std::fs::create_dir_all(dir)?;
                 let mut file = tempfile::Builder::new()
                     .prefix("RustX-")
                     .suffix(".png")
                     .tempfile_in(dir)?;
                 file.write_all(&png)?;
                 drop(png);
-                session.send(p, Source::File(file.path()))
+                let name = cfg
+                    .files
+                    .sanitize(format!("{}.png", cfg.files.stem(Some((width, height)))));
+                session.send(p, Source::File(file.path(), Some(&name)))
             }
         }
     }
@@ -250,11 +258,7 @@ impl Shell {
         self.run(
             tr!("Sending…", "Отправляю…"),
             cx,
-            move || {
-                review
-                    .content
-                    .send(session, &profile, review.plan.folder.clone())
-            },
+            move || review.content.send(session, &profile, &review.plan),
             move |s, uploaded, cx| s.uploaded(uploaded, task, cx),
         )
     }
@@ -319,7 +323,10 @@ mod tests {
                 .send(
                     upload::Session::default(),
                     &Profile::default(),
-                    dir.path().to_owned()
+                    &Config {
+                        folder: dir.path().to_owned(),
+                        ..Default::default()
+                    }
                 )
                 .is_err()
         );

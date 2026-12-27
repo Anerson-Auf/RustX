@@ -12,8 +12,18 @@ use std::{io::Read, path::Path, time::Duration};
 
 #[derive(Clone, Copy)]
 pub enum Source<'a> {
-    File(&'a Path),
-    Text(&'a str),
+    File(&'a Path, Option<&'a str>),
+    Text(&'a str, Option<&'a str>),
+}
+impl<'a> Source<'a> {
+    pub fn name(self) -> Result<&'a str> {
+        match self {
+            Self::File(path, alias) => alias
+                .or_else(|| path.file_name()?.to_str())
+                .context(tr!("Invalid file name", "Неверное имя файла")),
+            Self::Text(_, name) => Ok(name.unwrap_or("text.txt")),
+        }
+    }
 }
 
 struct Reply<'a> {
@@ -109,6 +119,7 @@ impl RequestValues<'_> {
 #[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Related {
+    pub remote: Option<String>,
     pub short: Option<String>,
     pub thumbnail: Option<String>,
     pub deletion: Option<String>,
@@ -137,6 +148,7 @@ fn links(p: &Profile, values: &RequestValues<'_>, reply: &Reply<'_>) -> Result<U
     Ok(Uploaded {
         url: link(p, values, p.field("URL"), reply)?,
         related: Related {
+            remote: None,
             short: None,
             thumbnail: optional("ThumbnailURL"),
             deletion: optional("DeletionURL"),
@@ -293,7 +305,10 @@ impl Session {
             !p.only_shortens(),
             tr!("Choose an upload server", "Выберите сервер для загрузки")
         );
-        request(p, source, self)
+        let mut uploaded = request(p, source, self)?;
+        let (Source::File(_, alias) | Source::Text(_, alias)) = source;
+        uploaded.related.remote = alias.map(str::to_owned);
+        Ok(uploaded)
     }
     pub fn shorten(&self, p: &Profile, input: &str) -> Result<String> {
         check_url(input)?;
@@ -304,7 +319,7 @@ impl Session {
                 "Выберите сервис сокращения ссылок"
             )
         );
-        Ok(request(p, Source::Text(input), self)?.url)
+        Ok(request(p, Source::Text(input, None), self)?.url)
     }
 }
 #[cfg(test)]
@@ -366,13 +381,8 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
         )),
     };
     let (name, input) = match source {
-        Source::File(path) => (
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .context(tr!("Invalid file name", "Неверное имя файла"))?,
-            "",
-        ),
-        Source::Text(s) => ("text.txt", s),
+        Source::File(..) => (source.name()?, ""),
+        Source::Text(s, _) => (source.name()?, s),
     };
     ensure!(
         input.len() <= LIMIT,
@@ -427,27 +437,27 @@ fn request(p: &Profile, source: Source<'_>, session: &Session) -> Result<Uploade
             for (k, v) in values.params(p, "Arguments")? {
                 form = form.text(k, v)
             }
-            if let Source::File(path) = source {
+            if let Source::File(path, _) = source {
                 let key = p.field("FileFormName");
-                form = form.file(
+                form = form.part(
                     if key.is_empty() {
                         "file".to_owned()
                     } else {
                         key.to_owned()
                     },
-                    path,
-                )?;
+                    multipart::Part::file(path)?.file_name(name.to_string()),
+                );
             }
             req.multipart(form)
         }
-        ("binary", Source::File(path)) => req.body(std::fs::File::open(path)?),
-        ("formurlencoded", Source::Text(_)) => req.form(&values.params(p, "Arguments")?),
-        ("none", Source::Text(_)) => req,
-        ("xml", Source::Text(_)) => {
+        ("binary", Source::File(path, _)) => req.body(std::fs::File::open(path)?),
+        ("formurlencoded", Source::Text(..)) => req.form(&values.params(p, "Arguments")?),
+        ("none", Source::Text(..)) => req,
+        ("xml", Source::Text(..)) => {
             let raw = expressions::expand(&values, None, p.field("Data"), Format::Xml)?;
             req.body(raw)
         }
-        ("json", Source::Text(_)) => {
+        ("json", Source::Text(..)) => {
             let raw = expressions::expand(&values, None, p.field("Data"), Format::Json)?;
             serde_json::from_str::<serde::de::IgnoredAny>(&raw)
                 .context(tr!("Invalid JSON body", "Некорректный JSON запроса"))?;
@@ -612,7 +622,7 @@ mod tests {
         ] {
             assert!(shorten(&p, input).is_err());
         }
-        assert!(send(&p, Source::Text("example")).is_err());
+        assert!(send(&p, Source::Text("example", None)).is_err());
         let server =
             std::thread::spawn(move || {
                 let (mut stream, _) = socket.accept().unwrap();
@@ -656,7 +666,8 @@ mod tests {
         let session = Session {
             questions: Some(sender),
         };
-        let worker = std::thread::spawn(move || session.send(&profile, Source::Text("sample")));
+        let worker =
+            std::thread::spawn(move || session.send(&profile, Source::Text("sample", None)));
         let question = rx.recv_blocking().unwrap();
         assert_eq!(question.args, ["Folder", "inbox"]);
         assert!(!question.after_send && !question.select);
@@ -704,7 +715,7 @@ mod tests {
     fn multipart_loopback() {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
         let p = Profile(
-            json!({"RequestURL":format!("http://{}/upload",socket.local_addr().unwrap()),"Headers":{"Authorization":"demo"},"Parameters":{"q":"one"},"Arguments":{"dir":"shots"},"FileFormName":"shot","URL":"{json:url}"}),
+            json!({"RequestURL":format!("http://{}/upload",socket.local_addr().unwrap()),"Headers":{"Authorization":"demo"},"Parameters":{"q":"one","alias":"{filename}"},"Arguments":{"dir":"shots"},"FileFormName":"shot","URL":"{json:url}"}),
         );
         let handle = std::thread::spawn(move || {
             let (mut client, _) = socket.accept().unwrap();
@@ -719,7 +730,10 @@ mod tests {
                 text.push_str(std::str::from_utf8(&chunk[..n]).unwrap());
             }
             for item in [
-                "POST /upload?q=one",
+                "POST /upload?",
+                "q=one",
+                "alias=public.png",
+                "filename=\"public.png\"",
                 "authorization: demo",
                 "name=\"shot\"",
                 "shots",
@@ -731,7 +745,9 @@ mod tests {
         let mut temp = tempfile::NamedTempFile::new().unwrap();
         temp.write_all(b"pixels").unwrap();
         assert_eq!(
-            send(&p, Source::File(temp.path())).unwrap().url,
+            send(&p, Source::File(temp.path(), Some("public.png")))
+                .unwrap()
+                .url,
             "https://example.org/img"
         );
         handle.join().unwrap();

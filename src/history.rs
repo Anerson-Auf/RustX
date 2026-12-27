@@ -96,6 +96,7 @@ impl Item {
             url,
             when,
             related: crate::upload::Related {
+                remote: None,
                 short: self.short.filter(valid),
                 thumbnail: self.thumbnail.filter(valid),
                 deletion: None,

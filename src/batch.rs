@@ -85,6 +85,10 @@ pub enum State {
     Failed(String),
 }
 pub struct Item {
+    kind: &'static str,
+    pub text_server: Option<usize>,
+    pub remote: Option<String>,
+    masked: Option<String>,
     pub download: Option<crate::download::Download>,
     pub path: PathBuf,
     pub stamp: Stamp,
@@ -95,22 +99,43 @@ impl Item {
     pub fn pending(&self) -> bool {
         matches!(self.state, State::Ready | State::Failed(_))
     }
+    pub fn new(
+        path: PathBuf,
+        stamp: Stamp,
+        download: Option<crate::download::Download>,
+        cfg: &Config,
+        files: &crate::file_rules::Rules,
+        routes: Option<[Option<usize>; 3]>,
+        server: Option<usize>,
+    ) -> Self {
+        let [image, file, text] = routes.unwrap_or([cfg.image, cfg.file, cfg.text]);
+        let kind = files.kind(&path);
+        let route = match kind {
+            "img" => image.or(file),
+            "text" => text.or(file),
+            _ => file,
+        };
+        let mut item = Self {
+            kind,
+            remote: files.remote(&path),
+            masked: None,
+            path,
+            stamp,
+            download,
+            state: State::Ready,
+            server: None,
+            text_server: text.filter(|_| text != file && server.is_none()),
+        };
+        item.server = server
+            .or(route)
+            .filter(|&i| cfg.profiles.get(i).is_some_and(|p| item.compatible(p)));
+        item
+    }
     pub fn kind(&self) -> &'static str {
-        if picture(&self.path) {
-            "img"
-        } else if matches!(
-            self.path
-                .extension()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .as_str(),
-            "txt" | "md" | "log" | "csv"
-        ) {
-            "text"
-        } else {
-            "file"
-        }
+        self.kind
+    }
+    pub fn outgoing(&self) -> Option<&str> {
+        self.masked.as_deref().or(self.remote.as_deref())
     }
     pub fn compatible(&self, profile: &Profile) -> bool {
         profile.supports(self.kind()) || profile.supports("file")
@@ -121,9 +146,7 @@ impl Item {
                 .server
                 .and_then(|n| plan.profiles.get(n))
                 .is_some_and(|p| {
-                    p.supports("text")
-                        && (!p.supports("file")
-                            || (self.server == plan.text && self.server != plan.file))
+                    p.supports("text") && (!p.supports("file") || self.server == self.text_server)
                 })
     }
 }
@@ -196,25 +219,15 @@ impl Queue {
         meta: &Metadata,
         download: Option<crate::download::Download>,
     ) {
-        let mut item = Item {
-            download,
+        self.items.push(Item::new(
             path,
-            stamp: Stamp::from(meta),
-            server: None,
-            state: State::Ready,
-        };
-        let route = match item.kind() {
-            "img" => self.plan.image,
-            "text" => self.plan.text,
-            _ => None,
-        };
-        item.server = route.or(self.plan.file).filter(|&i| {
-            self.plan
-                .profiles
-                .get(i)
-                .is_some_and(|p| item.compatible(p))
-        });
-        self.items.push(item)
+            Stamp::from(meta),
+            download,
+            &self.plan,
+            &self.plan.files,
+            None,
+            None,
+        ))
     }
     fn scan(plan: Arc<Config>, paths: Vec<PathBuf>) -> Result<Self> {
         let mut queue = Self::new(plan);
@@ -312,6 +325,27 @@ impl Queue {
             }
         }
     }
+    pub fn masking(&self) -> bool {
+        self.items.iter().any(|i| i.pending() && i.masked.is_some())
+    }
+    pub fn toggle_names(&mut self) {
+        if self.active {
+            return;
+        }
+        let mask = !self.masking();
+        let random = crate::file_rules::Rules {
+            rename: Some(true),
+            pattern: Some("%ra{16}".into()),
+            ..Default::default()
+        };
+        for item in self.items.iter_mut().filter(|i| i.pending()) {
+            item.masked = if mask {
+                random.remote(&item.path)
+            } else {
+                None
+            };
+        }
+    }
     fn validate(&self, current: &Config) -> Result<()> {
         let mut names = HashSet::new();
         for item in &self.items {
@@ -327,16 +361,15 @@ impl Queue {
                 );
             }
             let name = item
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
+                .outgoing()
+                .map(std::borrow::Cow::Borrowed)
+                .unwrap_or_else(|| item.path.file_name().unwrap_or_default().to_string_lossy())
                 .to_lowercase();
             ensure!(
                 names.insert((item.server, name)),
                 tr!(
-                    "Duplicate filename on one server. Rename or remove one file",
-                    "Имена совпадают на одном сервере. Переименуйте файл или уберите его из списка"
+                    "Duplicate filename. Choose Random names or remove one file",
+                    "Имена совпадают. Включите «Случайные имена» или уберите один файл"
                 )
             );
         }
@@ -368,6 +401,7 @@ pub(crate) fn send(
     path: &Path,
     stamp: Stamp,
     as_text: bool,
+    remote: Option<&str>,
     profile: &Profile,
     session: upload::Session,
 ) -> Result<upload::Uploaded> {
@@ -391,9 +425,9 @@ pub(crate) fn send(
             "Choose a file server for non-UTF-8 text",
             "Для текста не в UTF-8 выберите файловый сервер"
         ))?;
-        return session.send(profile, upload::Source::Text(&body));
+        return session.send(profile, upload::Source::Text(&body, remote));
     }
-    session.send(profile, upload::Source::File(path))
+    session.send(profile, upload::Source::File(path, remote))
 }
 
 pub const PAGE: usize = 8;
@@ -535,6 +569,7 @@ impl Shell {
         q.page = i / PAGE;
         let f = &q.items[i];
         let stamp = f.stamp;
+        let remote = f.outgoing().map(str::to_owned);
         let as_text = f.as_text(&q.plan);
         let path = f.path.clone();
         let profile = q.plan.profiles[f.server.unwrap()].clone();
@@ -544,7 +579,16 @@ impl Shell {
         self.run(
             &tr_format!("Uploading {} of {count}", "Отправка {} из {count}", i + 1),
             cx,
-            move || Ok(send(&path, stamp, as_text, &profile, session)),
+            move || {
+                Ok(send(
+                    &path,
+                    stamp,
+                    as_text,
+                    remote.as_deref(),
+                    &profile,
+                    session,
+                ))
+            },
             move |s, result, cx| {
                 let Some(q) = &mut s.batch else { return };
                 let item = &mut q.items[i];
@@ -602,6 +646,10 @@ impl Queue {
                 State::Failed(tr!("Server did not respond", "Сервер не ответил").into())
             };
             q.items.push(Item {
+                kind: q.plan.files.kind(Path::new(&path)),
+                remote: (i == 0).then(|| "s9Kam8tM4p.png".into()),
+                masked: None,
+                text_server: None,
                 download: None,
                 path: path.into(),
                 stamp: Stamp {
@@ -683,6 +731,38 @@ mod tests {
         assert!(q.validate(&cfg).is_err());
         q.cycle(Some(index));
         assert_eq!(q.items[index].server, Some(0));
+    }
+    #[test]
+    fn remote_alias_is_stable_on_retry_and_duplicate_checks_use_the_alias() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("private #1.svg");
+        fs::write(&input, "original").unwrap();
+        fs::write(dir.path().join("another.svg"), "other").unwrap();
+        let mut cfg = plan();
+        cfg.image = Some(1);
+        cfg.files.images = Some(crate::file_rules::extensions("svg").unwrap());
+        cfg.files.rename = Some(true);
+        cfg.files.replace = Some(true);
+        cfg.files.pattern = Some("public #1".into());
+        let mut q = Queue::scan(cfg.snapshot(None), vec![dir.path().into()]).unwrap();
+        assert!(q.validate(&cfg).is_err());
+        assert_eq!(q.items[1].remote.as_deref(), Some("public__1.svg"));
+        assert_eq!(q.items[1].server, Some(1));
+        q.toggle_names();
+        assert!(q.masking());
+        assert_ne!(q.items[1].outgoing(), q.items[0].outgoing());
+        assert!(q.items[1].outgoing().unwrap().ends_with(".svg"));
+        q.validate(&cfg).unwrap();
+        q.toggle_names();
+        assert!(!q.masking());
+        assert_eq!(q.items[1].outgoing(), Some("public__1.svg"));
+        q.items.remove(0);
+        q.validate(&cfg).unwrap();
+        q.items[0].state = State::Failed("offline".into());
+        q.start();
+        assert_eq!(q.items[0].remote.as_deref(), Some("public__1.svg"));
+        assert_eq!(fs::read(&input).unwrap(), b"original");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 2);
     }
     #[test]
     fn by_type_keeps_the_file_route_when_sending_original_bytes() {
@@ -769,7 +849,7 @@ mod tests {
         let p = Profile(
             json!({"RequestURL":format!("http://{}/upload",socket.local_addr().unwrap()),"Body":"Binary"}),
         );
-        assert!(send(&path, old, false, &p, Default::default()).is_err());
+        assert!(send(&path, old, false, None, &p, Default::default()).is_err());
         let handle = std::thread::spawn(move || {
             for body in ["https://example.org/out", "no url"] {
                 let (mut client, _) = socket.accept().unwrap();
@@ -790,6 +870,7 @@ mod tests {
             &path,
             Stamp::from(&accessible(&path).unwrap()),
             false,
+            None,
             &p,
             Default::default(),
         )
@@ -799,6 +880,7 @@ mod tests {
             &path,
             Stamp::from(&accessible(&path).unwrap()),
             false,
+            None,
             &p,
             Default::default(),
         )

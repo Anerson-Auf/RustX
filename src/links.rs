@@ -184,8 +184,8 @@ fn expand(template: &str, link: Option<&Link>) -> Option<String> {
                     "result" => l.best(),
                     "shorturl" => l.short.as_deref()?,
                     "thumbnailurl" => l.thumb.as_deref()?,
-                    "filename" => l.path.as_ref()?.file_name()?.to_str()?,
-                    "filenamenoext" => l.path.as_ref()?.file_stem()?.to_str()?,
+                    "filename" => l.name_path()?.file_name()?.to_str()?,
+                    "filenamenoext" => l.name_path()?.file_stem()?.to_str()?,
                     "uploadtime" => {
                         elapsed = l.elapsed?.to_string();
                         &elapsed
@@ -236,6 +236,7 @@ pub fn presets() -> [(&'static str, &'static str, &'static str); 15] {
 
 #[derive(Clone, Default)]
 pub struct Link {
+    pub remote: Option<String>,
     pub time: chrono::DateTime<chrono::Local>,
     pub url: String,
     pub short: Option<String>,
@@ -252,11 +253,18 @@ impl From<&Entry> for Link {
             short: e.related.short.clone(),
             thumb: e.related.thumbnail.clone(),
             path: Some(e.path.clone()),
+            remote: e.related.remote.clone(),
             ..Default::default()
         }
     }
 }
 impl Link {
+    fn name_path(&self) -> Option<&std::path::Path> {
+        self.remote
+            .as_deref()
+            .map(std::path::Path::new)
+            .or(self.path.as_deref())
+    }
     pub fn best(&self) -> &str {
         self.short.as_deref().unwrap_or(&self.url)
     }
@@ -274,6 +282,7 @@ impl Link {
             short: Some("https://s.example.org/k7p".into()),
             thumb: Some("https://images.example.org/thumb/launch.png".into()),
             path: Some("Launch.png".into()),
+            remote: None,
             elapsed: Some(284),
             issue: false,
         }
@@ -335,6 +344,7 @@ impl Shell {
             short: uploaded.related.short,
             thumb: uploaded.related.thumbnail,
             path: task.path,
+            remote: uploaded.related.remote,
             elapsed: Some(task.started.elapsed().as_millis() as u64),
             issue: false,
         };
@@ -375,6 +385,7 @@ impl Shell {
         {
             row.url = Some(link.url.clone());
             row.related = upload::Related {
+                remote: link.remote.clone(),
                 thumbnail: link.thumb.clone(),
                 short: link.short.clone(),
                 deletion,
@@ -514,6 +525,23 @@ mod tests {
         assert_eq!(Sheet::new(Arc::new(link), &policy).template, DEFAULT);
     }
 
+    #[test]
+    fn templates_do_not_disclose_the_local_name_after_a_rename() {
+        let mut link = Link {
+            path: Some("D:/Work/private.png".into()),
+            remote: Some("public.png".into()),
+            ..Link::sample()
+        };
+        assert_eq!(
+            link.format("$filename $filenamenoext $url").unwrap(),
+            format!("public.png public {}", link.url)
+        );
+        link.remote = None;
+        assert_eq!(
+            link.format("$filename $result").unwrap(),
+            format!("private.png {}", link.best())
+        );
+    }
     #[test]
     fn bounded_public_values_only() {
         for fmt in [

@@ -24,6 +24,7 @@ pub struct Rule {
     pub enabled: bool,
     pub automatic: bool,
     pub server: Option<usize>,
+    pub files: crate::file_rules::Rules,
     pub routes: Option<[Option<usize>; 3]>,
 }
 impl Rule {
@@ -76,16 +77,10 @@ impl Rule {
         let b = normalized(&other.folder);
         a == b || (self.recursive && b.starts_with(&a)) || (other.recursive && a.starts_with(&b))
     }
-    pub fn route(&self, cfg: &Config, item: &Item) -> Option<usize> {
-        let [image, file, text] = self.routes.unwrap_or([cfg.image, cfg.file, cfg.text]);
-        let default = match item.kind() {
-            "img" => image.or(file),
-            "text" => text.or(file),
-            _ => file,
-        };
-        self.server
-            .or(default)
-            .filter(|&i| cfg.profiles.get(i).is_some_and(|p| item.compatible(p)))
+    pub fn item(&self, cfg: &Config, path: PathBuf, stamp: Stamp) -> Item {
+        let mut files = cfg.files.clone();
+        self.files.overlay(&mut files);
+        Item::new(path, stamp, None, cfg, &files, self.routes, self.server)
     }
 }
 
@@ -93,6 +88,7 @@ pub fn import(
     task: &serde_json::Value,
     server: Option<usize>,
     routes: Option<[Option<usize>; 3]>,
+    files: crate::file_rules::Rules,
     rules: &mut Vec<Rule>,
     skipped: &mut usize,
 ) {
@@ -112,6 +108,7 @@ pub fn import(
             } else {
                 filter.into()
             },
+            files: files.clone(),
             recursive: raw["IncludeSubdirectories"] == true,
             server,
             routes,
@@ -304,14 +301,7 @@ impl Shell {
                 return;
             }
         }
-        let mut item = Item {
-            path,
-            stamp,
-            state: State::Ready,
-            server: None,
-            download: None,
-        };
-        item.server = rule.route(&self.config, &item);
+        let item = rule.item(&self.config, path, stamp);
         let automatic = rule.automatic && rule.server.is_some() && item.server == rule.server;
         self.inbox.sequence += 1;
         let id = self.inbox.sequence;
@@ -354,11 +344,19 @@ impl Shell {
         };
         let path = entry.item.path.clone();
         let stamp = entry.item.stamp;
+        let remote = entry.item.remote.clone();
         let text = entry.item.as_text(&self.config);
         entry.item.state = State::Sending;
         self.inbox.sending = true;
         let worker = cx.background_spawn(async move {
-            batch::send(&path, stamp, text, &profile, upload::Session::default())
+            batch::send(
+                &path,
+                stamp,
+                text,
+                remote.as_deref(),
+                &profile,
+                upload::Session::default(),
+            )
         });
         cx.spawn(async move |weak, cx| {
             let result = worker.await;
@@ -373,6 +371,7 @@ impl Shell {
                                 short: sent.related.short,
                                 thumb: sent.related.thumbnail,
                                 path: Some(e.item.path.clone()),
+                                remote: sent.related.remote,
                                 ..Default::default()
                             });
                             s.last_link = Some(link.clone());

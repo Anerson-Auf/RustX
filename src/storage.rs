@@ -477,8 +477,8 @@ impl Transfer {
 pub fn send(kind: Storage, p: &Profile, source: Source<'_>) -> Result<String> {
     let mut temp;
     let path = match source {
-        Source::File(path) => path,
-        Source::Text(text) => {
+        Source::File(path, _) => path,
+        Source::Text(text, _) => {
             temp = tempfile::Builder::new()
                 .prefix("RustX-")
                 .rand_bytes(16)
@@ -488,10 +488,13 @@ pub fn send(kind: Storage, p: &Profile, source: Source<'_>) -> Result<String> {
             temp.path()
         }
     };
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context(tr!("Invalid name", "Неверное имя"))?;
+    let name = match source {
+        Source::File(..) | Source::Text(_, Some(_)) => source.name()?,
+        Source::Text(_, None) => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context(tr!("Invalid name", "Неверное имя"))?,
+    };
     let mut tx = Transfer::plan(kind, p, name, &Local::now())?;
     tx.authorize(kind, p, path)?;
     tx.execute(kind, path)
@@ -598,9 +601,9 @@ mod tests {
             Ok(bytes)
         });
         let temp = tempfile::tempdir()?;
-        let path = temp.path().join("sample.png");
+        let path = temp.path().join("private.png");
         std::fs::write(&path, b"local payload")?;
-        let link = send(Storage::Ftp, &p, Source::File(&path))?;
+        let link = send(Storage::Ftp, &p, Source::File(&path, Some("sample.png")))?;
         assert_eq!(link, "https://files.example.org/sample.png");
         assert_eq!(worker.join().unwrap()?, b"local payload");
         Ok(())

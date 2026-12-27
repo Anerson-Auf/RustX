@@ -10,7 +10,7 @@ use std::{
     fs,
     io::Write,
     os::windows::process::CommandExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::{
         Arc,
@@ -54,21 +54,22 @@ impl Controls {
         thread::Builder::new()
             .name("recording".into())
             .spawn(move || {
-                let result = Parts::new(&cfg.folder, gif).and_then(|mut parts| {
-                    parts
-                        .run(
-                            &rx,
-                            &events,
-                            cfg.record_ms,
-                            !gif && cfg.audio.is_some(),
-                            || {
-                                rect.validate()?;
-                                thread::sleep(Duration::from_millis(220));
-                                Ok(Recording::input(rect, &cfg, gif))
-                            },
-                        )
-                        .map_err(|error| parts.recovery(error))
-                });
+                let result =
+                    Parts::new(&cfg, gif, (rect.w as u32, rect.h as u32)).and_then(|mut parts| {
+                        parts
+                            .run(
+                                &rx,
+                                &events,
+                                cfg.record_ms,
+                                !gif && cfg.audio.is_some(),
+                                || {
+                                    rect.validate()?;
+                                    thread::sleep(Duration::from_millis(220));
+                                    Ok(Recording::input(rect, &cfg, gif))
+                                },
+                            )
+                            .map_err(|error| parts.recovery(error))
+                    });
                 let _ = events.send_blocking(Event::Done(result));
             })?;
         Ok((
@@ -112,13 +113,13 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(folder: &Path, gif: bool) -> Result<Self> {
+    fn new(cfg: &Config, gif: bool, dimensions: (u32, u32)) -> Result<Self> {
         let extension = if gif { "gif" } else { "mp4" };
-        let output = media::output(folder, extension)?;
+        let output = media::output(cfg, extension, Some(dimensions))?;
         // Keep completed segments recoverable on a crash or a failed remux.
         let dir = tempfile::Builder::new()
             .prefix("RustX-parts-")
-            .tempdir_in(folder)?
+            .tempdir_in(&cfg.folder)?
             .keep();
         Ok(Self {
             dir,

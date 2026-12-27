@@ -75,6 +75,7 @@ pub struct Workflow {
     pub link_qr: Option<bool>,
     pub copy_url: Option<bool>,
     pub clipboard_url: Option<crate::download::ClipboardUrl>,
+    pub files: crate::file_rules::Rules,
     pub after: crate::links::Policy,
     pub review: Option<bool>,
     pub effects: Option<bool>,
@@ -124,7 +125,10 @@ fn action(list: &str, name: &str) -> bool {
 impl Workflow {
     pub fn import(task: &Value, global: bool, skipped: &mut usize) -> Self {
         let overrides = |key: &str| global || task[key] == false;
-        let mut flow = Self::default();
+        let mut flow = Self {
+            files: crate::file_rules::Rules::import(task, global, skipped),
+            ..Default::default()
+        };
         if !global {
             flow.name = task["Description"]
                 .as_str()
@@ -297,6 +301,7 @@ impl Workflow {
         flow
     }
     pub fn apply(&self, cfg: &mut Config) {
+        self.files.overlay(&mut cfg.files);
         self.after.apply(&mut cfg.after);
         self.guides.apply(&mut cfg.guides);
         macro_rules! assign{
@@ -385,6 +390,7 @@ impl Config {
             copy: self.copy,
             copy_url: self.copy_url,
             clipboard_url: self.clipboard_url,
+            files: self.files.clone(),
             watches: Vec::new(),
             after: self.after.clone(),
             link_templates: self.link_templates.clone(),
