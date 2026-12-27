@@ -32,6 +32,8 @@ ShareX layouts carry over on import. Enable **ShareX tool keys** to use their sh
 
 <img src="docs/readme/region-toolbar.png" width="100%" alt="Compact selection toolbar with groups for region shapes and annotations">
 
+RustX can reopen the toolbar at its saved ShareX position. Turn off **Use ShareX position** to center it on the active monitor. Press **H** to move it for the current capture.
+
 </details>
 
 <details><summary>View the magnifier and region settings</summary>
@@ -55,6 +57,18 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
 **Place another image.** Press <kbd>Shift</kbd> + <kbd>I</kbd> and click inside the capture or draw a box before choosing a file. Ctrl + O places the file in the center of the first region. You can also drop a file onto the canvas or paste from the clipboard.
+
+**Add an emoji.** Press <kbd>Shift</kbd> + <kbd>E</kbd>, then click or draw a box. Choose a category, type an English name or paste one emoji. Click the waving hand to change skin tone. The emoji becomes a picture layer you can move, resize and duplicate.
+
+<details><summary>Choose and replace an emoji</summary>
+
+<img src="docs/readme/emoji.png" alt="Emoji picker with categories, search and keyboard selection" width="100%">
+
+Use Tab to change categories, Page Up or Page Down to browse, and the arrow keys to select. Press Enter to insert or Esc to cancel. Select a picture and press Ctrl + Shift + E to replace it with an emoji. Ctrl + Z restores the previous layer.
+
+<img src="docs/readme/emoji-layer.png" alt="An emoji selected for resizing on the canvas" width="100%">
+
+</details>
 
 <details><summary>View the region editor</summary>
 
@@ -457,6 +471,7 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 | F2, Ctrl + A while editing | Edit a label, select its text for replacement |
 | A, R, F, T, B | Arrow, rectangle, pen, text, blur |
 | Shift + T, K, N | Add a speech balloon, cursor or numbered step |
+| Shift + E, Ctrl + Shift + E | Place an emoji or replace the selected picture with one |
 | Shift + Enter, Ctrl + V while typing | Insert a line break or paste text |
 | W | Smart eraser for simple backgrounds. Use Redact for sensitive data |
 | J, middle drag, 0 | Pan tool, temporary pan, reset view |
