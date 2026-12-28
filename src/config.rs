@@ -51,6 +51,7 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
     })?;
     let mut p = Profile(v);
     Service::reset_publication(&mut p);
+    PublicHost::reset_publication(&mut p);
     p.validate()?;
     Ok(p)
 }
@@ -718,6 +719,7 @@ impl Config {
     }
     fn add(&mut self, mut p: Profile) -> Result<usize> {
         Service::reset_publication(&mut p);
+        PublicHost::reset_publication(&mut p);
         p.validate()?;
         if let Some(i) = self.profiles.iter().position(|v| v.0 == p.0) {
             return Ok(i);

@@ -45,10 +45,15 @@ const GROUPS: [&[Template]; 7] = [
         Paste(crate::hosted::PasteHost::PasteEe),
         Paste(crate::hosted::PasteHost::OneTimeSecret),
         Paste(crate::hosted::PasteHost::Paste2),
+        Paste(crate::hosted::PasteHost::PrivateBin),
+        Paste(crate::hosted::PasteHost::Upaste),
         Gist,
     ],
     &[
         Public(PublicHost::ImgFish),
+        Public(PublicHost::ImageShack),
+        Public(PublicHost::Flickr),
+        Public(PublicHost::Puush),
         Public(PublicHost::Sul),
         Public(PublicHost::Lithiio),
         Public(PublicHost::Vgyme),
@@ -79,6 +84,7 @@ const GROUPS: [&[Template]; 7] = [
         Links(Link::IsGd),
         Links(Link::Vgd),
         Links(Link::TinyUrl),
+        Links(Link::ZeroWidth),
     ],
 ];
 
@@ -225,7 +231,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
             let name = template.title();
             let symbol = match template {
                 Shortener | Links(_) | Share => I::Link2,
-                Public(PublicHost::Vgyme) => I::Image,
+                Public(PublicHost::Vgyme | PublicHost::Flickr | PublicHost::ImageShack) => I::Image,
                 Public(_) => I::FileUp,
                 Chevereto | Imgur | Immich => I::Image,
                 YouTube => I::Video,

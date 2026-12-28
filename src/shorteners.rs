@@ -17,8 +17,10 @@ pub enum Shortener {
     IsGd,
     Vgd,
     TinyUrl,
+    ZeroWidth,
 }
-pub const ALL: [Shortener; 7] = [
+pub const ALL: [Shortener; 8] = [
+    Shortener::ZeroWidth,
     Shortener::Yourls,
     Shortener::Kutt,
     Shortener::Polr,
@@ -45,6 +47,7 @@ impl Shortener {
             Self::IsGd => "ISGD",
             Self::Vgd => "VGD",
             Self::TinyUrl => "TINYURL",
+            Self::ZeroWidth => "ZeroWidthShortener",
         }
     }
     pub fn title(self) -> &'static str {
@@ -53,6 +56,7 @@ impl Shortener {
             Self::IsGd => "is.gd",
             Self::Vgd => "v.gd",
             Self::TinyUrl => "TinyURL",
+            Self::ZeroWidth => "Zero Width Shortener",
             _ => self.key(),
         }
     }
@@ -69,6 +73,8 @@ impl Shortener {
             "KuttSettings",
             "BitlyOAuth2Info",
             "CustomURLShortenerSelected",
+            "ZeroWidthShortenerURL",
+            "ZeroWidthShortenerToken",
         ]
         .iter()
         .any(|k| v.get(k).is_some())
@@ -84,11 +90,23 @@ impl Shortener {
             Self::Kutt => present(&v["KuttSettings"]["APIKey"]),
             Self::Polr => present(&v["PolrAPIHostname"]),
             Self::Bitly => present(&v["BitlyOAuth2Info"]["Token"]["access_token"]),
+            Self::ZeroWidth => {
+                present(&v["ZeroWidthShortenerToken"])
+                    || v["ZeroWidthShortenerURL"].as_str().is_some_and(|url| {
+                        let base = url.trim().trim_end_matches('/');
+                        !base.is_empty() && base != "https://api.zws.im"
+                    })
+            }
             _ => false,
         }
     }
     pub fn profile(self, v: &Value) -> Profile {
         let mut data = match self {
+            Self::ZeroWidth => {
+                let token = &v["ZeroWidthShortenerToken"];
+                json!({"Server":v["ZeroWidthShortenerURL"].as_str().filter(|s|!s.trim().is_empty()).unwrap_or("https://api.zws.im"),
+                    "AccessToken":secret(token),"RequiresKey":present(token)})
+            }
             Self::Yourls => {
                 json!({"Server":v["YourlsAPIURL"].as_str().unwrap_or("https://example.org/yourls-api.php"),
                 "Signature":secret(&v["YourlsSignature"]),"Username":secret(&v["YourlsUsername"]),"Password":secret(&v["YourlsPassword"])})
@@ -158,6 +176,7 @@ impl Shortener {
             Self::Yourls => has("Signature") || (has("Username") && has("Password")),
             Self::Kutt => has("APIKey") && (p.0["RequiresPassword"] != true || has("Password")),
             Self::Bitly => has("AccessToken"),
+            Self::ZeroWidth => p.0["RequiresKey"] != true || has("AccessToken"),
             Self::Polr => p.0["RequiresKey"] != true || has("APIKey"),
             _ => true,
         }
@@ -180,6 +199,21 @@ impl Shortener {
         };
         let opt = |key: &str| secret(&p.0[key]);
         Ok(match self {
+            Self::ZeroWidth => {
+                ensure!(
+                    input.encode_utf16().count() <= 500,
+                    tr!(
+                        "Use a URL up to 500 characters",
+                        "Ссылка должна быть не длиннее 500 символов"
+                    )
+                );
+                let req = json_post(json!({"url":input}));
+                if opt("AccessToken").is_empty() {
+                    req
+                } else {
+                    req.bearer_auth(opt("AccessToken"))
+                }
+            }
             Self::Yourls => {
                 let mut form = vec![("url", input), ("action", "shorturl"), ("format", "simple")];
                 if !opt("Signature").is_empty() {
@@ -252,7 +286,9 @@ impl Shortener {
         );
         ensure!(body.len() <= 65536, invalid);
         let data: Value;
-        let link = if matches!(self, Self::Kutt | Self::Bitly) {
+        let link = if self == Self::ZeroWidth {
+            return Self::zero_width_result(&body, &self.endpoint(p)?);
+        } else if matches!(self, Self::Kutt | Self::Bitly) {
             data = serde_json::from_str(&body).context(invalid)?;
             data["link"].as_str().context(invalid)?
         } else {
@@ -260,6 +296,35 @@ impl Shortener {
         };
         upload::check_url(link).context(invalid)?;
         Ok(link.to_owned())
+    }
+
+    fn zero_width_result(body: &str, endpoint: &Url) -> Result<String> {
+        let invalid = tr!(
+            "Invalid Zero Width Shortener result",
+            "Некорректный ответ Zero Width Shortener"
+        );
+        let data: Value = serde_json::from_str(body).context(invalid)?;
+        let public = endpoint.host_str() == Some("api.zws.im");
+        let link = match data["url"].as_str().filter(|s| !s.is_empty()) {
+            Some(url) => url.to_owned(),
+            None if public => {
+                let path = data["short"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && !s.contains(['/', '?', '#', '\\']))
+                    .context(invalid)?;
+                format!("https://zws.im/{path}")
+            }
+            None => anyhow::bail!(invalid),
+        };
+        upload::check_url(&link).context(invalid)?;
+        let url = Url::parse(&link).context(invalid)?;
+        ensure!(
+            url.scheme() == "https"
+                && url.path() != "/"
+                && (!public || (url.host_str() == Some("zws.im") && url.port().is_none())),
+            invalid
+        );
+        Ok(link)
     }
 }
 
@@ -298,7 +363,13 @@ mod tests {
                 continue;
             }
             let r = request.unwrap().build().unwrap();
-            if kind == Shortener::Bitly {
+            if kind == Shortener::ZeroWidth {
+                assert_eq!(r.url().as_str(), "https://api.zws.im/");
+                assert!(!r.headers().contains_key("Authorization"));
+                let data: Value =
+                    serde_json::from_slice(r.body().unwrap().as_bytes().unwrap()).unwrap();
+                assert_eq!(data, json!({"url":INPUT}));
+            } else if kind == Shortener::Bitly {
                 assert_eq!(r.url().as_str(), "https://api-ssl.bitly.com/v4/shorten");
                 assert_eq!(r.headers()["Authorization"], "Bearer abc");
                 let data: Value =
@@ -316,6 +387,36 @@ mod tests {
         ] {
             let p = Profile(json!({"RustXService":"YOURLS","Server":bad}));
             assert!(p.endpoint().is_err());
+        }
+    }
+    #[test]
+    fn zero_width_accounts_preserve_selected_hosts_and_validate_the_recipient() {
+        let kind = Shortener::ZeroWidth;
+        let raw = json!({"ZeroWidthShortenerToken":"$DPAPIEncrypted$test","ZeroWidthShortenerURL":"https://short.example.org/go"});
+        let mut p = kind.profile(&raw);
+        assert_eq!(p.host(), "short.example.org");
+        assert!(!kind.ready(&p));
+        p.0["AccessToken"] = "sample".into();
+        let req = kind
+            .request(&Client::new(), &p, INPUT)
+            .unwrap()
+            .build()
+            .unwrap();
+        assert_eq!(req.headers()["Authorization"], "Bearer sample");
+        assert!(kind.request(&Client::new(), &p, &"x".repeat(501)).is_err());
+        let example = r#"{"short":"example"}"#;
+        assert!(Shortener::zero_width_result(example, req.url()).is_err());
+        let public = kind.profile(&Value::Null).endpoint().unwrap();
+        assert_eq!(
+            Shortener::zero_width_result(example, &public).unwrap(),
+            "https://zws.im/example"
+        );
+        for invalid in [
+            r#"{"url":"https://zws.im.other.org/abc"}"#,
+            r#"{"short":"//example.org"}"#,
+            r#"{"url":"http://zws.im/a"}"#,
+        ] {
+            assert!(Shortener::zero_width_result(invalid, &public).is_err());
         }
     }
     #[test]

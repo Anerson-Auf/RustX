@@ -339,6 +339,71 @@ mod tests {
         }
     }
     #[test]
+    fn upaste_requires_replacing_protected_credentials() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"TextDestination":5}});
+        let accounts = json!({"UpasteUserKey":"$DPAPIEncrypted$test-paste","UpasteIsPublic":false});
+        let (cfg, report) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let profile = &cfg.profiles[cfg.text.unwrap()];
+        assert_eq!(profile.field("RustXService"), "Upaste");
+        assert!(profile.field("APIKey").is_empty() && !report.contains("test-paste"));
+        assert!(!cfg.auto && profile.supports("text") && !profile.supports("file"));
+    }
+
+    #[test]
+    fn private_bin_preserves_expiry_and_never_uses_an_empty_password_for_protected_text() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"TextDestination":9}});
+        let accounts = json!({"PrivateBinSettings":{"CustomUrl":"https://paste.example.org/","BurnAfterReading":true,"Format":1,"Expiration":3,"PastePassword":"$DPAPIEncrypted$test-paste"}});
+        let (cfg, report) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let profile = &cfg.profiles[cfg.text.unwrap()];
+        assert_eq!(profile.field("RustXService"), "PrivateBin");
+        assert_eq!(profile.field("Expiration"), "D1");
+        assert_eq!(profile.field("Format"), "SyntaxHighlighting");
+        assert!(profile.0["RequirePassword"] == true && profile.0["BurnAfterReading"] == true);
+        assert!(!report.contains("test-paste") && profile.field("SharePassword").is_empty());
+        assert!(!cfg.auto && profile.supports("text") && !profile.supports("img"));
+    }
+
+    #[test]
+    fn zero_width_shortener_does_not_inherit_automatic_permission() {
+        let cfg = json!({"Version":"22.5","DefaultTaskSettings":{"URLShortenerDestination":12}});
+        let raw = json!({"ZeroWidthShortenerToken":"$DPAPIEncrypted$test","ZeroWidthShortenerURL":"https://short.example.org/go"});
+        let (cfg, _) = Config::default().merge(vec![cfg, raw]).unwrap();
+        let p = &cfg.profiles[cfg.shortener.unwrap()];
+        assert_eq!(p.host(), "short.example.org");
+        assert!(!cfg.trust_shortener && p.field("AccessToken").is_empty());
+        assert!(p.0["RequiresKey"] == true);
+    }
+
+    #[test]
+    fn puush_only_uses_the_imported_account() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"FileDestination":"Puush"}});
+        let accounts = json!({"PuushAPIKey":"demo-puush"});
+        let (cfg, report) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let profile = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(profile.field("RustXService"), "Puush");
+        assert_eq!(profile.field("APIKey"), "demo-puush");
+        assert!(!report.contains("demo-puush") && !cfg.auto);
+    }
+
+    #[test]
+    fn imported_image_accounts_start_private() {
+        for (index, name) in [(1, "ImageShack"), (2, "Flickr")] {
+            let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"ImageDestination":index}});
+            let accounts = json!({"ImageShackSettings":{"Auth_token":"test-identity"},"FlickrOAuthInfo":{"UserToken":"test-flickr","UserSecret":"test-secret"}});
+            let (cfg, report) = Config::default().merge(vec![prefs, accounts]).unwrap();
+            let profile = &cfg.profiles[cfg.image.unwrap()];
+            assert_eq!(profile.field("RustXService"), name);
+            assert!(profile.field("APIKey").is_empty() && !report.contains("test-"));
+            assert!(!cfg.auto && !profile.supports("file") && !profile.supports("text"));
+            let mut raw = profile.0.clone();
+            raw["Public"] = true.into();
+            raw["Direct"] = true.into();
+            let direct = crate::config::parse_profile(&raw.to_string()).unwrap();
+            assert!(direct.0["Public"] != true && direct.0["Direct"] != true);
+        }
+    }
+
+    #[test]
     fn file_host_keys_follow_versioned_destinations_and_stay_out_of_reports() {
         let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"FileDestination":24,
             "ImageDestination":"FileUploader","ImageFileDestination":23}});

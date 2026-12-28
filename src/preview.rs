@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"follow-recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"sul"),(Page::Servers,"lobfile"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"sftp"),(Page::Servers,"ftps"),(Page::Servers,"ftp"),(Page::Servers,"s3"),(Page::Servers,"b2"),(Page::Servers,"azure"),(Page::Servers,"pushbullet"),(Page::Servers,"youtube"),(Page::Servers,"pastebin"),(Page::Servers,"paste-ee"),(Page::Servers,"paste2"),(Page::Servers,"one-time"),(Page::Servers,"owncloud"),(Page::Servers,"nextcloud"),(Page::Servers,"seafile"),(Page::Servers,"plik"),(Page::Servers,"immich"),(Page::Servers,"host-export"),(Page::Servers,"pomf"),(Page::Servers,"chevereto"),(Page::Servers,"hastebin"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Settings,"gif-palette"),(Page::Settings,"gif-single"),(Page::Settings,"follow-window"),(Page::Settings,"record-audio"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Capture,"share-url"),(Page::Capture,"one-time-result"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"follow-recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imageshack"),(Page::Servers,"puush"),(Page::Servers,"flickr"),(Page::Servers,"upaste"),(Page::Servers,"privatebin"),(Page::Capture,"pb-link"),(Page::Capture,"auto-scroll"),(Page::Servers,"sul"),(Page::Servers,"lobfile"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"sftp"),(Page::Servers,"ftps"),(Page::Servers,"ftp"),(Page::Servers,"s3"),(Page::Servers,"b2"),(Page::Servers,"azure"),(Page::Servers,"pushbullet"),(Page::Servers,"youtube"),(Page::Servers,"pastebin"),(Page::Servers,"paste-ee"),(Page::Servers,"paste2"),(Page::Servers,"one-time"),(Page::Servers,"owncloud"),(Page::Servers,"nextcloud"),(Page::Servers,"seafile"),(Page::Servers,"plik"),(Page::Servers,"immich"),(Page::Servers,"host-export"),(Page::Servers,"pomf"),(Page::Servers,"chevereto"),(Page::Servers,"hastebin"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Settings,"gif-palette"),(Page::Settings,"gif-single"),(Page::Settings,"follow-window"),(Page::Settings,"record-audio"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Capture,"share-url"),(Page::Capture,"one-time-result"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -60,8 +60,8 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 s.link_settings=name=="link-settings";
                 s.file_form=(name=="file-rules").then(||view::FileForm::demo(&s.config));
-                s.sheet=matches!(name,"links"|"share-url"|"one-time-result").then(||{
-                    if name=="one-time-result"{
+                s.sheet=matches!(name,"links"|"share-url"|"pb-link"|"one-time-result").then(||{
+                    if name=="pb-link"{let sample=links::Link{url:"https://paste.example.org/?0123456789abcdef#1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE".into(),..Default::default()};return links::Sheet::new(Arc::new(sample),&s.config.after)} if name=="one-time-result"{
                         let sample=links::Link{url:"https://onetimesecret.com/secret/sample".into(),..Default::default()};
                         return links::Sheet::new(Arc::new(sample),&s.config.after)
                     }
@@ -110,7 +110,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.review=Some(transfer::Review::new(content,s.config.snapshot(None)));
                 }
                 s.recording=recording::Controls::preview(name);
-                s.series=(name=="series").then(Default::default);
+                s.auto_scroll=(name=="auto-scroll").then(Default::default);s.series=(name=="series").then(Default::default);
                 s.config.series_region=(name=="settings").then_some(Rect{x:-1920,y:0,w:1920,h:1080});
                 s.config.interval=if name=="settings"{86400.0}else{3.0};
                 s.status=match name{
@@ -173,10 +173,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.sources=Some((vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}],s.config.snapshot(None)));
                 }
                 s.new_server=name=="providers";
-                if matches!(name,"sul"|"lobfile"|"imgfish"|"transfer-sh"|"vgy"|"uguu") {
+                if matches!(name,"imageshack"|"puush"|"flickr"|"sul"|"lobfile"|"imgfish"|"transfer-sh"|"vgy"|"uguu") {
                     use hosted::PublicHost::*;
                     s.new_template=Some(view::Template::Public(match name {
-                        "sul"=>Sul, "lobfile"=>Lithiio, "imgfish"=>ImgFish, "vgy"=>Vgyme, "uguu"=>Uguu, _=>Transfersh,
+                        "imageshack"=>ImageShack, "flickr"=>Flickr, "puush"=>Puush, "sul"=>Sul, "lobfile"=>Lithiio, "imgfish"=>ImgFish, "vgy"=>Vgyme, "uguu"=>Uguu, _=>Transfersh,
                     }));
                     s.open_profile=Some(s.config.profiles.len());
                 }
@@ -195,7 +195,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     "youtube"=>Some(view::Template::YouTube),
                     "pastebin"=>Some(view::Template::Paste(hosted::PasteHost::Pastebin)),
                     "paste-ee"=>Some(view::Template::Paste(hosted::PasteHost::PasteEe)),
-                    "one-time"=>Some(view::Template::Paste(hosted::PasteHost::OneTimeSecret)),
+                    "upaste"=>Some(view::Template::Paste(hosted::PasteHost::Upaste)), "privatebin"=>Some(view::Template::Paste(hosted::PasteHost::PrivateBin)), "one-time"=>Some(view::Template::Paste(hosted::PasteHost::OneTimeSecret)),
                     "paste2"=>Some(view::Template::Paste(hosted::PasteHost::Paste2)),
                     "sftp"=>Some(view::Template::Sftp),
                     "ftps"=>Some(view::Template::Ftps),
@@ -238,7 +238,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 shell.update(cx,|s,_|assert!(s.photos.as_ref().unwrap().ready(),"{name} {}",s.status));
             }
-            if matches!(name,"one-time"|"paste2"|"pastebin"|"paste-ee"|"sftp"|"ftps"|"ftp"|"s3"|"owncloud"|"nextcloud"|"seafile"|"plik"|"immich"|"host-export"|"pomf"|"chevereto"|"hastebin"){
+            if matches!(name,"upaste"|"privatebin"|"one-time"|"paste2"|"pastebin"|"paste-ee"|"sftp"|"ftps"|"ftp"|"s3"|"owncloud"|"nextcloud"|"seafile"|"plik"|"immich"|"host-export"|"pomf"|"chevereto"|"hastebin"){
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
                     shell.update(cx,|s,cx|{
@@ -255,7 +255,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     }
                 }).unwrap();
             }
-            if matches!(name,"sul"|"lobfile"|"imgfish"|"transfer-sh"|"vgy"|"uguu"){
+            if matches!(name,"imageshack"|"puush"|"flickr"|"sul"|"lobfile"|"imgfish"|"transfer-sh"|"vgy"|"uguu"){
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
                     shell.update(cx,|s,cx|{
