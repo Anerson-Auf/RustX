@@ -60,6 +60,8 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 
 <img src="docs/readme/patch-resize.png" width="100%" alt="Copies of the same detail with independent widths and heights in the region editor">
 
+When two copies overlap, use **Alt + click** to select the one underneath. Move it one pixel at a time with the arrow keys, or ten with Shift.
+
 **Move an irregular detail.** Press **X** to cut or **Shift + X** to copy. Press **L** and draw around the detail, then drag it into place. For straight sides, use **Shift + L**, click the vertices and press Enter to close the polygon. Use **E** for an ellipse, **U** for rounded corners or Tab for a rectangle. Ctrl + Z undoes the first move and the cut together.
 
 <details><summary>See an elliptical cutout and a polygon copy</summary>
@@ -605,7 +607,7 @@ Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Edit
 
 **Start at sign-in.** Check **Settings → Start with Windows** to start in the tray for your Windows account. This is off by default. Clear the checkbox to remove the startup entry. If RustX doesn't start, check **Settings → Apps → Startup** in Windows.
 
-The v0.9 installer removes its own startup entry on uninstall. If you installed an earlier version and updated in the app, clear **Start with Windows** before uninstalling. In-app updates replace the executable and keep the original uninstaller.
+Installers from v0.9 onward remove their own startup entry on uninstall. If you installed an earlier version and updated in the app, clear **Start with Windows** before uninstalling. In-app updates replace the executable and keep the original uninstaller.
 
 Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts. A shortcut assigned to **Pause or resume shortcuts** stays active. **Pause in fullscreen** suppresses most commands while keeping the keys registered. [See exceptions and ShareX import options](docs/sharex.md#desktop-tools).
 
@@ -660,7 +662,7 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 
 Screenshots go to `Pictures\RustX` by default. History stores the last 100 paths and links. Removing a history entry leaves the file on disk. Windows DPAPI protects settings and history in `%LOCALAPPDATA%\RustX\config.dpapi`.
 
-In-app updates use [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`. Installed copies check for updates at startup. Click the update button to download the new executable, verify its signature and restart. RustX restores the previous version if startup fails. You can also download the latest installer from Releases.
+In-app updates use [GitHub CLI](https://cli.github.com/) signed in with `gh auth login`. Installed copies check for updates at startup. Click the update button to download the new executable, verify its signature and restart. RustX downloads to the installation drive and reads the file in 64 KiB blocks for verification. It restores the previous version if startup fails. You can also download the latest installer from Releases.
 
 </details>
 

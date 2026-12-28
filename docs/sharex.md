@@ -13,6 +13,8 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 
 Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
 
+Importing a standalone `.sxcu` keeps your existing destinations. A backup can replace them with its own selections. When the specified account is missing, or the same index could refer to either a custom HTTP uploader or FTP, RustX leaves the destination unassigned. Choose an account in **Servers** before uploading.
+
 A backup must contain at most one copy of each settings file. If it contains two `UploadersConfig.json` files, even in different folders, extract one consistent set of settings before importing. A shortcut index can refer to a different account in each copy.
 
 Hover over the status line to read the full import report. The skipped count includes individual settings as well as profiles and shortcuts. For example, two blank uploader endpoints and a Bitly selection without an access token count as three skips even when every shortcut imports successfully. The report lists categories without including credential values or URLs.
@@ -128,6 +130,8 @@ Ctrl + S exports the selected range to a new CSV. Ctrl + C copies the current se
 **Copy and stretch.** Select the frame to keep, press Shift + X and outline a detail. Use X instead to leave a transparent hole when you move it. You can drag the result, stretch it with the side handles or press Ctrl + D to create another layer. Each copy keeps its own position and size. Hold Shift while resizing to keep the aspect ratio. Undo and redo work per edit.
 
 Repeated copies use the same source area. The memory limit for shared source pixels is 48 MiB. If duplicating a selection would exceed the limit, use a smaller source or remove copies you no longer need.
+
+When copies overlap, Alt + click cycles through the layers under the pointer. Arrow keys move the selected one by one pixel, or ten with Shift. If you crop away the source area, the corresponding pixels also disappear from its copies. Ctrl + Z restores the previous rectangular frame.
 
 The `RectangleTransparent` shortcut starts **Live region**. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
 
