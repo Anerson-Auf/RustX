@@ -29,6 +29,7 @@ pub(crate) enum Template {
     GoogleCloudStorage,
     AzureStorage,
     BackblazeB2,
+    Pushbullet,
     OneDrive,
     Imgur,
     Gist,
@@ -61,6 +62,7 @@ const GROUPS: [&[Template]; 7] = [
         GoogleCloudStorage,
         AzureStorage,
         BackblazeB2,
+        Pushbullet,
         Imgur,
     ],
     &[
@@ -81,6 +83,7 @@ impl Template {
             Share => tr!("Share URL", "Отправка URL"),
             Paste(host) => host.title(),
             BackblazeB2 => "Backblaze B2",
+            Pushbullet => "Pushbullet",
             AzureStorage => "Azure Blob Storage",
             Links(provider) => provider.title(),
             Public(host) => host.title(),
@@ -179,6 +182,7 @@ impl Template {
                 json!({"RustXService":"Imgur","AccessToken":"","ClientID":"","Album":"","Direct":true})
             }
             Gist => json!({"RustXService":"Gist","AccessToken":"","Share":false,"Direct":false}),
+            Pushbullet => json!({"RustXService":"Pushbullet","AccessToken":"","DeviceID":""}),
         };
         v["Name"] = if matches!(self, Custom | Shortener | Share) {
             ""
@@ -217,7 +221,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
                 Hastebin | Gist | Paste(_) => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
                 Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive | BoxStorage
-                | GoogleCloudStorage | BackblazeB2 | AzureStorage => I::CloudUpload,
+                | GoogleCloudStorage | BackblazeB2 | AzureStorage | Pushbullet => I::CloudUpload,
                 _ => I::Server,
             };
             choices = choices.child(

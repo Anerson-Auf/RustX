@@ -21,6 +21,7 @@ mod b2;
 mod blobs;
 mod drive;
 mod files;
+pub(crate) mod pushbullet;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Service {
@@ -33,9 +34,10 @@ pub enum Service {
     GoogleCloudStorage,
     BackblazeB2,
     AzureStorage,
+    Pushbullet,
 }
 
-const SERVICES: [Service; 9] = [
+const SERVICES: [Service; 10] = [
     Service::Dropbox,
     Service::GoogleDrive,
     Service::OneDrive,
@@ -45,11 +47,13 @@ const SERVICES: [Service; 9] = [
     Service::GoogleCloudStorage,
     Service::BackblazeB2,
     Service::AzureStorage,
+    Service::Pushbullet,
 ];
 
 impl Service {
     pub fn template(self, profile: &Profile) -> Profile {
         let fields: &[&str] = match self {
+            Self::Pushbullet => &[],
             Self::BackblazeB2 => &["Bucket", "ObjectPrefix", "Domain"],
             Self::AzureStorage => &[
                 "AccountName",
@@ -100,6 +104,7 @@ impl Service {
             Self::GoogleCloudStorage => "GoogleCloudStorage",
             Self::BackblazeB2 => "BackblazeB2",
             Self::AzureStorage => "AzureStorage",
+            Self::Pushbullet => "Pushbullet",
         }
     }
     pub fn of(p: &Profile) -> Option<Self> {
@@ -123,20 +128,27 @@ impl Service {
             Self::GoogleCloudStorage => "https://storage.googleapis.com/upload/storage/v1/b",
             Self::BackblazeB2 => "https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
             Self::AzureStorage => "https://blob.core.windows.net",
+            Self::Pushbullet => "https://api.pushbullet.com/v2/pushes",
         }
     }
     pub fn missing_access(self, p: &Profile) -> bool {
         let absent = |key| p.field(key).is_empty() || p.field(key).starts_with("$DPAPIEncrypted$");
         (absent("AccessToken") && (self != Self::Imgur || absent("ClientID")))
             || (self == Self::BackblazeB2 && absent("ApplicationKeyId"))
+            || (self == Self::Pushbullet && !pushbullet::valid_id(p.field("DeviceID")))
     }
     pub fn label(self, p: &Profile) -> &'static str {
         if self.missing_access(p) {
             match self {
+                Self::Pushbullet if !pushbullet::valid_id(p.field("DeviceID")) => {
+                    tr!("Enter device ID", "Нужен ID устройства")
+                }
                 Self::BackblazeB2 => tr!("Enter key ID and key", "Нужны ID и ключ"),
                 Self::AzureStorage => tr!("Enter account key", "Нужен ключ аккаунта"),
                 _ => tr!("Enter access token", "Нужен токен доступа"),
             }
+        } else if self == Self::Pushbullet {
+            tr!("One device", "Одно устройство")
         } else if self == Self::BackblazeB2 {
             tr!("Bucket permissions", "По правам бакета")
         } else if self == Self::AzureStorage {
@@ -169,6 +181,9 @@ impl Service {
     }
     pub fn accounts(raw: &Value) -> impl Iterator<Item = Profile> + '_ {
         SERVICES.into_iter().filter_map(move |service| {
+            if service == Self::Pushbullet {
+                return pushbullet::account(raw);
+            }
             if matches!(service, Self::BackblazeB2 | Self::AzureStorage) {
                 return blobs::account(service, raw);
             }
@@ -205,7 +220,7 @@ impl Service {
                 }
             };
             match service {
-                Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
+                Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
                 Self::Box => {
                     let folder = raw["BoxSelectedFolder"].get("id").unwrap_or(&Value::Null);
                     set("Share", &raw["BoxShare"]);
@@ -272,7 +287,8 @@ impl Service {
         })
     }
     pub fn config(raw: &Value) -> bool {
-        blobs::configured(raw, Service::BackblazeB2)
+        raw["PushbulletSettings"].is_object()
+            || blobs::configured(raw, Service::BackblazeB2)
             || blobs::configured(raw, Service::AzureStorage)
             || raw["GoogleCloudStorageBucket"]
                 .as_str()
@@ -388,7 +404,7 @@ impl Service {
         );
         let folder = p.field("FolderID");
         let request = match self {
-            Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
+            Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
             Self::Box => files::box_request(client, p, file)?,
             Self::GoogleCloudStorage => files::gcs_request(client, p, file)?,
             Self::Dropbox => {
@@ -496,6 +512,9 @@ impl Service {
         Ok(request.bearer_auth(token))
     }
     pub fn send(self, client: &Client, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
+        if self == Self::Pushbullet {
+            return pushbullet::send(client, p, source);
+        }
         let file = Content::new(source)?;
         match self {
             Self::BackblazeB2 => return b2::send(client, p, file),
@@ -539,7 +558,7 @@ impl Service {
         let token = p.field("AccessToken");
         let field = |key: &str| record[key].as_str().context(missing);
         match self {
-            Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
+            Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
             Self::Box => files::box_link(client, p, record),
             Self::GoogleCloudStorage => files::gcs_link(p, record),
             Self::Dropbox => {
@@ -700,7 +719,9 @@ mod tests {
             assert_eq!(req.url().scheme(), "https");
             assert_eq!(req.headers()["authorization"], "Bearer example");
             match service {
-                Service::BackblazeB2 | Service::AzureStorage => unreachable!(),
+                Service::BackblazeB2 | Service::AzureStorage | Service::Pushbullet => {
+                    unreachable!()
+                }
                 Service::Dropbox => {
                     let arg: Value =
                         serde_json::from_str(req.headers()["dropbox-api-arg"].to_str().unwrap())

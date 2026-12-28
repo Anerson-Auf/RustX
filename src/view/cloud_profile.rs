@@ -20,6 +20,7 @@ impl CloudForm {
         let extra: &[&str] = match provider {
             Box | GoogleDrive | OneDrive => &["FolderID"],
             GoogleCloudStorage => &["Bucket", "ObjectPrefix", "Domain"],
+            Pushbullet => &["DeviceID"],
             BackblazeB2 => &["ApplicationKeyId", "Bucket", "ObjectPrefix", "Domain"],
             AzureStorage => &[
                 "AccountName",
@@ -51,6 +52,7 @@ impl CloudForm {
                     })
                     .unwrap_or_default();
                 let hint = match key {
+                    "DeviceID" => tr!("Selected device ID", "ID нужного устройства"),
                     "AccessToken" if provider == AzureStorage => {
                         tr!("Account key", "Ключ аккаунта")
                     }
@@ -110,6 +112,15 @@ impl CloudForm {
     pub(super) fn read(&self, cx: &App) -> anyhow::Result<Profile> {
         let p = self.values(cx, true);
         p.validate()?;
+        if self.provider == Service::Pushbullet && !p.field("DeviceID").is_empty() {
+            anyhow::ensure!(
+                crate::cloud::pushbullet::valid_id(p.field("DeviceID")),
+                tr!(
+                    "Check the Pushbullet device ID",
+                    "Проверьте ID устройства Pushbullet"
+                )
+            );
+        }
         Ok(p)
     }
     fn field(&self, key: &str, label: &'static str) -> Div {
@@ -178,6 +189,12 @@ impl CloudForm {
         let folder = tr!("Folder ID", "ID папки");
         match provider {
             Box | GoogleDrive | OneDrive => fields = fields.child(field("FolderID", folder)),
+            Pushbullet => {
+                fields = fields.child(field(
+                    "DeviceID",
+                    tr!("Destination device ID", "ID устройства-получателя"),
+                ))
+            }
             BackblazeB2 | AzureStorage => {
                 if provider == BackblazeB2 {
                     fields = fields.child(
@@ -278,7 +295,7 @@ impl CloudForm {
             .child(title)
         };
         let mut options = row().flex_wrap().gap_1();
-        if !matches!(provider, Imgur | BackblazeB2 | AzureStorage) {
+        if !matches!(provider, Imgur | BackblazeB2 | AzureStorage | Pushbullet) {
             let label = match provider {
                 GoogleCloudStorage => tr!("Public read", "Всем на чтение"),
                 Gist => tr!("Public Gist", "Публичный Gist"),
@@ -310,7 +327,7 @@ impl CloudForm {
                 ));
             }
         }
-        if !matches!(provider, BackblazeB2 | AzureStorage) {
+        if !matches!(provider, BackblazeB2 | AzureStorage | Pushbullet) {
             fields = fields.child(options);
         }
         if provider == GoogleCloudStorage {
@@ -345,6 +362,10 @@ impl CloudForm {
             Err(error) => muted(error.to_string()).text_color(rgb(ORANGE)),
         };
         let note = match provider {
+            Pushbullet => tr!(
+                "Import a device from ShareX or enter its ID. Notes, links and files go to this device. Anyone with a file's download URL can open it.",
+                "Импортируйте устройство из ShareX или введите его ID. Заметки, ссылки и файлы придут на это устройство. Прямая ссылка на файл даёт доступ к нему."
+            ),
             BackblazeB2 => tr!(
                 "The bucket controls access. A new upload with the same name creates a version.",
                 "Доступ задаёт бакет. Повторная загрузка с тем же именем создаёт версию."
@@ -437,6 +458,7 @@ impl CloudForm {
                 "Container" => "screenshots",
                 "CacheControl" => "max-age=300",
                 "ApplicationKeyId" => "demoapplicationid",
+                "DeviceID" => "sampleDevice123",
                 "Domain" => "cdn.example.org",
                 "AccessToken" => "sample-token-123",
                 "FolderID" => "12457",
@@ -456,7 +478,10 @@ impl CloudForm {
             self.profile.0["Access"] = "company".into();
         }
         let profile = self.read(cx).unwrap();
-        if matches!(self.provider, Service::BackblazeB2 | Service::AzureStorage) {
+        if matches!(
+            self.provider,
+            Service::BackblazeB2 | Service::AzureStorage | Service::Pushbullet
+        ) {
             assert!(!self.provider.missing_access(&profile));
             let fresh = Self::new(self.provider, profile.clone(), w, cx);
             assert_eq!(fresh.read(cx).unwrap().0, profile.0);
