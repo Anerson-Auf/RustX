@@ -14,7 +14,9 @@ use std::io::Read;
 mod file_links;
 mod media;
 mod paste;
+mod photos;
 mod public;
+mod puush;
 mod settings;
 pub(crate) mod storage;
 pub use paste::PasteHost;
@@ -138,9 +140,16 @@ impl Hosted {
             || v.get("ImgFishSettings").is_some()
             || v.get("SulAPIKey").is_some()
             || v.get("LithiioSettings").is_some()
+            || v.get("PuushAPIKey").is_some()
+            || v.get("ImageShackSettings").is_some()
+            || v.get("FlickrOAuthInfo").is_some()
+            || v.get("FlickrSettings").is_some()
             || v.get("PastebinSettings").is_some()
+            || v.get("PrivateBinSettings").is_some()
             || v.get("Paste_eeUserKey").is_some()
             || v.get("Paste_eeEncryptPaste").is_some()
+            || v.get("UpasteUserKey").is_some()
+            || v.get("UpasteIsPublic").is_some()
             || v.get("OneTimeSecretAPIUsername").is_some()
             || v.get("OneTimeSecretAPIKey").is_some()
     }

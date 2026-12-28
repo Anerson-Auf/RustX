@@ -3,18 +3,40 @@ use crate::{config::Profile, hosted::PublicHost};
 use component::input::{Input, InputState};
 use serde_json::Value;
 
+mod photos;
+
 pub(crate) struct PublicForm {
     host: PublicHost,
     fields: Vec<(&'static str, Entity<InputState>)>,
     anonymous: bool,
     exporting: bool,
+    photo: photos::Options,
 }
 
 impl PublicForm {
     pub(super) fn new(host: PublicHost, profile: &Profile, w: &mut Window, cx: &mut Cx) -> Self {
         let keys: &[&str] = match host {
             PublicHost::ImgFish => &["Name", "APIKey", "FileIDLength"],
-            PublicHost::Vgyme | PublicHost::Sul | PublicHost::Lithiio => &["Name", "APIKey"],
+            PublicHost::Vgyme | PublicHost::Sul | PublicHost::Lithiio | PublicHost::Puush => {
+                &["Name", "APIKey"]
+            }
+            PublicHost::ImageShack => &[
+                "Name",
+                "APIKey",
+                "AuthToken",
+                "ThumbnailWidth",
+                "ThumbnailHeight",
+            ],
+            PublicHost::Flickr => &[
+                "Name",
+                "APIKey",
+                "ConsumerSecret",
+                "UserToken",
+                "UserSecret",
+                "Title",
+                "Description",
+                "Tags",
+            ],
             PublicHost::Transfersh => &["Name", "Server", "MaxDays", "MaxDownloads"],
             PublicHost::Uguu => &["Name", "Server"],
         };
@@ -31,22 +53,30 @@ impl PublicForm {
                     "Server" => host.default_url(),
                     "FileIDLength" => "8–32",
                     "APIKey" => tr!("Paste a key", "Вставьте ключ"),
+                    "AuthToken" | "UserToken" => tr!("Access token", "Токен доступа"),
+                    "UserSecret" | "ConsumerSecret" => tr!("Secret", "Секрет"),
+                    "ThumbnailWidth" | "ThumbnailHeight" => tr!("0 for auto", "0 — авто"),
+                    "Tags" => tr!("Separate with spaces", "Через пробел"),
+                    "Title" | "Description" => tr!("Optional", "Необязательно"),
                     _ => tr!("Server default", "Как на сервере"),
                 };
                 let field = cx.new(|cx| {
                     InputState::new(w, cx)
-                        .masked(key == "APIKey")
+                        .masked(photos::sensitive(key))
                         .default_value(value)
                         .placeholder(hint)
                 });
                 cx.subscribe(
                     &field,
-                    |s, field, event: &component::input::InputEvent, cx| {
+                    move |s, field, event: &component::input::InputEvent, cx| {
                         if matches!(event, component::input::InputEvent::Change)
                             && let Some((_, ProfileFields::Public(form))) = &mut s.draft
                             && form.fields.iter().any(|(_, f)| f == &field)
                         {
                             form.exporting = false;
+                            if form.host.is_photo_account() && photos::sensitive(key) {
+                                form.photo.reset();
+                            }
                             cx.notify();
                         }
                     },
@@ -60,6 +90,7 @@ impl PublicForm {
             fields,
             anonymous: host.allow_anonymous() && profile.0["Anonymous"] == true,
             exporting: false,
+            photo: photos::Options::read(profile),
         }
     }
 
@@ -68,13 +99,18 @@ impl PublicForm {
         if self.host.allow_anonymous() {
             p.0["Anonymous"] = self.anonymous.into();
         }
+        if self.host.is_photo_account() {
+            self.photo.write(self.host, &mut p);
+        }
         for (key, field) in &self.fields {
             let input = field.read(cx).value();
             let raw = input.trim();
             match *key {
                 "APIKey" if self.anonymous => (),
                 "MaxDays" | "MaxDownloads" if raw.is_empty() => (),
-                "FileIDLength" | "MaxDays" | "MaxDownloads" => {
+                "ThumbnailWidth" | "ThumbnailHeight" if raw.is_empty() => p.0[*key] = 0.into(),
+                "FileIDLength" | "MaxDays" | "MaxDownloads" | "ThumbnailWidth"
+                | "ThumbnailHeight" => {
                     let n = raw.parse::<u32>().map_err(|_| {
                         anyhow::anyhow!(tr!("Enter a whole number", "Введите целое число"))
                     })?;
@@ -173,7 +209,9 @@ impl PublicForm {
         } else {
             name
         });
-        if has_key {
+        if self.host.is_photo_account() {
+            fields = self.photo_fields(fields, cx);
+        } else if has_key {
             let mode = |id, label, anon| {
                 chip(cx, id, label, self.anonymous == anon, move |s, cx| {
                     if let Some((_, ProfileFields::Public(form))) = &mut s.draft {
@@ -220,7 +258,14 @@ impl PublicForm {
         let preview = match self.read(cx) {
             Ok(p) => {
                 let url = p.endpoint().unwrap().to_string();
-                let note = if self.host.needs_key(&p) && !self.host.allow_anonymous() {
+                let note = if self.host.is_photo_account() {
+                    self.photo_note(&p)
+                } else if self.host == PublicHost::Puush {
+                    tr!(
+                        "Existing puush accounts only. Anyone with the link can open the file.",
+                        "Только для существующих аккаунтов puush. Файл доступен по ссылке."
+                    )
+                } else if self.host.needs_key(&p) && !self.host.allow_anonymous() {
                     tr!(
                         "Paste the API key from your account before uploading.",
                         "Перед загрузкой вставьте API-ключ из своего аккаунта."
@@ -293,6 +338,13 @@ impl PublicForm {
             let value = match *key {
                 "Server" if self.host == PublicHost::Transfersh => "https://files.example.org/",
                 "APIKey" => "demo-key-example",
+                "AuthToken" | "UserToken" => "demo-token-example",
+                "ConsumerSecret" | "UserSecret" => "demo-secret-example",
+                "Title" => "Workspace",
+                "Description" => "Window capture",
+                "Tags" => "capture desktop",
+                "ThumbnailWidth" => "256",
+                "ThumbnailHeight" => "144",
                 "FileIDLength" => "16",
                 "MaxDays" => "7",
                 "MaxDownloads" => "3",
@@ -301,6 +353,11 @@ impl PublicForm {
             field.update(cx, |field, cx| field.set_value(value, w, cx));
         }
         let p = self.read(cx).unwrap();
+        if self.host.is_photo_account() {
+            assert!(!self.host.needs_key(&p));
+            assert_eq!(p.0["Public"], false);
+            assert!(!self.host.template(&p).json().contains("demo-"));
+        }
         if self.host.has_key() {
             assert_eq!(p.field("APIKey"), "demo-key-example");
             assert!(self.host.needs_key(&self.host.template(&p)));

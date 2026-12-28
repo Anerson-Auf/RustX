@@ -5,6 +5,7 @@ impl Hosted {
         let missing = |field: &str| credential(&p.0[field]).is_empty();
         match self {
             Self::Paste(host) => host.missing(p),
+            Self::Public(host) if host.needs_key(p) => Some(host.label(p)),
             Self::Chevereto | Self::Pomf
                 if p.0["RequireQuery"] == true
                     && !p

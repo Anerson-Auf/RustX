@@ -6,18 +6,24 @@ pub enum PublicHost {
     Vgyme,
     Sul,
     Lithiio,
+    ImageShack,
+    Flickr,
+    Puush,
     Uguu,
     Transfersh,
 }
 
 impl PublicHost {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::ImgFish,
         Self::Vgyme,
         Self::Uguu,
         Self::Transfersh,
         Self::Sul,
         Self::Lithiio,
+        Self::ImageShack,
+        Self::Flickr,
+        Self::Puush,
     ];
 
     pub fn of(p: &Profile) -> Option<Self> {
@@ -31,6 +37,9 @@ impl PublicHost {
             Self::Vgyme => "Vgyme",
             Self::Sul => "Sul",
             Self::Lithiio => "Lithiio",
+            Self::ImageShack => "ImageShack",
+            Self::Flickr => "Flickr",
+            Self::Puush => "Puush",
             Self::Uguu => "Uguu",
             Self::Transfersh => "Transfersh",
         }
@@ -40,6 +49,7 @@ impl PublicHost {
             Self::Vgyme => "vgy.me",
             Self::Sul => "s-ul",
             Self::Lithiio => "LobFile",
+            Self::Puush => "puush",
             Self::Transfersh => "transfer.sh",
             _ => self.key(),
         }
@@ -50,12 +60,16 @@ impl PublicHost {
             Self::Vgyme => "https://vgy.me/upload",
             Self::Sul => "https://s-ul.eu/api/v1/upload",
             Self::Lithiio => "https://lobfile.com/api/v3/upload",
+            Self::ImageShack => "https://api.imageshack.com/v2/images",
+            Self::Flickr => "https://up.flickr.com/services/upload/",
+            Self::Puush => "https://puush.me/api/up",
             Self::Uguu => "https://uguu.se/upload.php?output=text",
             Self::Transfersh => "https://transfer.sh/",
         }
     }
     pub fn accepts(self, kind: &str) -> bool {
-        kind == "img" || self != Self::Vgyme && matches!(kind, "file" | "text")
+        kind == "img"
+            || (!self.is_photo_account() && self != Self::Vgyme && matches!(kind, "file" | "text"))
     }
     pub fn selected(self, task: &Value, kind: &str) -> bool {
         let target = &task[format!("{kind}Destination")];
@@ -63,7 +77,10 @@ impl PublicHost {
             || target == "FileUploader" && task[format!("{kind}FileDestination")] == self.key()
     }
     pub fn has_key(self) -> bool {
-        self.allow_anonymous() || matches!(self, Self::Sul | Self::Lithiio)
+        !matches!(self, Self::Uguu | Self::Transfersh)
+    }
+    pub fn is_photo_account(self) -> bool {
+        matches!(self, Self::ImageShack | Self::Flickr)
     }
     pub fn allow_anonymous(self) -> bool {
         matches!(self, Self::ImgFish | Self::Vgyme)
@@ -74,6 +91,9 @@ impl PublicHost {
             Self::Vgyme => &v["VgymeUserKey"],
             Self::Sul => &v["SulAPIKey"],
             Self::Lithiio => &v["LithiioSettings"]["UserAPIKey"],
+            Self::Puush => &v["PuushAPIKey"],
+            Self::ImageShack => &v["ImageShackSettings"]["Auth_token"],
+            Self::Flickr => &v["FlickrOAuthInfo"]["UserToken"],
             _ => &Value::Null,
         }
     }
@@ -88,7 +108,9 @@ impl PublicHost {
     }
     pub fn profile(self, v: &Value) -> Profile {
         let mut p = json!({"Name":self.title(), "RustXService":self.key()});
-        if self.has_key() {
+        if self.is_photo_account() {
+            photos::import(self, &mut p, v);
+        } else if self.has_key() {
             let raw = self.raw_key(v);
             let key = credential(raw).trim();
             p["APIKey"] = if key.starts_with("$DPAPIEncrypted$") {
@@ -113,6 +135,9 @@ impl PublicHost {
         Profile(p)
     }
     pub fn needs_key(self, p: &Profile) -> bool {
+        if self.is_photo_account() {
+            return photos::missing(self, p);
+        }
         let key = p.field("APIKey").trim();
         self.has_key()
             && (!self.allow_anonymous() || p.0["Anonymous"] != true)
@@ -120,7 +145,7 @@ impl PublicHost {
     }
     pub fn template(self, p: &Profile) -> Profile {
         let mut template = self.profile(&Value::Null);
-        if matches!(self, Self::Sul | Self::Lithiio) {
+        if self.is_photo_account() || matches!(self, Self::Sul | Self::Lithiio | Self::Puush) {
             template.0["Name"] = p.field("Name").into();
             return template;
         }
@@ -139,7 +164,9 @@ impl PublicHost {
         template
     }
     pub fn label(self, p: &Profile) -> &'static str {
-        if self.needs_key(p) {
+        if self.is_photo_account() {
+            photos::label(self, p)
+        } else if self.needs_key(p) {
             tr!("Enter API key", "Нужен API-ключ")
         } else if self.allow_anonymous() && p.0["Anonymous"] == true {
             tr!("Anonymous · public link", "Анонимно · публичная ссылка")
@@ -171,6 +198,9 @@ impl PublicHost {
                         .is_some_and(|n| (8..=32).contains(&n)),
                     tr!("Use an ID length of 8 to 32", "Длина ID от 8 до 32")
                 );
+            }
+            if self.is_photo_account() {
+                photos::validate(self, p)?;
             }
             return web(self.default_url());
         }
@@ -206,13 +236,18 @@ impl PublicHost {
         base: Url,
         file: Content,
     ) -> Result<Uploaded> {
-        if matches!(self, Self::Sul | Self::Lithiio) {
-            return file_links::send(self, client, p, file);
+        match self {
+            Self::ImageShack | Self::Flickr => return photos::send(self, client, p, file),
+            Self::Puush => return puush::send(client, p, file),
+            Self::Sul | Self::Lithiio => return file_links::send(self, client, p, file),
+            _ => {}
         }
         let mut request = client.post(base);
         let mut form = multipart::Form::new();
         let name = match self {
-            Self::Sul | Self::Lithiio => unreachable!(),
+            Self::Sul | Self::Lithiio | Self::ImageShack | Self::Flickr | Self::Puush => {
+                unreachable!()
+            }
             Self::ImgFish => {
                 request = request.header("Accept", "application/json");
                 if p.0["Anonymous"] != true {
@@ -246,7 +281,9 @@ impl PublicHost {
         };
         let request = request.multipart(form.part(name, part(file)?));
         let (url, deletion) = match self {
-            Self::Sul | Self::Lithiio => unreachable!(),
+            Self::Sul | Self::Lithiio | Self::ImageShack | Self::Flickr | Self::Puush => {
+                unreachable!()
+            }
             Self::ImgFish | Self::Vgyme => {
                 let v = json_response(request)?;
                 let (link, delete) = if self == Self::ImgFish {
