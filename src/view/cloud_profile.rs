@@ -20,6 +20,14 @@ impl CloudForm {
         let extra: &[&str] = match provider {
             Box | GoogleDrive | OneDrive => &["FolderID"],
             GoogleCloudStorage => &["Bucket", "ObjectPrefix", "Domain"],
+            BackblazeB2 => &["ApplicationKeyId", "Bucket", "ObjectPrefix", "Domain"],
+            AzureStorage => &[
+                "AccountName",
+                "Container",
+                "ObjectPrefix",
+                "Domain",
+                "CacheControl",
+            ],
             Dropbox => &["Folder"],
             Imgur => &["Album", "ClientID"],
             Gist => &[],
@@ -43,6 +51,16 @@ impl CloudForm {
                     })
                     .unwrap_or_default();
                 let hint = match key {
+                    "AccessToken" if provider == AzureStorage => {
+                        tr!("Account key", "Ключ аккаунта")
+                    }
+                    "AccessToken" if provider == BackblazeB2 => {
+                        tr!("Application key", "Ключ приложения")
+                    }
+                    "ApplicationKeyId" => tr!("Application key ID", "ID ключа приложения"),
+                    "AccountName" => "studioimages",
+                    "Container" => "screenshots",
+                    "CacheControl" => "max-age=3600",
                     "AccessToken" => tr!("Paste an access token", "Вставьте токен доступа"),
                     "FolderID" if provider == Box => "0",
                     "Bucket" => "example-bucket",
@@ -53,7 +71,7 @@ impl CloudForm {
                 };
                 let field = cx.new(|cx| {
                     InputState::new(w, cx)
-                        .masked(key == "AccessToken")
+                        .masked(matches!(key, "AccessToken" | "ApplicationKeyId"))
                         .default_value(value)
                         .placeholder(hint)
                 });
@@ -83,7 +101,7 @@ impl CloudForm {
     fn values(&self, cx: &App, token: bool) -> Profile {
         let mut p = self.profile.clone();
         for (key, field) in &self.fields {
-            if *key != "AccessToken" || token {
+            if !matches!(*key, "AccessToken" | "ApplicationKeyId") || token {
                 p.0[*key] = field.read(cx).value().trim().into();
             }
         }
@@ -108,6 +126,8 @@ impl CloudForm {
         let name = match provider {
             GoogleDrive => "Google Drive",
             GoogleCloudStorage => "Google Cloud Storage",
+            BackblazeB2 => "Backblaze B2",
+            AzureStorage => "Azure Blob Storage",
             Gist => "GitHub Gist",
             _ => provider.name(),
         };
@@ -145,14 +165,79 @@ impl CloudForm {
                 |s, cx| s.commit_profile(cx),
             )));
         let field = |key, label| self.field(key, label);
+        let secret = match provider {
+            BackblazeB2 => tr!("Application key", "Ключ приложения"),
+            AzureStorage => tr!("Account key", "Ключ аккаунта"),
+            _ => tr!("Access token", "Токен доступа"),
+        };
         let mut fields = col().flex_shrink_0().gap_3().child(
             row()
                 .child(field("Name", tr!("Name", "Название")).flex_1())
-                .child(field("AccessToken", tr!("Access token", "Токен доступа")).flex_1()),
+                .child(field("AccessToken", secret).flex_1()),
         );
         let folder = tr!("Folder ID", "ID папки");
         match provider {
             Box | GoogleDrive | OneDrive => fields = fields.child(field("FolderID", folder)),
+            BackblazeB2 | AzureStorage => {
+                if provider == BackblazeB2 {
+                    fields = fields.child(
+                        row()
+                            .child(
+                                field(
+                                    "ApplicationKeyId",
+                                    tr!("Application key ID", "ID ключа приложения"),
+                                )
+                                .flex_1(),
+                            )
+                            .child(field("Bucket", tr!("Bucket", "Бакет")).flex_1()),
+                    );
+                } else {
+                    fields = fields.child(
+                        row()
+                            .child(
+                                field("AccountName", tr!("Storage account", "Аккаунт хранилища"))
+                                    .flex_1(),
+                            )
+                            .child(field("Container", tr!("Container", "Контейнер")).flex_1()),
+                    );
+                    let mut zones = row()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(muted(tr!("Cloud", "Облако")));
+                    let active = match self.profile.field("Environment") {
+                        "" => "blob.core.windows.net",
+                        s => s,
+                    };
+                    for (suffix, label) in [
+                        ("blob.core.windows.net", tr!("Global", "Глобальное")),
+                        ("blob.core.usgovcloudapi.net", "US Gov"),
+                        ("blob.core.chinacloudapi.cn", tr!("China", "Китай")),
+                    ] {
+                        zones =
+                            zones.child(chip(cx, suffix, label, active == suffix, move |s, cx| {
+                                if let Some((_, ProfileFields::Cloud(form))) = &mut s.draft {
+                                    form.confirm_export = false;
+                                    form.profile.0["Environment"] = suffix.into();
+                                    cx.notify();
+                                }
+                            }));
+                    }
+                    fields = fields.child(zones);
+                }
+                fields = fields.child(
+                    row()
+                        .child(
+                            field("ObjectPrefix", tr!("Object prefix", "Префикс объекта")).flex_1(),
+                        )
+                        .when(provider == AzureStorage, |r| {
+                            r.child(field("CacheControl", "Cache-Control").flex_1())
+                        }),
+                );
+                fields = fields.child(field(
+                    "Domain",
+                    tr!("Link root · optional", "Адрес для ссылок · необязательно"),
+                ));
+            }
             GoogleCloudStorage => {
                 fields = fields
                     .child(
@@ -193,7 +278,7 @@ impl CloudForm {
             .child(title)
         };
         let mut options = row().flex_wrap().gap_1();
-        if provider != Imgur {
+        if !matches!(provider, Imgur | BackblazeB2 | AzureStorage) {
             let label = match provider {
                 GoogleCloudStorage => tr!("Public read", "Всем на чтение"),
                 Gist => tr!("Public Gist", "Публичный Gist"),
@@ -225,7 +310,9 @@ impl CloudForm {
                 ));
             }
         }
-        fields = fields.child(options);
+        if !matches!(provider, BackblazeB2 | AzureStorage) {
+            fields = fields.child(options);
+        }
         if provider == GoogleCloudStorage {
             fields = fields.child(
                 row()
@@ -240,11 +327,13 @@ impl CloudForm {
         let sample = self.values(cx, false);
         let preview = match self.provider.sample_link(&sample) {
             Ok(value) => row()
-                .child(icon(if provider == GoogleCloudStorage {
-                    I::Link2
-                } else {
-                    I::CloudUpload
-                }))
+                .child(icon(
+                    if matches!(provider, GoogleCloudStorage | BackblazeB2 | AzureStorage) {
+                        I::Link2
+                    } else {
+                        I::CloudUpload
+                    },
+                ))
                 .child(
                     div()
                         .flex_1()
@@ -256,6 +345,14 @@ impl CloudForm {
             Err(error) => muted(error.to_string()).text_color(rgb(ORANGE)),
         };
         let note = match provider {
+            BackblazeB2 => tr!(
+                "The bucket controls access. A new upload with the same name creates a version.",
+                "Доступ задаёт бакет. Повторная загрузка с тем же именем создаёт версию."
+            ),
+            AzureStorage => tr!(
+                "Container permissions apply. Existing blobs are never replaced.",
+                "Доступ задаёт контейнер. Существующие объекты не перезаписываются."
+            ),
             GoogleCloudStorage if sample.0["Share"] == true => tr!(
                 "Anyone can read the object if the bucket allows public ACLs.",
                 "Объект будет доступен всем, если бакет разрешает публичные ACL."
@@ -292,13 +389,13 @@ impl CloudForm {
                 row()
                     .flex_wrap()
                     .child(div().text_color(rgb(ORANGE)).text_size(px(13.)).child(tr!(
-                        "A full profile includes the token in plain text.",
-                        "В полном профиле токен виден открытым текстом."
+                        "A full profile includes credentials in plain text.",
+                        "Полный профиль хранит данные доступа открытым текстом."
                     )))
                     .child(btn(
                         cx,
                         "cloud-template",
-                        tr!("Without token", "Без токена"),
+                        tr!("Without credentials", "Без данных доступа"),
                         I::File,
                         |s, cx| {
                             if let Some((_, ProfileFields::Cloud(f))) = &mut s.draft {
@@ -336,6 +433,10 @@ impl CloudForm {
         for (key, field) in &self.fields {
             let value = match *key {
                 "Bucket" => "example-archive",
+                "AccountName" => "studioimages",
+                "Container" => "screenshots",
+                "CacheControl" => "max-age=300",
+                "ApplicationKeyId" => "demoapplicationid",
                 "Domain" => "cdn.example.org",
                 "AccessToken" => "sample-token-123",
                 "FolderID" => "12457",
@@ -355,6 +456,19 @@ impl CloudForm {
             self.profile.0["Access"] = "company".into();
         }
         let profile = self.read(cx).unwrap();
+        if matches!(self.provider, Service::BackblazeB2 | Service::AzureStorage) {
+            assert!(!self.provider.missing_access(&profile));
+            let fresh = Self::new(self.provider, profile.clone(), w, cx);
+            assert_eq!(fresh.read(cx).unwrap().0, profile.0);
+            assert!(
+                !self
+                    .provider
+                    .template(&profile)
+                    .json()
+                    .contains("demoapplicationid")
+            );
+            assert!(!self.values(cx, false).json().contains("demoapplicationid"));
+        }
         assert_eq!(profile.field("AccessToken"), "sample-token-123");
         assert!(
             self.provider

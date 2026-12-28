@@ -16,6 +16,10 @@ use std::{
 };
 use uuid::Uuid;
 
+mod azure;
+mod b2;
+mod blobs;
+mod drive;
 mod files;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,9 +31,11 @@ pub enum Service {
     Gist,
     Box,
     GoogleCloudStorage,
+    BackblazeB2,
+    AzureStorage,
 }
 
-const SERVICES: [Service; 7] = [
+const SERVICES: [Service; 9] = [
     Service::Dropbox,
     Service::GoogleDrive,
     Service::OneDrive,
@@ -37,11 +43,22 @@ const SERVICES: [Service; 7] = [
     Service::Gist,
     Service::Box,
     Service::GoogleCloudStorage,
+    Service::BackblazeB2,
+    Service::AzureStorage,
 ];
 
 impl Service {
     pub fn template(self, profile: &Profile) -> Profile {
         let fields: &[&str] = match self {
+            Self::BackblazeB2 => &["Bucket", "ObjectPrefix", "Domain"],
+            Self::AzureStorage => &[
+                "AccountName",
+                "Container",
+                "Environment",
+                "ObjectPrefix",
+                "Domain",
+                "CacheControl",
+            ],
             Self::Box => &["FolderID", "Access", "Share"],
             Self::GoogleCloudStorage => &[
                 "Bucket",
@@ -81,6 +98,8 @@ impl Service {
             Self::Gist => "Gist",
             Self::Box => "Box",
             Self::GoogleCloudStorage => "GoogleCloudStorage",
+            Self::BackblazeB2 => "BackblazeB2",
+            Self::AzureStorage => "AzureStorage",
         }
     }
     pub fn of(p: &Profile) -> Option<Self> {
@@ -102,13 +121,26 @@ impl Service {
             Self::Gist => "https://api.github.com/gists",
             Self::Box => "https://upload.box.com/api/2.0/files/content",
             Self::GoogleCloudStorage => "https://storage.googleapis.com/upload/storage/v1/b",
+            Self::BackblazeB2 => "https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
+            Self::AzureStorage => "https://blob.core.windows.net",
         }
     }
+    pub fn missing_access(self, p: &Profile) -> bool {
+        let absent = |key| p.field(key).is_empty() || p.field(key).starts_with("$DPAPIEncrypted$");
+        (absent("AccessToken") && (self != Self::Imgur || absent("ClientID")))
+            || (self == Self::BackblazeB2 && absent("ApplicationKeyId"))
+    }
     pub fn label(self, p: &Profile) -> &'static str {
-        if p.field("AccessToken").is_empty()
-            && (self != Self::Imgur || p.field("ClientID").is_empty())
-        {
-            tr!("Enter access token", "Нужен токен доступа")
+        if self.missing_access(p) {
+            match self {
+                Self::BackblazeB2 => tr!("Enter key ID and key", "Нужны ID и ключ"),
+                Self::AzureStorage => tr!("Enter account key", "Нужен ключ аккаунта"),
+                _ => tr!("Enter access token", "Нужен токен доступа"),
+            }
+        } else if self == Self::BackblazeB2 {
+            tr!("Bucket permissions", "По правам бакета")
+        } else if self == Self::AzureStorage {
+            tr!("Container permissions", "По правам контейнера")
         } else if self == Self::Box && p.0["Share"] == true {
             match files::box_access(&p.0["Access"]) {
                 Some("open") => tr!("Public link", "Публичная ссылка"),
@@ -137,6 +169,9 @@ impl Service {
     }
     pub fn accounts(raw: &Value) -> impl Iterator<Item = Profile> + '_ {
         SERVICES.into_iter().filter_map(move |service| {
+            if matches!(service, Self::BackblazeB2 | Self::AzureStorage) {
+                return blobs::account(service, raw);
+            }
             let auth = &raw[service.account_key()];
             let token = auth["Token"]["access_token"].as_str().unwrap_or_default();
             if token.is_empty()
@@ -170,6 +205,7 @@ impl Service {
                 }
             };
             match service {
+                Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
                 Self::Box => {
                     let folder = raw["BoxSelectedFolder"].get("id").unwrap_or(&Value::Null);
                     set("Share", &raw["BoxShare"]);
@@ -236,9 +272,11 @@ impl Service {
         })
     }
     pub fn config(raw: &Value) -> bool {
-        raw["GoogleCloudStorageBucket"]
-            .as_str()
-            .is_some_and(|s| !s.trim().is_empty())
+        blobs::configured(raw, Service::BackblazeB2)
+            || blobs::configured(raw, Service::AzureStorage)
+            || raw["GoogleCloudStorageBucket"]
+                .as_str()
+                .is_some_and(|s| !s.trim().is_empty())
             || SERVICES
                 .iter()
                 .any(|s| raw.get(s.account_key()).is_some_and(Value::is_object))
@@ -350,6 +388,7 @@ impl Service {
         );
         let folder = p.field("FolderID");
         let request = match self {
+            Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
             Self::Box => files::box_request(client, p, file)?,
             Self::GoogleCloudStorage => files::gcs_request(client, p, file)?,
             Self::Dropbox => {
@@ -374,11 +413,8 @@ impl Service {
                     .body(Body::sized(file.reader, file.len))
             }
             Self::GoogleDrive => {
-                ensure!(file.len <= 5_000_000, large);
-                let mut meta = json!({"name":file.name});
-                if !folder.is_empty() {
-                    meta["parents"] = json!([id(folder)?])
-                }
+                ensure!(file.len <= drive::MULTIPART_LIMIT, large);
+                let meta = drive::metadata(p, &file.name)?;
                 let (content_type, body) = related(meta, file);
                 client
                     .post(self.endpoint())
@@ -461,14 +497,23 @@ impl Service {
     }
     pub fn send(self, client: &Client, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         let file = Content::new(source)?;
+        match self {
+            Self::BackblazeB2 => return b2::send(client, p, file),
+            Self::AzureStorage => return azure::send(client, p, file),
+            _ => (),
+        }
         let filename = file.name.clone();
-        let result = json_reply(self.request(client, p, file)?).with_context(|| {
-            tr_format!(
-                "{} upload failed. Check access and token expiry",
-                "Ошибка отправки в {}. Проверьте права и срок действия токена",
-                self.name()
-            )
-        })?;
+        let result = if self == Self::GoogleDrive && file.len > drive::MULTIPART_LIMIT {
+            drive::send(client, p, file)?
+        } else {
+            json_reply(self.request(client, p, file)?).with_context(|| {
+                tr_format!(
+                    "{} upload failed. Check access and token expiry",
+                    "Ошибка отправки в {}. Проверьте права и срок действия токена",
+                    self.name()
+                )
+            })?
+        };
         let url = self.link(client, p, &result, &filename).context(tr!(
             "Uploaded, but no link is available. Check sharing permissions before retrying",
             "Файл загружен, но нет ссылки. Проверьте права доступа перед повтором"
@@ -494,6 +539,7 @@ impl Service {
         let token = p.field("AccessToken");
         let field = |key: &str| record[key].as_str().context(missing);
         match self {
+            Self::BackblazeB2 | Self::AzureStorage => unreachable!(),
             Self::Box => files::box_link(client, p, record),
             Self::GoogleCloudStorage => files::gcs_link(p, record),
             Self::Dropbox => {
@@ -579,6 +625,10 @@ impl Service {
 }
 fn json_reply(request: RequestBuilder) -> Result<Value> {
     let response = request.send().map_err(|e| e.without_url())?;
+    json_response(response)
+}
+
+fn json_response(response: reqwest::blocking::Response) -> Result<Value> {
     ensure!(response.status().is_success(), "HTTP {}", response.status());
     let mut bytes = Vec::new();
     response.take(2_097_153).read_to_end(&mut bytes)?;
@@ -609,7 +659,7 @@ mod tests {
     fn cloud_templates_include_only_destination_settings() {
         for service in SERVICES {
             let p = Profile(
-                json!({"RustXService":service.name(),"Name":"Test","FolderID":"42","Bucket":"screens","Domain":"cdn.example.org","Share":true,"Access":"company","Direct":true,"ClientID":"secret","AccessToken":"secret","PrivateField":"secret","Headers":{"x":"secret"}}),
+                json!({"RustXService":service.name(),"Name":"Test","FolderID":"42","Bucket":"screens","AccountName":"studio","Container":"images","Domain":"cdn.example.org","Share":true,"Access":"company","Direct":true,"ClientID":"secret","AccessToken":"secret","PrivateField":"secret","Headers":{"x":"secret"}}),
             );
             let template = service.template(&p);
             assert!(!template.json().contains("secret"));
@@ -650,6 +700,7 @@ mod tests {
             assert_eq!(req.url().scheme(), "https");
             assert_eq!(req.headers()["authorization"], "Bearer example");
             match service {
+                Service::BackblazeB2 | Service::AzureStorage => unreachable!(),
                 Service::Dropbox => {
                     let arg: Value =
                         serde_json::from_str(req.headers()["dropbox-api-arg"].to_str().unwrap())

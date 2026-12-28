@@ -106,6 +106,10 @@ fn base(p: &Profile) -> Result<Url> {
         };
         return Ok(Url::parse(&format!("https://{host}/{bucket}"))?);
     }
+    https_root(domain)
+}
+
+pub(super) fn https_root(domain: &str) -> Result<Url> {
     let error = tr!(
         "Enter an HTTPS link root without credentials, query or fragment",
         "Укажите HTTPS-адрес без логина, параметров и фрагмента"
@@ -130,7 +134,7 @@ fn base(p: &Profile) -> Result<Url> {
     Ok(url)
 }
 
-fn check_name(name: &str) -> Result<()> {
+pub(super) fn check_name(name: &str) -> Result<()> {
     ensure!(
         name.len() <= 1024
             && !name.contains('\\')
@@ -214,6 +218,14 @@ pub(super) fn gcs_link(p: &Profile, record: &Value) -> Result<String> {
 impl Service {
     pub fn profile_url(self, p: &Profile) -> Result<Url> {
         match self {
+            Self::BackblazeB2 => {
+                blobs::object(p, "sample.png")?;
+                b2::bucket(p)?;
+            }
+            Self::AzureStorage => {
+                blobs::object(p, "sample.png")?;
+                return azure::base(p);
+            }
             Self::Box => {
                 box_folder(p)?;
             }
@@ -228,6 +240,16 @@ impl Service {
 
     pub fn sample_link(self, p: &Profile) -> Result<String> {
         match self {
+            Self::BackblazeB2 => {
+                let key = blobs::object(p, "sample.png")?;
+                let bucket = b2::bucket(p)?;
+                if p.field("Domain").is_empty() {
+                    Ok(format!("b2://{bucket}/{key}"))
+                } else {
+                    blobs::link(p, Url::parse(self.endpoint())?, &key)
+                }
+            }
+            Self::AzureStorage => blobs::link(p, azure::base(p)?, &blobs::object(p, "sample.png")?),
             Self::GoogleCloudStorage => gcs_link(
                 p,
                 &json!({"bucket":bucket(p)?,"name":object_name(p,"sample.png","image/png")?}),
