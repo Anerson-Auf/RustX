@@ -193,6 +193,51 @@ mod tests {
     }
 
     #[test]
+    fn text_services_preserve_credentials_policy_and_shortcut_routes() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"TextDestination":7}});
+        let keys = json!({"Version":"22.5","Hotkeys":[{"HotkeyInfo":{"Hotkey":"F5"},"TaskSettings":{
+            "Job":"UploadText","UseDefaultDestinations":false,"TextDestination":1
+        }}]});
+        let raw = json!({"OneTimeSecretAPIUsername":"example@example.org","OneTimeSecretAPIKey":"$DPAPIEncrypted$secret"});
+        let (cfg, report) = Config::default().merge(vec![prefs, keys, raw]).unwrap();
+        let secret = &cfg.profiles[cfg.text.unwrap()];
+        assert_eq!(secret.field("RustXService"), "OneTimeSecret");
+        assert!(secret.field("APIKey").is_empty() && secret.0["RequireUser"] == true);
+        assert!(
+            !report.contains("example@example.org") && !report.contains("$DPAPIEncrypted$secret")
+        );
+        let paste = &cfg.profiles[cfg.keys[0].profile.unwrap()];
+        assert_eq!(paste.field("RustXService"), "Paste2");
+        for profile in [secret, paste] {
+            assert!(
+                profile.supports("text") && !profile.supports("file") && !profile.supports("img")
+            );
+        }
+        assert!(!cfg.auto);
+    }
+
+    #[test]
+    fn youtube_imports_select_only_files_and_require_local_consent_to_publish() {
+        use crate::config::parse_profile;
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"FileDestination":"YouTube"}});
+        let accounts = json!({"YouTubeOAuth2Info":{"Token":{"access_token":"$DPAPIEncrypted$not-a-token"}},"YouTubeUseShortenedLink":true,"YouTubePrivacyType":"public"});
+        let (cfg, _) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let video = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(video.field("RustXService"), "YouTube");
+        assert_eq!(video.field("Privacy"), "private");
+        assert!(video.field("AccessToken").is_empty());
+        assert!(video.supports("file") && !video.supports("img") && !video.supports("text"));
+        assert!(video.0["Short"] == true && !cfg.auto);
+        let unsafe_profile = json!({"RustXService":"YouTube","AccessToken":"sample","Privacy":"public","PublicationApproved":"public"});
+        let direct = parse_profile(&unsafe_profile.to_string()).unwrap();
+        let (cfg, _) = Config::default().merge(vec![unsafe_profile]).unwrap();
+        for profile in [&direct, &*cfg.profiles[0]] {
+            assert_eq!(profile.field("Privacy"), "private");
+            assert!(profile.0["PublicationApproved"].is_null());
+        }
+    }
+
+    #[test]
     fn pushbullet_uses_one_account_for_share_and_file_routes() {
         let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"URLSharingServiceDestination":9,"FileDestination":"Pushbullet","ImageDestination":"FileUploader","ImageFileDestination":"Pushbullet"}});
         let accounts = json!({"PushbulletSettings":{"UserAPIKey":"sample-token","DeviceList":[{"Key":"device123"}],"SelectedDevice":0}});
@@ -293,6 +338,21 @@ mod tests {
             assert_eq!(copy.profiles[0].0, p.0);
         }
     }
+    #[test]
+    fn file_host_keys_follow_versioned_destinations_and_stay_out_of_reports() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"FileDestination":24,
+            "ImageDestination":"FileUploader","ImageFileDestination":23}});
+        let accounts = json!({"SulAPIKey":"demo-sul","LithiioSettings":{"UserAPIKey":"$DPAPIEncrypted$demo-lobfile"}});
+        let (cfg, report) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let sul = &cfg.profiles[cfg.image.unwrap()];
+        let lobfile = &cfg.profiles[cfg.file.unwrap()];
+        assert_eq!(sul.field("RustXService"), "Sul");
+        assert_eq!(sul.field("APIKey"), "demo-sul");
+        assert_eq!(lobfile.field("RustXService"), "Lithiio");
+        assert!(lobfile.field("APIKey").is_empty());
+        assert!(!report.contains("demo-") && !cfg.auto);
+    }
+
     #[test]
     fn public_hosts_preserve_default_and_override_routes_without_leaking_keys() {
         let prefs = json!({"Version":"22.5.0","DefaultTaskSettings":{

@@ -30,6 +30,7 @@ pub(crate) enum Template {
     AzureStorage,
     BackblazeB2,
     Pushbullet,
+    YouTube,
     OneDrive,
     Imgur,
     Gist,
@@ -42,10 +43,14 @@ const GROUPS: [&[Template]; 7] = [
     &[
         Paste(crate::hosted::PasteHost::Pastebin),
         Paste(crate::hosted::PasteHost::PasteEe),
+        Paste(crate::hosted::PasteHost::OneTimeSecret),
+        Paste(crate::hosted::PasteHost::Paste2),
         Gist,
     ],
     &[
         Public(PublicHost::ImgFish),
+        Public(PublicHost::Sul),
+        Public(PublicHost::Lithiio),
         Public(PublicHost::Vgyme),
         Public(PublicHost::Uguu),
         Public(PublicHost::Transfersh),
@@ -63,6 +68,7 @@ const GROUPS: [&[Template]; 7] = [
         AzureStorage,
         BackblazeB2,
         Pushbullet,
+        YouTube,
         Imgur,
     ],
     &[
@@ -84,6 +90,7 @@ impl Template {
             Paste(host) => host.title(),
             BackblazeB2 => "Backblaze B2",
             Pushbullet => "Pushbullet",
+            YouTube => "YouTube",
             AzureStorage => "Azure Blob Storage",
             Links(provider) => provider.title(),
             Public(host) => host.title(),
@@ -183,6 +190,9 @@ impl Template {
             }
             Gist => json!({"RustXService":"Gist","AccessToken":"","Share":false,"Direct":false}),
             Pushbullet => json!({"RustXService":"Pushbullet","AccessToken":"","DeviceID":""}),
+            YouTube => {
+                json!({"RustXService":"YouTube","AccessToken":"","Privacy":"private","Short":false})
+            }
         };
         v["Name"] = if matches!(self, Custom | Shortener | Share) {
             ""
@@ -218,6 +228,7 @@ pub(super) fn picker(cx: &Cx) -> Div {
                 Public(PublicHost::Vgyme) => I::Image,
                 Public(_) => I::FileUp,
                 Chevereto | Imgur | Immich => I::Image,
+                YouTube => I::Video,
                 Hastebin | Gist | Paste(_) => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
                 Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive | BoxStorage
