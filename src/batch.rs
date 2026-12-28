@@ -140,6 +140,9 @@ impl Item {
         self.masked.as_deref().or(self.remote.as_deref())
     }
     pub fn compatible(&self, profile: &Profile) -> bool {
+        if crate::cloud::Service::of(profile) == Some(crate::cloud::Service::YouTube) {
+            return crate::cloud::youtube::supports(&self.path);
+        }
         profile.supports(self.kind()) || profile.supports("file")
     }
     pub fn as_text(&self, plan: &Config) -> bool {
@@ -287,11 +290,18 @@ impl Queue {
         queue.items.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(queue)
     }
+    pub fn has_one_time_link(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(&item.state, State::Sent(link) if link.one_time()))
+    }
     pub fn links(&self) -> String {
         self.items
             .iter()
             .filter_map(|i| {
-                if let State::Sent(url) = &i.state {
+                if let State::Sent(url) = &i.state
+                    && !url.one_time()
+                {
                     Some(url.best())
                 } else {
                     None
@@ -534,7 +544,15 @@ impl Shell {
                 .items
                 .iter()
                 .any(|f| matches!(&f.state,State::Sent(l) if l.issue));
-            if plan.copy_url {
+            if q.has_one_time_link() {
+                self.message(
+                    tr!(
+                        "Copy one-time links individually",
+                        "Копируйте одноразовые ссылки по отдельности"
+                    ),
+                    cx,
+                )
+            } else if plan.copy_url {
                 let mut text = String::new();
                 for item in &q.items {
                     if let State::Sent(link) = &item.state {
@@ -696,6 +714,33 @@ mod tests {
                 .into(),
             ],
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn youtube_queue_accepts_only_video_sources_even_with_a_manual_override() {
+        let cfg = Config {
+            profiles: vec![Profile(json!({"RustXService":"YouTube","Privacy":"private"})).into()],
+            file: Some(0),
+            ..Default::default()
+        };
+        let stamp = Stamp {
+            size: 1024,
+            modified: 1,
+            created: 1,
+        };
+        for (name, expected) in [
+            ("take.MP4", Some(0)),
+            ("take.webm", Some(0)),
+            ("short.gif", None),
+            ("notes.txt", None),
+            ("frame.png", None),
+            ("video.mp4.bak", None),
+        ] {
+            for server in [None, Some(0)] {
+                let item = Item::new(name.into(), stamp, None, &cfg, &cfg.files, None, server);
+                assert_eq!(item.server, expected, "{name}");
+            }
         }
     }
 
@@ -864,6 +909,12 @@ mod tests {
         q.start();
         assert!(q.advance().is_none());
         assert_eq!(q.links(), "https://example.org/1\r\nhttps://example.org/2");
+        q.items[1].state = State::Sent(Arc::new(crate::links::Link {
+            url: "https://onetimesecret.com/secret/sample".into(),
+            ..Default::default()
+        }));
+        assert!(q.has_one_time_link());
+        assert_eq!(q.links(), "https://example.org/1");
     }
     #[test]
     fn changed_input_is_refused_before_network_then_reviewed_bytes_upload() {

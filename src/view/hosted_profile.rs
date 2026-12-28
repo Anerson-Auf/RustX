@@ -282,6 +282,12 @@ impl HostedForm {
                     p.0[*key] = n.into();
                 }
                 "Token" if host == Hosted::Hastebin && !self.on("RequireToken") => (),
+                "Username" | "APIKey"
+                    if host == Hosted::Paste(PasteHost::OneTimeSecret)
+                        && !self.on("RequireUser") =>
+                {
+                    p.0[*key] = "".into();
+                }
                 "UserKey"
                     if !self.on("RequireUser") && self.options.field("Exposure") != "Private" => {}
                 "SharePassword" if !self.on("RequirePassword") => (),
@@ -711,6 +717,7 @@ impl HostedForm {
                 "ResultURL" => "https://cdn.example.org/screenshots",
                 "ResultQuery" => "key=demo",
                 "Query" => "upload=demo",
+                "Username" if host == Paste(PasteHost::OneTimeSecret) => "sample@example.org",
                 "Username" | "Login" => "demo",
                 "Library" => "demo-library",
                 "Folder" => "/Screenshots",
@@ -760,6 +767,12 @@ impl HostedForm {
                 options["Encrypted"] = true.into();
                 options["Expiration"] = "H1".into();
             }
+            Paste(PasteHost::OneTimeSecret) => {
+                options["RequireUser"] = true.into();
+                options["Region"] = "eu".into();
+                options["Expiration"] = "M10".into();
+            }
+            Paste(PasteHost::Paste2) => {}
             Public(_) => unreachable!(),
         }
         let p = self.read(cx).unwrap();
@@ -768,7 +781,10 @@ impl HostedForm {
         assert_eq!(fresh.read(cx).unwrap().0, p.0);
         let template = host.template(&p);
         assert!(!template.json().contains("demo-secret") && !template.json().contains("=demo"));
-        assert!(host.missing_access(&template).is_some());
+        assert_eq!(
+            host.missing_access(&template).is_some(),
+            host != Paste(PasteHost::Paste2)
+        );
         template.validate().unwrap();
         if host == Plik {
             assert_eq!(p.0["TTL"], 1.5);

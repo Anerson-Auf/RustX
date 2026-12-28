@@ -85,6 +85,13 @@ pub fn parse(value: &str) -> Result<Vec<Url>> {
             bad.clone()
         );
         upload::check_url(line).context(bad.clone())?;
+        ensure!(
+            !crate::hosted::PasteHost::private_link(line),
+            tr_format!(
+                "Line {number} · downloading can consume a one-time link",
+                "Строка {number} · скачивание может погасить одноразовую ссылку"
+            )
+        );
         let mut url = Url::parse(line).map_err(|_| anyhow::Error::msg(bad))?;
         url.set_fragment(None);
         if seen.insert(url.clone()) {
@@ -388,6 +395,7 @@ mod tests {
             "https://a/\\x",
             "http://example.org/\0",
             "https://ok.test\nbad",
+            "https://ok.test\r\nhttps://eu.onetimesecret.com/secret/sample",
         ] {
             assert!(parse(s).is_err());
         }

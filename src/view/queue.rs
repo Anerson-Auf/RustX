@@ -146,7 +146,7 @@ impl Queue {
                 |s, cx| s.close_batch(cx),
             ))
             .child(div().flex_1());
-        if done > 0 {
+        if done > 0 && !self.has_one_time_link() {
             footer = footer.child(btn(
                 cx,
                 "batch-copy",
@@ -276,6 +276,9 @@ impl Queue {
             })
             .unwrap_or_else(|| tr!("Choose server", "Выберите сервер").into());
         let detail = match &f.state {
+            State::Sent(url) if url.one_time() => {
+                tr!("One-time link ready", "Одноразовая ссылка готова").into()
+            }
             State::Sent(url) => url.best().to_owned(),
             State::Unconfirmed(reason) => {
                 tr_format!("Check server · {reason}", "Проверьте сервер · {reason}")

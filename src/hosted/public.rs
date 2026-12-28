@@ -4,12 +4,21 @@ use super::*;
 pub enum PublicHost {
     ImgFish,
     Vgyme,
+    Sul,
+    Lithiio,
     Uguu,
     Transfersh,
 }
 
 impl PublicHost {
-    pub const ALL: [Self; 4] = [Self::ImgFish, Self::Vgyme, Self::Uguu, Self::Transfersh];
+    pub const ALL: [Self; 6] = [
+        Self::ImgFish,
+        Self::Vgyme,
+        Self::Uguu,
+        Self::Transfersh,
+        Self::Sul,
+        Self::Lithiio,
+    ];
 
     pub fn of(p: &Profile) -> Option<Self> {
         Self::ALL
@@ -20,6 +29,8 @@ impl PublicHost {
         match self {
             Self::ImgFish => "ImgFish",
             Self::Vgyme => "Vgyme",
+            Self::Sul => "Sul",
+            Self::Lithiio => "Lithiio",
             Self::Uguu => "Uguu",
             Self::Transfersh => "Transfersh",
         }
@@ -27,6 +38,8 @@ impl PublicHost {
     pub fn title(self) -> &'static str {
         match self {
             Self::Vgyme => "vgy.me",
+            Self::Sul => "s-ul",
+            Self::Lithiio => "LobFile",
             Self::Transfersh => "transfer.sh",
             _ => self.key(),
         }
@@ -35,6 +48,8 @@ impl PublicHost {
         match self {
             Self::ImgFish => "https://img.fish/up",
             Self::Vgyme => "https://vgy.me/upload",
+            Self::Sul => "https://s-ul.eu/api/v1/upload",
+            Self::Lithiio => "https://lobfile.com/api/v3/upload",
             Self::Uguu => "https://uguu.se/upload.php?output=text",
             Self::Transfersh => "https://transfer.sh/",
         }
@@ -48,12 +63,17 @@ impl PublicHost {
             || target == "FileUploader" && task[format!("{kind}FileDestination")] == self.key()
     }
     pub fn has_key(self) -> bool {
+        self.allow_anonymous() || matches!(self, Self::Sul | Self::Lithiio)
+    }
+    pub fn allow_anonymous(self) -> bool {
         matches!(self, Self::ImgFish | Self::Vgyme)
     }
     fn raw_key(self, v: &Value) -> &Value {
         match self {
             Self::ImgFish => &v["ImgFishSettings"]["APIKey"],
             Self::Vgyme => &v["VgymeUserKey"],
+            Self::Sul => &v["SulAPIKey"],
+            Self::Lithiio => &v["LithiioSettings"]["UserAPIKey"],
             _ => &Value::Null,
         }
     }
@@ -70,9 +90,17 @@ impl PublicHost {
         let mut p = json!({"Name":self.title(), "RustXService":self.key()});
         if self.has_key() {
             let raw = self.raw_key(v);
-            p["APIKey"] = credential(raw).trim().into();
+            let key = credential(raw).trim();
+            p["APIKey"] = if key.starts_with("$DPAPIEncrypted$") {
+                ""
+            } else {
+                key
+            }
+            .into();
             // A missing uploader file and an explicitly empty key are different.
-            p["Anonymous"] = raw.as_str().is_some_and(|s| s.trim().is_empty()).into();
+            if self.allow_anonymous() {
+                p["Anonymous"] = raw.as_str().is_some_and(|s| s.trim().is_empty()).into();
+            }
             if self == Self::ImgFish {
                 p["FileIDLength"] = v["ImgFishSettings"]
                     .get("FileIDLength")
@@ -85,10 +113,17 @@ impl PublicHost {
         Profile(p)
     }
     pub fn needs_key(self, p: &Profile) -> bool {
-        self.has_key() && p.0["Anonymous"] != true && credential(&p.0["APIKey"]).trim().is_empty()
+        let key = p.field("APIKey").trim();
+        self.has_key()
+            && (!self.allow_anonymous() || p.0["Anonymous"] != true)
+            && (key.is_empty() || key.starts_with("$DPAPIEncrypted$"))
     }
     pub fn template(self, p: &Profile) -> Profile {
         let mut template = self.profile(&Value::Null);
+        if matches!(self, Self::Sul | Self::Lithiio) {
+            template.0["Name"] = p.field("Name").into();
+            return template;
+        }
         for key in [
             "Name",
             "Anonymous",
@@ -106,7 +141,7 @@ impl PublicHost {
     pub fn label(self, p: &Profile) -> &'static str {
         if self.needs_key(p) {
             tr!("Enter API key", "Нужен API-ключ")
-        } else if self.has_key() && p.0["Anonymous"] == true {
+        } else if self.allow_anonymous() && p.0["Anonymous"] == true {
             tr!("Anonymous · public link", "Анонимно · публичная ссылка")
         } else {
             tr!("Public link", "Публичная ссылка")
@@ -117,6 +152,13 @@ impl PublicHost {
             ensure!(
                 p.0.get("Anonymous").is_none_or(Value::is_boolean),
                 bad_url()
+            );
+            ensure!(
+                self.allow_anonymous() || p.0["Anonymous"] != true,
+                tr!(
+                    "This service requires an API key",
+                    "Для этого сервиса нужен API-ключ"
+                )
             );
             ensure!(
                 p.0.get("Server").is_none_or(|s| s == self.default_url()),
@@ -164,9 +206,13 @@ impl PublicHost {
         base: Url,
         file: Content,
     ) -> Result<Uploaded> {
+        if matches!(self, Self::Sul | Self::Lithiio) {
+            return file_links::send(self, client, p, file);
+        }
         let mut request = client.post(base);
         let mut form = multipart::Form::new();
         let name = match self {
+            Self::Sul | Self::Lithiio => unreachable!(),
             Self::ImgFish => {
                 request = request.header("Accept", "application/json");
                 if p.0["Anonymous"] != true {
@@ -200,6 +246,7 @@ impl PublicHost {
         };
         let request = request.multipart(form.part(name, part(file)?));
         let (url, deletion) = match self {
+            Self::Sul | Self::Lithiio => unreachable!(),
             Self::ImgFish | Self::Vgyme => {
                 let v = json_response(request)?;
                 let (link, delete) = if self == Self::ImgFish {

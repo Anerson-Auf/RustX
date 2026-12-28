@@ -235,7 +235,14 @@ impl Shell {
                     s.message("", cx)
                 },
             ))
-            .child(title(tr!("Link formats", "Форматы ссылки")).flex_shrink_0())
+            .child(
+                title(if link.one_time() {
+                    tr!("One-time link", "Одноразовая ссылка")
+                } else {
+                    tr!("Link formats", "Форматы ссылки")
+                })
+                .flex_shrink_0(),
+            )
             .child(div().flex_1())
             .when_some(link.path.as_ref().and_then(|p| p.file_name()), |r, name| {
                 r.child(muted(name.to_string_lossy().to_string()).max_w(px(238.)))
@@ -253,6 +260,15 @@ impl Shell {
             I::Copy,
             |s, cx| s.copy_result(cx),
         )));
+        if link.one_time() {
+            return col().flex_1().gap_3().child(header)
+                .child(div().text_size(px(14.)).child(tr!(
+                    "Copy the link and send it directly to the recipient. Opening it or generating a link preview can use it up.",
+                    "Скопируйте ссылку и передайте получателю напрямую. При открытии или предпросмотре она может стать недоступной."
+                )))
+                .child(actions.child(btn(cx,"one-time-qr","QR",I::QrCode,move|s,cx|s.show_qr(qr.clone(),cx))))
+                .child(muted(tr!("RustX skips History. Your clipboard may keep a copy.","В истории RustX ссылки не будет. Она может остаться в буфере обмена.")));
+        }
         if upload::check_url(url).is_ok() {
             actions = actions
                 .child(btn(

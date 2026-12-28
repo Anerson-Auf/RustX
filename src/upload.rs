@@ -335,6 +335,13 @@ impl Session {
     pub fn shorten(&self, p: &Profile, input: &str) -> Result<String> {
         check_url(input)?;
         ensure!(
+            !crate::hosted::PasteHost::private_link(input),
+            tr!(
+                "Copy the one-time link directly",
+                "Скопируйте одноразовую ссылку напрямую"
+            )
+        );
+        ensure!(
             p.shortens_urls(),
             tr!(
                 "Choose a URL shortener",
@@ -348,6 +355,13 @@ impl Session {
     }
     pub fn share(&self, p: &Profile, input: &str) -> Result<()> {
         check_url(input)?;
+        ensure!(
+            !crate::hosted::PasteHost::private_link(input),
+            tr!(
+                "Copy the one-time link directly",
+                "Скопируйте одноразовую ссылку напрямую"
+            )
+        );
         ensure!(
             p.shares_urls(),
             tr!(

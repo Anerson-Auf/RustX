@@ -14,7 +14,7 @@ impl PublicForm {
     pub(super) fn new(host: PublicHost, profile: &Profile, w: &mut Window, cx: &mut Cx) -> Self {
         let keys: &[&str] = match host {
             PublicHost::ImgFish => &["Name", "APIKey", "FileIDLength"],
-            PublicHost::Vgyme => &["Name", "APIKey"],
+            PublicHost::Vgyme | PublicHost::Sul | PublicHost::Lithiio => &["Name", "APIKey"],
             PublicHost::Transfersh => &["Name", "Server", "MaxDays", "MaxDownloads"],
             PublicHost::Uguu => &["Name", "Server"],
         };
@@ -58,14 +58,14 @@ impl PublicForm {
         Self {
             host,
             fields,
-            anonymous: profile.0["Anonymous"] == true,
+            anonymous: host.allow_anonymous() && profile.0["Anonymous"] == true,
             exporting: false,
         }
     }
 
     pub(super) fn read(&self, cx: &App) -> anyhow::Result<Profile> {
         let mut p = self.host.profile(&Value::Null);
-        if self.host.has_key() {
+        if self.host.allow_anonymous() {
             p.0["Anonymous"] = self.anonymous.into();
         }
         for (key, field) in &self.fields {
@@ -183,12 +183,14 @@ impl PublicForm {
                     }
                 })
             };
-            fields = fields.child(
-                row()
-                    .flex_wrap()
-                    .child(mode("public-auth", tr!("Use key", "С ключом"), false))
-                    .child(mode("public-anon", tr!("Anonymous", "Анонимно"), true)),
-            );
+            if self.host.allow_anonymous() {
+                fields = fields.child(
+                    row()
+                        .flex_wrap()
+                        .child(mode("public-auth", tr!("Use key", "С ключом"), false))
+                        .child(mode("public-anon", tr!("Anonymous", "Анонимно"), true)),
+                );
+            }
             if !self.anonymous {
                 fields = fields.child(self.field(
                     "APIKey",
@@ -218,10 +220,25 @@ impl PublicForm {
         let preview = match self.read(cx) {
             Ok(p) => {
                 let url = p.endpoint().unwrap().to_string();
-                let note = if self.host.needs_key(&p) {
+                let note = if self.host.needs_key(&p) && !self.host.allow_anonymous() {
+                    tr!(
+                        "Paste the API key from your account before uploading.",
+                        "Перед загрузкой вставьте API-ключ из своего аккаунта."
+                    )
+                } else if self.host.needs_key(&p) {
                     tr!(
                         "Enter a key or choose Anonymous before uploading.",
                         "Перед отправкой введите ключ или выберите «Анонимно»."
+                    )
+                } else if self.host == PublicHost::Sul {
+                    tr!(
+                        "Anyone with the link can open the file. Delete files in your s-ul account.",
+                        "Файл доступен по ссылке. Удалять файлы можно в аккаунте s-ul."
+                    )
+                } else if self.host == PublicHost::Lithiio {
+                    tr!(
+                        "Anyone with the link can open the file. Supported formats depend on your plan.",
+                        "Файл доступен по ссылке. Допустимые форматы зависят от тарифа."
                     )
                 } else if self.host == PublicHost::Transfersh {
                     tr!(
@@ -287,9 +304,15 @@ impl PublicForm {
         if self.host.has_key() {
             assert_eq!(p.field("APIKey"), "demo-key-example");
             assert!(self.host.needs_key(&self.host.template(&p)));
-            self.anonymous = true;
-            assert_eq!(self.read(cx).unwrap().field("APIKey"), "");
-            self.anonymous = false;
+            if self.host.allow_anonymous() {
+                self.anonymous = true;
+                assert_eq!(self.read(cx).unwrap().field("APIKey"), "");
+                self.anonymous = false;
+            } else {
+                let fresh = Self::new(self.host, &p, w, cx);
+                assert_eq!(fresh.read(cx).unwrap().0, p.0);
+                assert_eq!(p.endpoint().unwrap().as_str(), self.host.default_url());
+            }
         }
         if self.host == PublicHost::Transfersh {
             assert_eq!(p.0["MaxDownloads"], 3);

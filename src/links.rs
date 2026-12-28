@@ -259,6 +259,14 @@ impl From<&Entry> for Link {
     }
 }
 impl Link {
+    pub fn one_time(&self) -> bool {
+        crate::hosted::PasteHost::private_link(&self.url)
+    }
+
+    fn can_shorten(&self) -> bool {
+        self.short.is_none() && !self.one_time() && upload::check_url(&self.url).is_ok()
+    }
+
     fn name_path(&self) -> Option<&std::path::Path> {
         self.remote
             .as_deref()
@@ -272,6 +280,9 @@ impl Link {
         expand(template, Some(self))
     }
     pub fn clipboard(&self, policy: &Policy) -> String {
+        if self.one_time() {
+            return self.url.clone();
+        }
         self.format(policy.template())
             .unwrap_or_else(|| self.best().to_owned())
     }
@@ -333,7 +344,9 @@ pub struct Sheet {
 }
 impl Sheet {
     pub fn new(link: Arc<Link>, policy: &Policy) -> Self {
-        let template = if link.format(policy.template()).is_some() {
+        let template = if link.one_time() {
+            "$url"
+        } else if link.format(policy.template()).is_some() {
             policy.template()
         } else {
             DEFAULT
@@ -367,6 +380,9 @@ impl Sheet {
 
     // Keep a shortcut override tied to the exact profile the user reviewed.
     pub fn share_target(&self, current: &Config) -> Option<ShareVia> {
+        if self.link.one_time() {
+            return None;
+        }
         match self.sharer.as_ref()? {
             ShareVia::Profile(target) => current
                 .profiles
@@ -419,8 +435,7 @@ impl Shell {
         };
         let plan = task.plan;
         let delete = uploaded.related.deletion;
-        if link.short.is_none()
-            && upload::check_url(&link.url).is_ok()
+        if link.can_shorten()
             && plan.after.wants_short(&link.url)
             && !self.batch.as_ref().is_some_and(|q| q.stopping)
         {
@@ -450,7 +465,8 @@ impl Shell {
         queue: Option<usize>,
         cx: &mut Cx,
     ) {
-        if let Some(file) = &link.path
+        if !link.one_time()
+            && let Some(file) = &link.path
             && let Some(row) = self.config.history.iter_mut().find(|r| &r.path == file)
         {
             row.url = Some(link.url.clone());
@@ -469,35 +485,44 @@ impl Shell {
             q.items[i].state = crate::batch::State::Sent(link);
             return self.next_file(cx);
         }
-        if plan.copy_url {
+        if plan.copy_url && !link.one_time() {
             cx.write_to_clipboard(ClipboardItem::new_string(link.clipboard(&plan.after)));
             self.message(
                 tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
                 cx,
             )
+        } else if link.one_time() {
+            self.message(tr!("One-time link ready", "Одноразовая ссылка готова"), cx)
         } else {
             self.message(link.best(), cx)
         }
         self.link_actions(link, &plan, cx)
     }
     pub(crate) fn link_actions(&mut self, link: Arc<Link>, plan: &Config, cx: &mut Cx) {
-        if plan.after.panel == Some(true) || link.issue {
+        if plan.after.panel == Some(true) || link.issue || link.one_time() {
             native::show(self.window);
             self.page = Page::Capture;
             self.sheet = Some(Sheet::for_plan(link.clone(), plan));
             cx.notify();
         }
-        if plan.tasks.link_qr {
+        if plan.tasks.link_qr && !link.one_time() {
             self.show_qr(link.best().to_owned(), cx)
         }
     }
     pub(crate) fn show_link(&mut self, link: Arc<Link>, cx: &mut Cx) {
-        self.sheet = Some(Sheet::for_plan(link, &self.config));
-        self.message(tr!("Choose a link format", "Выберите формат ссылки"), cx);
+        self.show_sheet(Sheet::for_plan(link, &self.config), cx)
     }
     pub(crate) fn show_link_with(&mut self, link: Arc<Link>, plan: &Config, cx: &mut Cx) {
-        self.sheet = Some(Sheet::for_plan(link, plan));
-        self.message(tr!("Choose a link format", "Выберите формат ссылки"), cx);
+        self.show_sheet(Sheet::for_plan(link, plan), cx)
+    }
+    fn show_sheet(&mut self, sheet: Sheet, cx: &mut Cx) {
+        let message = if sheet.link.one_time() {
+            tr!("One-time link ready", "Одноразовая ссылка готова")
+        } else {
+            tr!("Choose a link format", "Выберите формат ссылки")
+        };
+        self.sheet = Some(sheet);
+        self.message(message, cx);
     }
     pub(crate) fn copy_result(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.sheet else { return };
@@ -539,6 +564,9 @@ impl Shell {
     }
     pub(crate) fn shorten_result(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.sheet else { return };
+        if !sheet.link.can_shorten() {
+            return;
+        }
         let Some(p) = shortener(&self.config).cloned() else {
             return;
         };
@@ -591,6 +619,39 @@ impl Shell {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn one_time_results_keep_the_original_and_never_resolve_an_external_target() {
+        let cfg = Config {
+            sharer: Some(ShareVia::Service(crate::sharing::Service::Reddit)),
+            after: Policy {
+                format: Some("[$filename]($url)".into()),
+                shorten: Some(true),
+                ..Policy::default()
+            },
+            ..Config::default()
+        };
+        for domain in ["onetimesecret.com", "eu.onetimesecret.com"] {
+            let link = Arc::new(Link {
+                url: format!("https://{domain}/secret/sample"),
+                ..Link::default()
+            });
+            let sheet = Sheet::for_plan(link.clone(), &cfg);
+            assert!(link.one_time() && !link.can_shorten());
+            assert_eq!(link.clipboard(&cfg.after), link.url);
+            assert_eq!(sheet.template, "$url");
+            assert!(sheet.share_target(&cfg).is_none());
+            assert!(crate::hosted::PasteHost::contains_private_link(&format!(
+                "https://example.org\r\n{}",
+                link.url
+            )));
+        }
+        let other = Link {
+            url: "https://onetimesecret.com.example.org/secret/sample".into(),
+            ..Link::default()
+        };
+        assert!(other.can_shorten());
+    }
 
     #[test]
     fn changing_a_result_service_leaves_the_default_and_clipboard_format_intact() {

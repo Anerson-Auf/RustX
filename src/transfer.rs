@@ -194,8 +194,28 @@ impl Shell {
                 s.clear_review(cx);
                 s.page = Page::Capture;
                 let mut content = content;
+                if let Content::Text(value) | Content::Link(value) = &content
+                    && upload::check_url(value.trim()).is_ok()
+                    && crate::hosted::PasteHost::private_link(value.trim())
+                {
+                    let link = crate::links::Link {
+                        url: value.trim().to_owned(),
+                        time: chrono::Local::now(),
+                        ..Default::default()
+                    };
+                    return s.show_link_with(Arc::new(link), &plan, cx);
+                }
                 if let Content::Text(text) = &content {
                     use crate::download::{ClipboardUrl, parse};
+                    if crate::hosted::PasteHost::contains_private_link(text) {
+                        return s.fail(
+                            tr!(
+                                "Copy one-time links individually",
+                                "Копируйте одноразовые ссылки по отдельности"
+                            ),
+                            cx,
+                        );
+                    }
                     match plan.clipboard_url {
                         ClipboardUrl::Contents if parse(text).is_ok() => {
                             return s.open_download(plan, Some(text.clone()), cx);

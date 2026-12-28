@@ -11,6 +11,7 @@ use reqwest::{
 use serde_json::{Value, json};
 use std::io::Read;
 
+mod file_links;
 mod media;
 mod paste;
 mod public;
@@ -135,9 +136,13 @@ impl Hosted {
         PROVIDERS.iter().any(|p| !p.server(v).is_empty())
             || v.get("VgymeUserKey").is_some()
             || v.get("ImgFishSettings").is_some()
+            || v.get("SulAPIKey").is_some()
+            || v.get("LithiioSettings").is_some()
             || v.get("PastebinSettings").is_some()
             || v.get("Paste_eeUserKey").is_some()
             || v.get("Paste_eeEncryptPaste").is_some()
+            || v.get("OneTimeSecretAPIUsername").is_some()
+            || v.get("OneTimeSecretAPIKey").is_some()
     }
 
     pub fn accounts(v: &Value, uses_hastebin: bool) -> impl Iterator<Item = (Self, Profile)> {

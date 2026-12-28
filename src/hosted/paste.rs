@@ -1,10 +1,14 @@
 use super::*;
 use serde::Serialize;
 
+mod onetime;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PasteHost {
     Pastebin,
     PasteEe,
+    OneTimeSecret,
+    Paste2,
 }
 
 const EXPOSURE: [&str; 3] = ["Public", "Unlisted", "Private"];
@@ -31,12 +35,19 @@ fn present(v: &Value) -> bool {
 }
 
 impl PasteHost {
-    pub const ALL: [Self; 2] = [Self::Pastebin, Self::PasteEe];
+    pub const ALL: [Self; 4] = [
+        Self::Pastebin,
+        Self::PasteEe,
+        Self::OneTimeSecret,
+        Self::Paste2,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Pastebin => "Pastebin",
             Self::PasteEe => "Paste_ee",
+            Self::OneTimeSecret => "OneTimeSecret",
+            Self::Paste2 => "Paste2",
         }
     }
 
@@ -44,6 +55,8 @@ impl PasteHost {
         match self {
             Self::Pastebin => "Pastebin",
             Self::PasteEe => "Paste.ee",
+            Self::OneTimeSecret => "Onetime Secret",
+            Self::Paste2 => "Paste2",
         }
     }
 
@@ -62,6 +75,10 @@ impl PasteHost {
             Self::PasteEe => {
                 present(&raw["Paste_eeUserKey"]) || raw["Paste_eeEncryptPaste"] == true
             }
+            Self::OneTimeSecret => {
+                present(&raw["OneTimeSecretAPIUsername"]) || present(&raw["OneTimeSecretAPIKey"])
+            }
+            Self::Paste2 => false,
         }
     }
 
@@ -84,6 +101,14 @@ impl PasteHost {
                 "Expiration":if raw.get("Paste_eeUserKey").is_some() || raw.get("Paste_eeEncryptPaste").is_some() {"N"} else {"D1"},
                 "APIKey":credential(&raw["Paste_eeUserKey"]).trim()
             }),
+            Self::OneTimeSecret => json!({
+                "Username":credential(&raw["OneTimeSecretAPIUsername"]).trim(),
+                "APIKey":credential(&raw["OneTimeSecretAPIKey"]).trim(),
+                "RequireUser":self.configured(raw),
+                "Region":"auto",
+                "Expiration":"H1"
+            }),
+            Self::Paste2 => json!({"Syntax":"text","Title":""}),
         };
         profile["Name"] = self.title().into();
         profile["RustXService"] = self.key().into();
@@ -99,6 +124,7 @@ impl PasteHost {
             "Expiration",
             "RawURL",
             "Encrypted",
+            "Region",
         ] {
             if template.0.get(key).is_some()
                 && let Some(v) = p.0.get(key)
@@ -110,6 +136,8 @@ impl PasteHost {
         if self == Self::Pastebin {
             template.0["RequireUser"] =
                 (p.0["RequireUser"] == true || present(&p.0["UserKey"])).into();
+        } else if self == Self::OneTimeSecret {
+            template.0["RequireUser"] = onetime::authenticated(p).into();
         }
         template
     }
@@ -119,15 +147,26 @@ impl PasteHost {
         let target = match self {
             Self::Pastebin => "https://pastebin.com/api/api_post.php",
             Self::PasteEe => "https://api.paste.ee/v1/pastes",
+            Self::OneTimeSecret => return onetime::endpoint(p),
+            Self::Paste2 => "https://paste2.org/",
         };
         web(target)
     }
 
     pub(super) fn missing(self, p: &Profile) -> Option<&'static str> {
+        match self {
+            Self::Paste2 => return None,
+            Self::OneTimeSecret if !onetime::authenticated(p) => return None,
+            Self::OneTimeSecret if credential(&p.0["Username"]).trim().is_empty() => {
+                return Some(tr!("Enter account email", "Укажите почту аккаунта"));
+            }
+            _ => {}
+        }
         if credential(&p.0["APIKey"]).trim().is_empty() {
-            return Some(match self {
-                Self::Pastebin => tr!("Enter developer key", "Нужен ключ разработчика"),
-                Self::PasteEe => tr!("Enter API key", "Нужен API-ключ"),
+            return Some(if self == Self::Pastebin {
+                tr!("Enter developer key", "Нужен ключ разработчика")
+            } else {
+                tr!("Enter API key", "Нужен API-ключ")
             });
         }
         if self == Self::Pastebin
@@ -153,6 +192,8 @@ impl PasteHost {
                 tr!("Encrypted link", "Ссылка с шифрованием")
             }
             Self::PasteEe => tr!("Anyone with link", "Доступ по ссылке"),
+            Self::OneTimeSecret => tr!("One-time link", "Одноразовая ссылка"),
+            Self::Paste2 => tr!("Public paste", "Публичный текст"),
         }
     }
 
@@ -164,11 +205,18 @@ impl PasteHost {
         Ok(match self {
             Self::Pastebin => BIN_TTL[i],
             Self::PasteEe => EE_TTL[i],
+            Self::OneTimeSecret | Self::Paste2 => anyhow::bail!(bad_url()),
         })
     }
 
     pub(super) fn check(self, p: &Profile) -> Result<()> {
-        self.expiration(p)?;
+        match self {
+            Self::OneTimeSecret => return onetime::check(p),
+            Self::Pastebin | Self::PasteEe => {
+                self.expiration(p)?;
+            }
+            Self::Paste2 => {}
+        }
         let syntax = p.field("Syntax");
         ensure!(
             syntax.is_empty() || valid_id(syntax),
@@ -183,6 +231,7 @@ impl PasteHost {
             )
         );
         match self {
+            Self::OneTimeSecret | Self::Paste2 => {}
             Self::Pastebin => ensure!(
                 EXPOSURE.contains(&p.field("Exposure"))
                     && p.0["RequireUser"].is_boolean()
@@ -210,12 +259,17 @@ impl PasteHost {
         base: Url,
         text: &str,
     ) -> Result<RequestBuilder> {
-        let key = secret(p, "APIKey")?;
-        let ttl = self.expiration(p)?;
         let syntax = p.field("Syntax");
         let title = p.field("Title");
         let request = client.post(base);
         Ok(match self {
+            Self::OneTimeSecret => return onetime::request(request, p, text),
+            Self::Paste2 => request.form(&[
+                ("code", text),
+                ("lang", if syntax.is_empty() { "text" } else { syntax }),
+                ("description", title),
+                ("parent", ""),
+            ]),
             Self::Pastebin => {
                 let privacy = match p.field("Exposure") {
                     "Public" => "0",
@@ -225,10 +279,10 @@ impl PasteHost {
                 };
                 let mut fields = vec![
                     ("api_option", "paste"),
-                    ("api_dev_key", key),
+                    ("api_dev_key", secret(p, "APIKey")?),
                     ("api_paste_code", text),
                     ("api_paste_private", privacy),
-                    ("api_paste_expire_date", ttl),
+                    ("api_paste_expire_date", self.expiration(p)?),
                 ];
                 if !title.is_empty() {
                     fields.push(("api_paste_name", title));
@@ -255,13 +309,13 @@ impl PasteHost {
                     expiration: &'a str,
                     sections: [Section<'a>; 1],
                 }
-                let mut token = reqwest::header::HeaderValue::from_str(key)
+                let mut token = reqwest::header::HeaderValue::from_str(secret(p, "APIKey")?)
                     .context(tr!("Check the API key", "Проверьте API-ключ"))?;
                 token.set_sensitive(true);
                 request.header("X-Auth-Token", token).json(&Paste {
                     encrypted: p.0["Encrypted"] == true,
                     description: title,
-                    expiration: ttl,
+                    expiration: self.expiration(p)?,
                     sections: [Section {
                         name: "",
                         syntax: if syntax.is_empty() {
@@ -278,6 +332,16 @@ impl PasteHost {
 
     fn result(self, p: &Profile, data: &[u8]) -> Result<Url> {
         match self {
+            Self::OneTimeSecret => onetime::result(p, data),
+            Self::Paste2 => {
+                let location = std::str::from_utf8(data).context(bad_reply())?;
+                let id = location
+                    .strip_prefix("https://paste2.org/")
+                    .or_else(|| location.strip_prefix('/'))
+                    .filter(|s| valid_id(s))
+                    .context(bad_reply())?;
+                link_url(&format!("https://paste2.org/{id}"))
+            }
             Self::Pastebin => {
                 let text = std::str::from_utf8(data).context(bad_reply())?.trim();
                 let id = text
@@ -324,29 +388,51 @@ impl PasteHost {
         base: Url,
         source: Source<'_>,
     ) -> Result<Url> {
-        const LIMIT: u64 = 8 << 20;
-        let size_error = tr!(
-            "Choose up to 8 MB of UTF-8 text",
-            "Выберите текст UTF-8 до 8 МБ"
-        );
+        let (limit, size_error) = if self == Self::OneTimeSecret {
+            // Four bytes per UTF-8 scalar at most. Check the character count before posting.
+            (4 * onetime::MAX_CHARS as u64, onetime::size_error())
+        } else {
+            (
+                8 << 20,
+                tr!(
+                    "Choose up to 8 MB of UTF-8 text",
+                    "Выберите текст UTF-8 до 8 МБ"
+                ),
+            )
+        };
         let mut content = String::new();
         let text = match source {
             Source::Text(text, _) => text,
             Source::File(..) => {
                 let file = Content::new(source)?;
-                ensure!(file.mime == "text/plain" && file.len <= LIMIT, size_error);
+                ensure!(file.mime == "text/plain" && file.len <= limit, size_error);
                 file.reader
-                    .take(LIMIT + 1)
+                    .take(limit + 1)
                     .read_to_string(&mut content)
                     .context(size_error)?;
                 &content
             }
         };
-        ensure!(!text.is_empty() && text.len() as u64 <= LIMIT, size_error);
+        ensure!(!text.is_empty() && text.len() as u64 <= limit, size_error);
+        let request = self.request(client, p, base, text)?;
+        if self == Self::Paste2 {
+            // Paste2 returns the new paste in Location. Never follow it with the original body.
+            let reply = request.send().map_err(|e| e.without_url()).context(tr!(
+                "Cannot reach Paste2",
+                "Не удалось подключиться к Paste2"
+            ))?;
+            ensure!(matches!(reply.status().as_u16(), 302 | 303), bad_reply());
+            return self.result(
+                p,
+                reply
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .context(bad_reply())?
+                    .as_bytes(),
+            );
+        }
         let mut data = Vec::new();
-        response(self.request(client, p, base, text)?)?
-            .take(8193)
-            .read_to_end(&mut data)?;
+        response(request)?.take(8193).read_to_end(&mut data)?;
         ensure!(data.len() <= 8192, bad_reply());
         self.result(p, &data)
     }
@@ -355,7 +441,7 @@ impl PasteHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use PasteHost::{PasteEe, Pastebin};
+    use PasteHost::{OneTimeSecret, Paste2, PasteEe, Pastebin};
 
     fn request(host: PasteHost, p: &Profile, text: &str) -> reqwest::blocking::Request {
         let client = Client::builder()
@@ -427,10 +513,137 @@ mod tests {
     }
 
     #[test]
+    fn onetime_import_keeps_account_and_template_never_falls_back_to_guest() {
+        let raw = json!({"OneTimeSecretAPIUsername":"user@example.org","OneTimeSecretAPIKey":"token-sample"});
+        assert!(Hosted::config(&raw) && OneTimeSecret.configured(&raw));
+        let mut p = OneTimeSecret.profile(&raw);
+        p.0["Region"] = "eu".into();
+        p.0["Expiration"] = "M10".into();
+        let req = request(OneTimeSecret, &p, "секрет &\nтест");
+        assert_eq!(
+            req.url().as_str(),
+            "https://eu.onetimesecret.com/api/v2/secret/conceal"
+        );
+        let auth = &req.headers()["authorization"];
+        assert!(auth.is_sensitive() && auth.to_str().unwrap().starts_with("Basic "));
+        let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"secret":{"secret":"секрет &\nтест","ttl":600}})
+        );
+        let template = OneTimeSecret.template(&p);
+        assert!(!template.json().contains("token-sample") && !template.json().contains("user@"));
+        assert_eq!(template.field("Region"), "eu");
+        assert_eq!(template.field("Expiration"), "M10");
+        assert!(OneTimeSecret.missing(&template).is_some());
+        for raw in [
+            json!({"OneTimeSecretAPIUsername":"user@example.org"}),
+            json!({"OneTimeSecretAPIKey":"token-sample"}),
+            json!({"OneTimeSecretAPIUsername":"user@example.org","OneTimeSecretAPIKey":"$DPAPIEncrypted$test"}),
+        ] {
+            let p = OneTimeSecret.profile(&raw);
+            assert!(!p.json().contains("DPAPI"));
+            assert!(OneTimeSecret.missing(&p).is_some());
+        }
+        p.0["Region"] = "example.invalid".into();
+        assert!(p.validate().is_err());
+        p.0["Region"] = "ca".into();
+        p.0["Expiration"] = "N".into();
+        assert!(OneTimeSecret.check(&p).is_err());
+    }
+
+    #[test]
+    fn onetime_limits_utf8_characters_before_upload() {
+        let client = Client::new();
+        let p = OneTimeSecret.profile(&Value::Null);
+        let endpoint = OneTimeSecret.endpoint(&p).unwrap();
+        let mut text = "я".repeat(onetime::MAX_CHARS);
+        assert!(
+            OneTimeSecret
+                .request(&client, &p, endpoint.clone(), &text)
+                .is_ok()
+        );
+        text.push('а');
+        assert!(OneTimeSecret.request(&client, &p, endpoint, &text).is_err());
+    }
+
+    #[test]
+    fn onetime_guest_returns_only_the_recipient_link_on_the_selected_region() {
+        let mut p = OneTimeSecret.profile(&Value::Null);
+        let req = request(OneTimeSecret, &p, "sample");
+        assert!(!req.headers().contains_key("authorization"));
+        assert_eq!(req.url().host_str(), Some("onetimesecret.com"));
+        let body =
+            br#"{"record":{"secret":{"identifier":"abc123"},"receipt":{"identifier":"private"}}}"#;
+        for (region, link) in [
+            ("auto", "https://onetimesecret.com/secret/abc123"),
+            ("uk", "https://uk.onetimesecret.com/secret/abc123"),
+        ] {
+            p.0["Region"] = region.into();
+            let url = OneTimeSecret.result(&p, body).unwrap();
+            assert_eq!(url.as_str(), link);
+            assert!(PasteHost::private_link(url.as_str()));
+        }
+        for link in [
+            "https://notonetimesecret.com/secret/abc123",
+            "https://onetimesecret.com.example.org/secret/x",
+            "https://other.invalid/?url=onetimesecret.com",
+        ] {
+            assert!(!PasteHost::private_link(link));
+        }
+        for record in [
+            json!({"receipt":{"identifier":"private"}}),
+            json!({"secret":{"identifier":"private"},"receipt":{"identifier":"private"}}),
+            json!({"secret":{"identifier":"../private"}}),
+            json!({"secret":{"identifier":"private","is_truncated":true}}),
+        ] {
+            let data = json!({"record":record}).to_string();
+            let error = OneTimeSecret
+                .result(&p, data.as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("private"));
+        }
+    }
+
+    #[test]
+    fn paste2_posts_public_form_and_accepts_only_its_own_paste_locations() {
+        let mut p = Paste2.profile(&Value::Null);
+        p.0["Title"] = "Build log".into();
+        p.0["Syntax"] = "rust".into();
+        let req = request(Paste2, &p, "a & b");
+        assert_eq!(req.url().as_str(), "https://paste2.org/");
+        assert!(!req.headers().contains_key("authorization"));
+        assert_eq!(
+            req.body().unwrap().as_bytes().unwrap(),
+            b"code=a+%26+b&lang=rust&description=Build+log&parent="
+        );
+        let template = Paste2.template(&p);
+        assert_eq!(template.field("Syntax"), "rust");
+        assert!(template.field("Title").is_empty());
+        for loc in ["/abc123", "https://paste2.org/abc123"] {
+            assert_eq!(
+                Paste2.result(&p, loc.as_bytes()).unwrap().as_str(),
+                "https://paste2.org/abc123"
+            );
+        }
+        for loc in [
+            "/",
+            "//evil.invalid",
+            "http://paste2.org/id",
+            "https://paste2.org.evil.invalid/id",
+            "/id?secret",
+            "/../id",
+        ] {
+            assert!(Paste2.result(&p, loc.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn protected_accounts_and_templates_never_fall_back_to_guest() {
         let raw = json!({"PastebinSettings":{"UserKey":"$DPAPIEncrypted$test","Exposure":"Unlisted","Expiration":"M10"},
             "Paste_eeUserKey":"$DPAPIEncrypted$test","Paste_eeEncryptPaste":true});
-        for host in PasteHost::ALL {
+        for host in [Pastebin, PasteEe] {
             let mut profile = host.profile(&raw);
             assert!(!profile.json().contains("DPAPI"));
             assert!(host.missing(&profile).is_some());

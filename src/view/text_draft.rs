@@ -299,6 +299,9 @@ impl Shell {
                     }
                 })
             })
+            .filter(|text| {
+                text.len() > LIMIT || !crate::hosted::PasteHost::contains_private_link(text)
+            })
             .unwrap_or_default();
         let too_large = seed.len() > LIMIT;
         self.clear_review(cx);
