@@ -90,8 +90,20 @@ fn patch_size(r: Rect, handle: usize, p: Pt, frame: Rect, lock: bool) -> Rect {
     let vertical = !matches!(handle, 5 | 7);
     let ax = if left { r.x + r.w } else { r.x };
     let ay = if top { r.y + r.h } else { r.y };
-    let max_w = if left { ax } else { frame.w - ax };
-    let max_h = if top { ay } else { frame.h - ay };
+    let max_w = if !horizontal {
+        frame.w
+    } else if left {
+        ax
+    } else {
+        frame.w - ax
+    };
+    let max_h = if !vertical {
+        frame.h
+    } else if top {
+        ay
+    } else {
+        frame.h - ay
+    };
     let mut w = if horizontal {
         (if left { ax - p.0 } else { p.0 - ax }).clamp(2, max_w)
     } else {
@@ -113,14 +125,31 @@ fn patch_size(r: Rect, handle: usize, p: Pt, frame: Rect, lock: bool) -> Rect {
             sy
         };
         let scale = scale
+            // Clamp the common factor before rounding either side. A
+            // 100 × 10 piece must stop at 20 × 2, not become 2 × 2.
+            .max(2. / r.w.min(r.h) as f64)
             .min(max_w as f64 / r.w as f64)
             .min(max_h as f64 / r.h as f64);
         w = (r.w as f64 * scale).round().max(2.) as i32;
         h = (r.h as f64 * scale).round().max(2.) as i32;
     }
+    // On a side grip only the opposite edge is pinned. Grow across
+    // the perpendicular axis even when a corner touches the frame.
     Rect {
-        x: if left { ax - w } else { ax },
-        y: if top { ay - h } else { ay },
+        x: if !horizontal {
+            (r.x + (r.w - w) / 2).clamp(0, frame.w - w)
+        } else if left {
+            ax - w
+        } else {
+            ax
+        },
+        y: if !vertical {
+            (r.y + (r.h - h) / 2).clamp(0, frame.h - h)
+        } else if top {
+            ay - h
+        } else {
+            ay
+        },
         w,
         h,
     }
@@ -192,6 +221,75 @@ fn adjacent(r: Rect, area: Rect, layers: &[Mark]) -> Option<Pt> {
                         .any(|b| x < b.x + b.w && x + r.w > b.x && y < b.y + b.h && y + r.h > b.y)
                 })
         })
+}
+
+// A free rectangle can always slide up to the frame or the bottom edge
+// of an obstacle. Check those rows, not every pixel of a large desktop.
+fn open_slot(r: Rect, area: Rect, used: &[Rect], gap: i32) -> Option<Pt> {
+    let right = area.x + area.w - r.w;
+    let bottom = area.y + area.h - r.h;
+    if right < area.x || bottom < area.y {
+        return None;
+    }
+    let mut rows = vec![area.y, r.y.clamp(area.y, bottom)];
+    for b in used {
+        let y = b.y + b.h + gap;
+        if (area.y..=bottom).contains(&y) {
+            rows.push(y);
+        }
+    }
+    rows.sort_unstable_by_key(|&y| ((y - r.y).abs(), y));
+    rows.dedup();
+    for y in rows {
+        let mut x = area.x;
+        for b in used {
+            if x > right || x + r.w + gap <= b.x {
+                break;
+            }
+            if y < b.y + b.h + gap && y + r.h + gap > b.y {
+                x = x.max(b.x + b.w + gap);
+            }
+        }
+        if x <= right {
+            return Some((x - r.x, y - r.y));
+        }
+    }
+    None
+}
+
+fn patch_offset(r: Rect, area: Rect, layers: &[Mark]) -> (Pt, bool) {
+    if let Some(delta) = adjacent(r, area, layers) {
+        return (delta, false);
+    }
+    let mut used = vec![r];
+    for layer in layers {
+        if let Some(source) = layer.patch_source() {
+            used.extend([source, layer.bounds()]);
+        }
+    }
+    used.sort_unstable_by_key(|b| (b.x, b.y, b.w, b.h));
+    used.dedup();
+    for gap in [8, 0] {
+        if let Some(delta) = open_slot(r, area, &used, gap) {
+            return (delta, false);
+        }
+    }
+    // No full slot remains. Keep the piece in the frame and give it a
+    // distinct top-left handle so that stacked copies remain accessible.
+    let anchors = Rect {
+        w: (area.w - r.w + 1).max(1),
+        h: (area.h - r.h + 1).max(1),
+        ..area
+    };
+    for b in &mut used {
+        b.w = 1;
+        b.h = 1;
+    }
+    let point = Rect { w: 1, h: 1, ..r };
+    let delta = open_slot(point, anchors, &used, 11)
+        .or_else(|| open_slot(point, anchors, &used, 0))
+        .unwrap_or((area.x - r.x, area.y - r.y));
+    (delta, true)
 }
 
 impl Selection {
@@ -334,17 +432,22 @@ impl Selection {
         let r = m.bounds();
         let bounds = self.scene.bounds();
         let offset = |edge, limit| if edge + 12 <= limit { 12 } else { -12 };
-        let delta = if m.patch_source().is_some() {
-            adjacent(r, bounds, &self.scene.marks)
+        let (dx, dy) = if m.patch_source().is_some() {
+            let (delta, overlap) = patch_offset(r, bounds, &self.scene.marks);
+            if overlap {
+                self.hint = tr!(
+                    "Overlap · Alt+click cycles layers · Arrow keys move 1 px",
+                    "Слои перекрыты · Alt+клик меняет слой · Стрелки сдвигают на 1 пкс"
+                )
+                .into();
+            }
+            delta
         } else {
-            None
-        };
-        let (dx, dy) = delta.unwrap_or_else(|| {
             (
                 offset(r.x + r.w, bounds.x + bounds.w),
                 offset(r.y + r.h, bounds.y + bounds.h),
             )
-        });
+        };
         translate(&mut m, dx, dy, self.desktop);
         self.selected = Some(self.scene.marks.len());
         if matches!(m.tool, Tool::Text | Tool::Balloon) {
@@ -635,8 +738,101 @@ mod tests {
         let size = scaled(&m, 3, (80, 44), FRAME, true).bounds();
         assert_eq!((size.w, size.h), (60, 30));
         let size = scaled(&m, 6, (58, 66), FRAME, true).bounds();
-        assert_eq!((size.w, size.h), (80, 40));
+        // The bottom grip follows the cursor while the top stays fixed.
+        // The left edge reaches the frame before the requested height does.
+        assert_eq!((size.x, size.y, size.w, size.h), (0, 20, 92, 46));
+        let limit = scaled(&m, 6, (58, 80), FRAME, true).bounds();
+        assert_eq!((limit.x, limit.y, limit.w, limit.h), (0, 20, 100, 50));
         assert_eq!(scaled(&m, 7, (80, 20), FRAME, false).bounds().w, 2);
+    }
+
+    #[test]
+    fn locked_side_grips_can_grow_along_a_frame_edge_and_shrink_to_scale() {
+        let r = Rect {
+            x: 10,
+            y: 60,
+            w: 40,
+            h: 20,
+        };
+        assert_eq!(
+            super::patch_size(r, 5, (90, 70), FRAME, true),
+            Rect {
+                x: 10,
+                y: 40,
+                w: 80,
+                h: 40
+            }
+        );
+        let tall = Rect {
+            x: 80,
+            y: 0,
+            w: 20,
+            h: 40,
+        };
+        assert_eq!(
+            super::patch_size(tall, 6, (90, 80), FRAME, true),
+            Rect {
+                x: 60,
+                y: 0,
+                w: 40,
+                h: 80
+            }
+        );
+        let thin = Rect {
+            x: 0,
+            y: 70,
+            w: 100,
+            h: 10,
+        };
+        for handle in [3, 5] {
+            let size = super::patch_size(thin, handle, (1, 70), FRAME, true);
+            assert_eq!((size.w, size.h), (20, 2));
+            assert!(size.y + size.h <= FRAME.h);
+        }
+    }
+
+    #[test]
+    fn repeated_paste_uses_free_corners_then_distinct_handles_inside_the_frame() {
+        let area = Rect {
+            x: 12,
+            y: 18,
+            w: 76,
+            h: 76,
+        };
+        let mut layer = mark(Tool::Crop);
+        layer.points = vec![(40, 46), (60, 66)];
+        let original = layer.into_patch(true).unwrap();
+        let mut stack = vec![original.clone()];
+        for n in 1..=12 {
+            let ((dx, dy), overlaps) = super::patch_offset(original.bounds(), area, &stack);
+            let mut next = original.clone();
+            next.shift(dx, dy);
+            let r = next.bounds();
+            assert!((12..=68).contains(&r.x) && (18..=74).contains(&r.y));
+            assert_eq!(overlaps, n >= 9);
+            for existing in &stack {
+                let adjacent = existing.bounds();
+                assert_ne!(adjacent, r);
+                if !overlaps {
+                    assert!((adjacent.x - r.x).abs() >= r.w || (adjacent.y - r.y).abs() >= r.h);
+                }
+            }
+            stack.push(next);
+        }
+        let exact = Rect {
+            x: 40,
+            y: 46,
+            w: 40,
+            h: 20,
+        };
+        assert_eq!(
+            super::patch_offset(original.bounds(), exact, &stack[..1]),
+            ((20, 0), false)
+        );
+        assert_eq!(
+            super::patch_offset(original.bounds(), original.bounds(), &stack[..1]),
+            ((0, 0), true)
+        );
     }
 
     #[test]

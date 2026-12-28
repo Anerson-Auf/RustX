@@ -1150,6 +1150,48 @@ pub fn select(
                     let center=(third+stretch/2,top+47);
                     drag(s,center,center,cx);
                     assert_eq!(s.selection_index(),Some(3));
+                    // Repeated paste keeps the same clipboard origin. Cycle
+                    // under the top copy, then nudge only the lower layer.
+                    s.key(&press("ctrl-c"),w,cx);
+                    for _ in 0..6 {
+                        assert!(s.paste_layer(cx));
+                    }
+                    let mut positions=std::collections::HashSet::new();
+                    for layer in &s.scene.marks[3..] {
+                        let r=layer.bounds();
+                        assert!(positions.insert((r.x,r.y)));
+                        assert!(r.x>=crop.x && r.y>=crop.y && r.x+r.w<=crop.x+crop.w && r.y+r.h<=crop.y+crop.h);
+                    }
+                    for _ in 0..5 { s.key(&press("ctrl-z"),w,cx); }
+                    let pasted=s.scene.marks[4].bounds();
+                    drag(s,(pasted.x+pasted.w/2,pasted.y+pasted.h/2),center,cx);
+                    let top_layer=s.scene.marks[4].bounds();
+                    assert_eq!(top_layer,s.scene.marks[3].bounds());
+                    let alt=MouseDownEvent {modifiers:Modifiers{alt:true,..Default::default()},..Default::default()};
+                    assert!(s.select_object(center,4,&alt,cx));
+                    let transform=s.drag.take().unwrap();
+                    s.record_transform(transform);
+                    assert_eq!(s.selection_index(),Some(3));
+                    s.key(&press("left"),w,cx);
+                    assert_eq!(s.scene.marks[3].bounds().x,top_layer.x-1);
+                    assert_eq!(s.scene.marks[4].bounds(),top_layer);
+                    s.key(&press("ctrl-z"),w,cx);
+                    s.layer_clipboard=None;
+                    s.scene.marks.truncate(4);
+                    s.history=History::default();
+                    s.quick=true;
+                    s.extend=false;
+                    s.accept_region(Mark{tool:Tool::Crop,points:vec![(crop.x,208),(crop.x+crop.w,crop.y+crop.h)],..s.scene.crop.clone()},w,cx);
+                    assert!(s.scene.clips_patch_source());
+                    assert_eq!(s.scene.flatten()[((third-crop.x+20) as u32,(top-208+20) as u32)].0,[16,17,20,255]);
+                    s.quick=false;
+                    s.key(&press("ctrl-z"),w,cx);
+                    assert!(s.scene.flatten()==resized);
+                    s.key(&press("ctrl-y"),w,cx);
+                    assert!(s.scene.clips_patch_source());
+                    s.key(&press("ctrl-z"),w,cx);
+                    drag(s,center,center,cx);
+                    assert_eq!(s.selection_index(),Some(3));
                 });
             })?;
             for _ in 0..120 {
@@ -1726,6 +1768,17 @@ impl Selection {
         self.selected = None;
         if self.active && self.extend {
             self.history.add(&mut self.scene.marks, m);
+        } else if self.active
+            && m.tool == Tool::Crop
+            && !self.scene.shaped()
+            && self
+                .scene
+                .marks
+                .iter()
+                .any(|mark| mark.patch_source().is_some())
+        {
+            let previous = std::mem::replace(&mut self.scene.crop.points, m.points);
+            self.history.resized_crop(previous, &self.scene.crop);
         } else {
             self.history.clear_regions(&mut self.scene.marks);
             self.scene.crop = m;
@@ -1738,7 +1791,9 @@ impl Selection {
             Tool::Move
         };
         self.hint.clear();
-        if self.auto_panel && !self.extend {
+        if self.scene.clips_patch_source() {
+            cx.notify()
+        } else if self.auto_panel && !self.extend {
             self.open_panel(false, cx)
         } else if (self.quick || self.default == Finish::Choose) && !self.extend {
             self.finish(self.default, w)
@@ -1813,6 +1868,7 @@ impl Selection {
                     && self.quick
                     && self.default != Finish::Choose
                     && !self.extend
+                    && !self.scene.clips_patch_source()
                     && self.default.allowed(self.file, &self.scene)
                 {
                     return;
@@ -2411,10 +2467,16 @@ impl Selection {
             .into()
         } else if !self.hint.is_empty() {
             self.hint.clone()
+        } else if self.scene.clips_patch_source() {
+            tr!(
+                "Source outside the crop · Expand the frame to restore the missing pixels",
+                "Источник фрагмента за рамкой · Расширьте рамку, чтобы вернуть пиксели"
+            )
+            .into()
         } else if selected_patch {
             tr!(
-                "Drag to move · Pull edges to stretch · Shift locks ratio · Ctrl+D duplicates",
-                "Тяните за край для растяжения · Shift — пропорции · Ctrl+D — дубликат"
+                "Drag edges · Shift locks ratio · Arrows 1 px · Ctrl+D copy · Alt+click below",
+                "Тяните край · Shift — пропорции · Стрелки 1 пкс · Ctrl+D — копия · Alt+клик — ниже"
             )
             .into()
         } else if self.default == Finish::Scroll && self.auto_scroll {

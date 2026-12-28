@@ -6,6 +6,35 @@ pub struct Patch {
     contour: Vec<Pt>,
 }
 
+impl Scene {
+    // Copies always read from inside the current crop. When reframing would
+    // hide pixels in a visible piece, the overlay must let the user review it.
+    pub(crate) fn clips_patch_source(&self) -> bool {
+        if self.marks.is_empty() {
+            return false;
+        }
+        let area = self.bounds();
+        self.marks.iter().any(|mark| {
+            let Some(src) = mark.patch_source() else {
+                return false;
+            };
+            if src.x >= area.x
+                && src.y >= area.y
+                && src.x + src.w <= area.x + area.w
+                && src.y + src.h <= area.y + area.h
+            {
+                return false;
+            }
+            let dst = mark.bounds();
+            src != dst
+                && dst.x < area.x + area.w
+                && dst.y < area.y + area.h
+                && dst.x + dst.w > area.x
+                && dst.y + dst.h > area.y
+        })
+    }
+}
+
 impl Mark {
     pub fn has_lift(&self, marks: &[Mark]) -> bool {
         marks.iter().any(|other| {
@@ -407,6 +436,30 @@ mod tests {
             });
             assert_eq!(s.flatten()[(115, 24)].0, [16, 17, 20, 255]);
         }
+    }
+
+    #[test]
+    fn reframing_warns_only_for_visible_copies_and_never_samples_excluded_pixels() {
+        let mut s = scene();
+        let mut copy = Mark {
+            points: vec![(10, 10), (40, 40)],
+            ..s.crop.clone()
+        }
+        .into_patch(true)
+        .unwrap();
+        copy.shift(70, 30);
+        s.marks.push(copy);
+        assert!(!s.clips_patch_source());
+        assert_eq!(s.flatten()[(90, 50)].0, [20, 20, 93, 255]);
+        for left in [25, 50] {
+            s.crop.points = vec![(left, 10), (145, 90)];
+            assert!(s.clips_patch_source());
+            assert_eq!(s.flatten()[((90 - left) as u32, 40)].0, [90, 50, 93, 255]);
+        }
+        s.crop.points = vec![(50, 10), (75, 90)];
+        assert!(!s.clips_patch_source());
+        s.crop.points = vec![(0, 0), (160, 110)];
+        assert_eq!(s.flatten()[(90, 50)].0, [20, 20, 93, 255]);
     }
 
     #[test]
