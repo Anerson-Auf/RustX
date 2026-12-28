@@ -2049,6 +2049,7 @@ fn main() {
                     {
                         s.check(false, cx)
                     }
+                    Shell::bind_pin_actions(cx);
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {

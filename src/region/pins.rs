@@ -1,4 +1,5 @@
 use super::*;
+use crate::{Shell, config::Config, media, workflow::Output};
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -240,10 +241,18 @@ impl Layout {
 }
 #[derive(Default)]
 struct Pins {
+    shell: Option<WeakEntity<Shell>>,
     active: Vec<AnyWindowHandle>,
     idle: Option<AnyWindowHandle>,
 }
 impl Global for Pins {}
+
+impl Shell {
+    pub(crate) fn bind_pin_actions(cx: &mut crate::Cx) {
+        let owner = cx.weak_entity();
+        cx.default_global::<Pins>().shell = Some(owner);
+    }
+}
 
 struct EmptyPin;
 impl Render for EmptyPin {
@@ -342,7 +351,7 @@ fn pin_view(image: Arc<RenderImage>, layout: Layout, w: &mut Window, cx: &mut Ap
             layout,
             hover: false,
             drag: None,
-            copying: false,
+            busy: false,
             status: None,
             serial: 0,
         }
@@ -361,23 +370,46 @@ pub fn close_pins(cx: &mut App) {
 }
 
 fn original_png(src: &RenderImage) -> anyhow::Result<Vec<u8>> {
-    let s = src.size(0);
-    let mut rgba = src
-        .as_bytes(0)
-        .ok_or_else(|| anyhow::anyhow!("PNG"))?
-        .to_vec();
-    for p in rgba.as_chunks_mut::<4>().0 {
-        p.swap(0, 2);
-    }
+    let rgba = crate::inspector::rgba(src)?;
     let mut png = Vec::new();
     use image::ImageEncoder;
     image::codecs::png::PngEncoder::new(&mut png).write_image(
         &rgba,
-        s.width.0 as u32,
-        s.height.0 as u32,
+        rgba.width(),
+        rgba.height(),
         image::ExtendedColorType::Rgba8,
     )?;
     Ok(png)
+}
+
+fn local_plan(cfg: &Config) -> Arc<Config> {
+    let mut plan = cfg.snapshot(None);
+    let local = Arc::make_mut(&mut plan);
+    local.auto = false;
+    local.output = Output::Save;
+    local.tasks.pin = false;
+    local.effects = false;
+    plan
+}
+
+fn edit_original(image: &Arc<RenderImage>, cfg: &Config) -> (Input, Arc<Config>) {
+    (Input::Viewed(image.clone()), local_plan(cfg))
+}
+
+fn save_original(src: &RenderImage, cfg: &Config) -> anyhow::Result<std::path::PathBuf> {
+    let data = src
+        .as_bytes(0)
+        .ok_or_else(|| anyhow::anyhow!("Empty pin"))?;
+    if data.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255) {
+        return media::save_alpha(crate::inspector::rgba(src)?, cfg);
+    }
+    // Drop alpha while reordering BGRA, avoiding an intermediate RGBA image.
+    let size = src.size(0);
+    let mut rgb = image::RgbImage::new(size.width.0 as u32, size.height.0 as u32);
+    for (out, &[b, g, r, _]) in rgb.pixels_mut().zip(data.as_chunks::<4>().0) {
+        out.0 = [r, g, b];
+    }
+    media::save(rgb, cfg)
 }
 
 struct Pin {
@@ -386,7 +418,7 @@ struct Pin {
     layout: Layout,
     hover: bool,
     drag: Option<Pt>,
-    copying: bool,
+    busy: bool,
     status: Option<&'static str>,
     serial: u64,
 }
@@ -394,6 +426,8 @@ struct Pin {
 #[derive(Clone, Copy)]
 enum Action {
     Copy,
+    Save,
+    Edit,
     Reset,
     Collapse,
     Top,
@@ -413,35 +447,14 @@ impl Pin {
             (self.layout.rect.x, self.layout.rect.y) = native::origin(native::hwnd(w));
         }
     }
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        if self.copying {
-            return;
-        }
-        self.copying = true;
+    fn notice(&mut self, text: &'static str, cx: &mut Context<Self>) {
         self.serial += 1;
         let serial = self.serial;
-        self.status = Some(tr!("Copying…", "Копирую…"));
+        self.status = Some(text);
         cx.notify();
-        let image = self.image.clone();
-        let task = cx.background_spawn(async move { original_png(&image) });
         cx.spawn(async move |weak, cx| {
-            let bytes = task.await;
-            let _ = weak.update(cx, move |s, cx| {
-                s.copying = false;
-                s.status = Some(match bytes {
-                    Ok(bytes) => {
-                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
-                            ImageFormat::Png,
-                            bytes,
-                        )));
-                        tr!("Copied", "Скопировано")
-                    }
-                    Err(_) => tr!("Copy failed", "Ошибка копирования"),
-                });
-                cx.notify()
-            });
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(1300))
+                .timer(std::time::Duration::from_millis(1800))
                 .await;
             let _ = weak.update(cx, |s, cx| {
                 if s.serial == serial {
@@ -452,11 +465,94 @@ impl Pin {
         })
         .detach()
     }
+    fn start(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.serial += 1;
+        self.status = Some(text);
+        cx.notify();
+    }
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        self.start(tr!("Copying…", "Копирую…"), cx);
+        let image = self.image.clone();
+        let task = cx.background_spawn(async move { original_png(&image) });
+        cx.spawn(async move |weak, cx| {
+            let bytes = task.await;
+            let _ = weak.update(cx, move |s, cx| {
+                s.busy = false;
+                let message = match bytes {
+                    Ok(bytes) => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                            ImageFormat::Png,
+                            bytes,
+                        )));
+                        tr!("Copied", "Скопировано")
+                    }
+                    Err(_) => tr!("Copy failed", "Ошибка копирования"),
+                };
+                s.notice(message, cx)
+            });
+        })
+        .detach()
+    }
+    fn local_action(&mut self, edit: bool, cx: &mut Context<Self>) {
+        let unavailable = tr!("Open RustX first", "Откройте RustX");
+        let Some(owner) = cx.default_global::<Pins>().shell.clone() else {
+            return self.notice(unavailable, cx);
+        };
+        if edit {
+            let size = self.image.size(0);
+            if size.width.0 < 2 || size.height.0 < 2 {
+                return self.notice(tr!("Need 2 × 2 px", "Нужно 2 × 2 пкс"), cx);
+            }
+            let message = owner
+                .update(cx, |s, cx| {
+                    if s.busy {
+                        return tr!("Editor busy", "Редактор занят");
+                    }
+                    let (input, plan) = edit_original(&self.image, &s.config);
+                    s.edit_input(input, plan, cx);
+                    tr!("Opening editor…", "Открываю редактор…")
+                })
+                .unwrap_or(unavailable);
+            return self.notice(message, cx);
+        }
+        let Ok(cfg) = owner.update(cx, |s, _| local_plan(&s.config)) else {
+            return self.notice(unavailable, cx);
+        };
+        self.start(tr!("Saving…", "Сохраняю…"), cx);
+        let image = self.image.clone();
+        let task = cx.background_spawn(async move { save_original(&image, &cfg) });
+        cx.spawn(async move |weak, cx| {
+            // A save already in progress must finish even if the pin closes.
+            let result = task.await;
+            let message = if result.is_ok() {
+                tr!("Saved locally", "Сохранено")
+            } else {
+                tr!("Save failed", "Ошибка записи")
+            };
+            let _ = owner.update(cx, move |s, cx| match result {
+                Ok(path) => {
+                    let (page, filter) = (s.page, s.history_filter);
+                    s.local_files(vec![path], cx);
+                    (s.page, s.history_filter) = (page, filter);
+                }
+                Err(error) => s.fail(error, cx),
+            });
+            let _ = weak.update(cx, |s, cx| {
+                s.busy = false;
+                s.notice(message, cx)
+            });
+        })
+        .detach();
+    }
     fn invoke(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
         self.sync(w);
         self.drag = None;
         match action {
+            Action::Copy | Action::Save | Action::Edit if self.busy => return,
             Action::Copy => return self.copy(cx),
+            Action::Save => return self.local_action(false, cx),
+            Action::Edit => return self.local_action(true, cx),
             Action::Close => return dismiss(w, cx),
             Action::Reset => self.layout.reset(native::desktop()),
             Action::Collapse => {
@@ -476,6 +572,12 @@ impl Pin {
         match e.keystroke.key.as_str() {
             "escape" => return self.invoke(Action::Close, w, cx),
             "c" if mods.control => return self.invoke(Action::Copy, w, cx),
+            "s" if mods.control && !mods.shift && !mods.alt && !mods.platform && !e.is_held => {
+                return self.invoke(Action::Save, w, cx);
+            }
+            "e" if !mods.control && !mods.shift && !mods.alt && !mods.platform && !e.is_held => {
+                return self.invoke(Action::Edit, w, cx);
+            }
             "0" => return self.invoke(Action::Reset, w, cx),
             "b" => return self.invoke(Action::Border, w, cx),
             "t" => return self.invoke(Action::Top, w, cx),
@@ -500,7 +602,7 @@ impl Pin {
             .top(px(6.))
             .flex_nowrap()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        if width >= 320. {
+        if width >= 390. {
             bar = bar.child(
                 div()
                     .px_1()
@@ -518,6 +620,21 @@ impl Pin {
                 Action::Copy,
                 tr!("Copy original · Ctrl+C", "Копировать оригинал · Ctrl+C"),
                 I::Copy,
+                false,
+            ),
+            (
+                Action::Save,
+                tr!(
+                    "Save original locally · Ctrl+S",
+                    "Сохранить оригинал локально · Ctrl+S"
+                ),
+                I::Save,
+                false,
+            ),
+            (
+                Action::Edit,
+                tr!("Edit original · E", "Открыть оригинал в редакторе · E"),
+                I::Pen,
                 false,
             ),
             (
@@ -554,12 +671,20 @@ impl Pin {
                 false,
             ),
         ] {
+            if width < 210.
+                && !matches!(
+                    cmd,
+                    Action::Copy | Action::Save | Action::Edit | Action::Close
+                )
+            {
+                continue;
+            }
             bar = bar.child(
                 div()
                     .id(label)
                     .aria_label(label)
                     .tab_index(0)
-                    .size(px(28.))
+                    .size(px(if width < 264. { 21. } else { 28. }))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -578,7 +703,7 @@ impl Pin {
                             s.invoke(cmd, w, cx)
                         }
                     }))
-                    .child(Icon::new(icon).size(px(16.))),
+                    .child(Icon::new(icon).size(px(if width < 264. { 14. } else { 16. }))),
             );
         }
         bar
@@ -591,7 +716,7 @@ impl Render for Pin {
         let opts = self.layout.options;
         let show = (self.hover || cfg!(feature = "visual-tests"))
             && self.drag.is_none()
-            && width >= 210.
+            && width >= 120.
             && height >= 54.;
         div()
             .id("pin")
@@ -698,13 +823,82 @@ impl Render for Pin {
                         .absolute()
                         .bottom(px(4.))
                         .left(px(4.))
+                        .max_w(px((width - 8.).max(1.)))
                         .text_size(px(12.))
                         .text_color(rgb(0xffffff))
-                        .child(status),
+                        .child(div().truncate().child(status)),
                 )
             })
     }
 }
+#[cfg(feature = "visual-tests")]
+async fn exercise_local_actions(
+    window: AnyWindowHandle,
+    view: &Entity<Pin>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    let temp = tempfile::tempdir_in("target")?;
+    let owner = cx
+        .update(|cx| cx.default_global::<Pins>().shell.clone())
+        .unwrap();
+    let old = owner.update(cx, |s, _| {
+        let before = (s.busy, s.page, s.history_filter, s.config.clone());
+        s.busy = true;
+        s.config.folder = temp.path().to_owned();
+        s.config.format = "PNG".into();
+        s.config.auto = true;
+        s.config.files = Default::default();
+        s.config.history.clear();
+        before
+    })?;
+    window.update(cx, |_, w, cx| {
+        view.update(cx, |s, cx| {
+            let key = |name| KeyDownEvent {
+                keystroke: Keystroke::parse(name).unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            // Exercise the shortcut without opening a second editor in the test window.
+            s.key(&key("e"), w, cx);
+            assert_eq!(s.status, Some(tr!("Editor busy", "Редактор занят")));
+            s.key(&key("ctrl-s"), w, cx);
+            assert!(s.busy);
+            s.key(&key("ctrl-s"), w, cx);
+        })
+    })?;
+    for _ in 0..200 {
+        if !view.update(cx, |s, _| s.busy) {
+            break;
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_millis(25))
+            .await;
+    }
+    let original = view.update(cx, |s, _| {
+        assert!(!s.busy);
+        assert_eq!(s.status, Some(tr!("Saved locally", "Сохранено")));
+        s.image.clone()
+    });
+    let saved = owner.update(cx, |s, _| {
+        assert!(s.page == old.1 && s.history_filter == old.2);
+        assert_eq!(s.config.history.len(), 1);
+        let path = s.config.history[0].path.clone();
+        s.busy = old.0;
+        s.config = old.3;
+        path
+    })?;
+    assert_eq!(saved.parent(), Some(temp.path()));
+    assert_eq!(temp.path().read_dir()?.count(), 1);
+    cx.background_spawn(async move {
+        let image = image::open(saved)?.into_rgba8();
+        assert_eq!(image, crate::inspector::rgba(&original)?);
+        Ok::<(), anyhow::Error>(())
+    })
+    .await?;
+    temp.close()?;
+    Ok(())
+}
+
 #[cfg(feature = "visual-tests")]
 pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
     cx.spawn(async move |cx| {
@@ -733,6 +927,7 @@ pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
                     .unwrap();
             })?;
         }
+        exercise_local_actions(first, &view, cx).await?;
         first.update(cx, |_, w, cx| {
             view.update(cx, |s, cx| {
                 let zoom = s.layout.zoom;
@@ -846,7 +1041,10 @@ pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Layout, PinOptions, Rect, editor, original_png, visible};
+    use super::{
+        Input, Layout, Output, PinOptions, Rect, edit_original, editor, original_png,
+        save_original, visible,
+    };
     use crate::{config::Config, workflow::Workflow};
     use serde_json::json;
     const DISPLAY: Rect = Rect {
@@ -934,6 +1132,44 @@ mod tests {
         strip.adjust(1, false, None, DISPLAY);
         assert!(strip.rect.w <= 8192);
     }
+    #[test]
+    fn editing_a_pin_shares_the_frame_and_never_arms_automatic_uploads() {
+        let mut cfg = Config {
+            auto: true,
+            effects: true,
+            output: Output::PinAndCopy,
+            ..Default::default()
+        };
+        cfg.tasks.pin = true;
+        let image = editor::render(image::RgbaImage::new(48, 64));
+        let (Input::Viewed(frame), plan) = edit_original(&image, &cfg) else {
+            panic!("expected direct image input")
+        };
+        assert!(std::sync::Arc::ptr_eq(&frame, &image));
+        assert!(!plan.auto && !plan.effects && !plan.tasks.pin && plan.output == Output::Save);
+        assert!(cfg.auto && cfg.effects && cfg.tasks.pin && cfg.output == Output::PinAndCopy);
+    }
+
+    #[test]
+    fn pin_save_uses_the_configured_format_and_keeps_transparent_edges() {
+        let temp = tempfile::tempdir().unwrap();
+        let cfg = Config {
+            folder: temp.path().into(),
+            format: "BMP".into(),
+            ..Default::default()
+        };
+        let mut source = image::RgbaImage::from_pixel(15, 9, image::Rgba([90, 38, 172, 255]));
+        for (alpha, extension) in [(255, "bmp"), (140, "png"), (0, "png")] {
+            source[(0, 0)] = image::Rgba([0, 0, 0, alpha]);
+            let rendered = editor::render(source.clone());
+            let path = save_original(&rendered, &cfg).unwrap();
+            assert_eq!(path.parent(), Some(temp.path()));
+            assert_eq!(path.extension().unwrap(), extension);
+            assert_eq!(image::open(path).unwrap().to_rgba8(), source);
+        }
+        assert_eq!(temp.path().read_dir().unwrap().count(), 3);
+    }
+
     #[test]
     fn copy_keeps_original_size_channels_and_alpha() {
         let mut source = image::RgbaImage::from_pixel(15, 9, image::Rgba([90, 38, 172, 140]));
