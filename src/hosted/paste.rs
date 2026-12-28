@@ -2,6 +2,8 @@ use super::*;
 use serde::Serialize;
 
 mod onetime;
+mod privatebin;
+mod upaste;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PasteHost {
@@ -9,6 +11,8 @@ pub enum PasteHost {
     PasteEe,
     OneTimeSecret,
     Paste2,
+    PrivateBin,
+    Upaste,
 }
 
 const EXPOSURE: [&str; 3] = ["Public", "Unlisted", "Private"];
@@ -35,19 +39,23 @@ fn present(v: &Value) -> bool {
 }
 
 impl PasteHost {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
+        Self::PrivateBin,
         Self::Pastebin,
         Self::PasteEe,
         Self::OneTimeSecret,
         Self::Paste2,
+        Self::Upaste,
     ];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Pastebin => "Pastebin",
             Self::PasteEe => "Paste_ee",
+            Self::Upaste => "Upaste",
             Self::OneTimeSecret => "OneTimeSecret",
             Self::Paste2 => "Paste2",
+            Self::PrivateBin => "PrivateBin",
         }
     }
 
@@ -55,8 +63,10 @@ impl PasteHost {
         match self {
             Self::Pastebin => "Pastebin",
             Self::PasteEe => "Paste.ee",
+            Self::Upaste => "uPaste",
             Self::OneTimeSecret => "Onetime Secret",
             Self::Paste2 => "Paste2",
+            Self::PrivateBin => "PrivateBin",
         }
     }
 
@@ -79,6 +89,8 @@ impl PasteHost {
                 present(&raw["OneTimeSecretAPIUsername"]) || present(&raw["OneTimeSecretAPIKey"])
             }
             Self::Paste2 => false,
+            Self::Upaste => present(&raw["UpasteUserKey"]) || raw["UpasteIsPublic"] == true,
+            Self::PrivateBin => privatebin::configured(&raw["PrivateBinSettings"]),
         }
     }
 
@@ -109,6 +121,8 @@ impl PasteHost {
                 "Expiration":"H1"
             }),
             Self::Paste2 => json!({"Syntax":"text","Title":""}),
+            Self::Upaste => upaste::settings(raw),
+            Self::PrivateBin => privatebin::settings(&raw["PrivateBinSettings"]),
         };
         profile["Name"] = self.title().into();
         profile["RustXService"] = self.key().into();
@@ -116,6 +130,9 @@ impl PasteHost {
     }
 
     pub(super) fn template(self, p: &Profile) -> Profile {
+        if self == Self::PrivateBin {
+            return privatebin::template(p);
+        }
         let mut template = self.profile(&Value::Null);
         for key in [
             "Name",
@@ -143,12 +160,17 @@ impl PasteHost {
     }
 
     pub(super) fn endpoint(self, p: &Profile) -> Result<Url> {
-        ensure!(p.0.get("Server").is_none(), bad_url());
+        ensure!(
+            self == Self::PrivateBin || p.0.get("Server").is_none(),
+            bad_url()
+        );
         let target = match self {
+            Self::PrivateBin => return privatebin::endpoint(p),
             Self::Pastebin => "https://pastebin.com/api/api_post.php",
             Self::PasteEe => "https://api.paste.ee/v1/pastes",
             Self::OneTimeSecret => return onetime::endpoint(p),
             Self::Paste2 => "https://paste2.org/",
+            Self::Upaste => "https://upaste.me/api/v2/paste",
         };
         web(target)
     }
@@ -156,6 +178,7 @@ impl PasteHost {
     pub(super) fn missing(self, p: &Profile) -> Option<&'static str> {
         match self {
             Self::Paste2 => return None,
+            Self::PrivateBin => return privatebin::missing(p),
             Self::OneTimeSecret if !onetime::authenticated(p) => return None,
             Self::OneTimeSecret if credential(&p.0["Username"]).trim().is_empty() => {
                 return Some(tr!("Enter account email", "Укажите почту аккаунта"));
@@ -182,7 +205,7 @@ impl PasteHost {
 
     pub(super) fn label(self, p: &Profile) -> &'static str {
         match self {
-            Self::Pastebin => match p.field("Exposure") {
+            Self::Pastebin | Self::Upaste => match p.field("Exposure") {
                 "Public" => tr!("Public paste", "Публичный текст"),
                 "Unlisted" => tr!("Anyone with link", "Доступ по ссылке"),
                 "Private" => tr!("Private", "Только владелец"),
@@ -194,6 +217,7 @@ impl PasteHost {
             Self::PasteEe => tr!("Anyone with link", "Доступ по ссылке"),
             Self::OneTimeSecret => tr!("One-time link", "Одноразовая ссылка"),
             Self::Paste2 => tr!("Public paste", "Публичный текст"),
+            Self::PrivateBin => tr!("Encrypted locally", "Локальное шифрование"),
         }
     }
 
@@ -205,14 +229,16 @@ impl PasteHost {
         Ok(match self {
             Self::Pastebin => BIN_TTL[i],
             Self::PasteEe => EE_TTL[i],
-            Self::OneTimeSecret | Self::Paste2 => anyhow::bail!(bad_url()),
+            Self::Upaste => upaste::MINUTES[i],
+            Self::OneTimeSecret | Self::Paste2 | Self::PrivateBin => anyhow::bail!(bad_url()),
         })
     }
 
     pub(super) fn check(self, p: &Profile) -> Result<()> {
         match self {
             Self::OneTimeSecret => return onetime::check(p),
-            Self::Pastebin | Self::PasteEe => {
+            Self::PrivateBin => return privatebin::check(p),
+            Self::Pastebin | Self::PasteEe | Self::Upaste => {
                 self.expiration(p)?;
             }
             Self::Paste2 => {}
@@ -222,16 +248,18 @@ impl PasteHost {
             syntax.is_empty() || valid_id(syntax),
             tr!("Check syntax name", "Проверьте код подсветки")
         );
+        let limit = if self == Self::Upaste { 64 } else { 128 };
         ensure!(
-            p.field("Title").chars().count() <= 128
+            p.field("Title").chars().count() <= limit
                 && !p.field("Title").chars().any(char::is_control),
-            tr!(
-                "Use a one-line title up to 128 characters",
-                "Название до 128 символов в одну строку"
+            tr_format!(
+                "Use a one-line title up to {limit} characters",
+                "Название до {limit} символов в одну строку"
             )
         );
         match self {
-            Self::OneTimeSecret | Self::Paste2 => {}
+            Self::OneTimeSecret | Self::Paste2 | Self::PrivateBin => {}
+            Self::Upaste => upaste::check(p)?,
             Self::Pastebin => ensure!(
                 EXPOSURE.contains(&p.field("Exposure"))
                     && p.0["RequireUser"].is_boolean()
@@ -264,6 +292,8 @@ impl PasteHost {
         let request = client.post(base);
         Ok(match self {
             Self::OneTimeSecret => return onetime::request(request, p, text),
+            Self::Upaste => return upaste::request(request, p, text),
+            Self::PrivateBin => anyhow::bail!(bad_url()),
             Self::Paste2 => request.form(&[
                 ("code", text),
                 ("lang", if syntax.is_empty() { "text" } else { syntax }),
@@ -333,6 +363,8 @@ impl PasteHost {
     fn result(self, p: &Profile, data: &[u8]) -> Result<Url> {
         match self {
             Self::OneTimeSecret => onetime::result(p, data),
+            Self::Upaste => upaste::result(p, data),
+            Self::PrivateBin => anyhow::bail!(bad_reply()),
             Self::Paste2 => {
                 let location = std::str::from_utf8(data).context(bad_reply())?;
                 let id = location
@@ -388,7 +420,15 @@ impl PasteHost {
         base: Url,
         source: Source<'_>,
     ) -> Result<Url> {
-        let (limit, size_error) = if self == Self::OneTimeSecret {
+        let (limit, size_error) = if self == Self::PrivateBin {
+            (
+                1 << 20,
+                tr!(
+                    "Use up to 1 MiB of UTF-8 text for PrivateBin",
+                    "Для PrivateBin выберите до 1 МиБ текста UTF-8"
+                ),
+            )
+        } else if self == Self::OneTimeSecret {
             // Four bytes per UTF-8 scalar at most. Check the character count before posting.
             (4 * onetime::MAX_CHARS as u64, onetime::size_error())
         } else {
@@ -414,6 +454,9 @@ impl PasteHost {
             }
         };
         ensure!(!text.is_empty() && text.len() as u64 <= limit, size_error);
+        if self == Self::PrivateBin {
+            return privatebin::send(client, p, base, text);
+        }
         let request = self.request(client, p, base, text)?;
         if self == Self::Paste2 {
             // Paste2 returns the new paste in Location. Never follow it with the original body.
@@ -432,7 +475,12 @@ impl PasteHost {
             );
         }
         let mut data = Vec::new();
-        response(request)?.take(8193).read_to_end(&mut data)?;
+        let reply = if self == Self::Upaste {
+            upaste::response(request)?
+        } else {
+            response(request)?
+        };
+        reply.take(8193).read_to_end(&mut data)?;
         ensure!(data.len() <= 8192, bad_reply());
         self.result(p, &data)
     }

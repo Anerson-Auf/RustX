@@ -282,6 +282,17 @@ impl HostedForm {
                     p.0[*key] = n.into();
                 }
                 "Token" if host == Hosted::Hastebin && !self.on("RequireToken") => (),
+                "Username" | "Password"
+                    if host == Hosted::Paste(PasteHost::PrivateBin) && !self.on("RequireUser") =>
+                {
+                    p.0[*key] = "".into()
+                }
+                "SharePassword"
+                    if host == Hosted::Paste(PasteHost::PrivateBin)
+                        && !self.on("RequirePassword") =>
+                {
+                    p.0[*key] = "".into()
+                }
                 "Username" | "APIKey"
                     if host == Hosted::Paste(PasteHost::OneTimeSecret)
                         && !self.on("RequireUser") =>
@@ -712,6 +723,7 @@ impl HostedForm {
                     Plik => "https://send.example.org",
                     Immich => "https://photos.example.org/api",
                     Hastebin => "https://paste.example.org",
+                    Paste(PasteHost::PrivateBin) => "https://paste.example.org/private/",
                     _ => "https://cloud.example.org",
                 },
                 "ResultURL" => "https://cdn.example.org/screenshots",
@@ -773,6 +785,16 @@ impl HostedForm {
                 options["Expiration"] = "M10".into();
             }
             Paste(PasteHost::Paste2) => {}
+            Paste(PasteHost::Upaste) => {
+                options["Exposure"] = "Private".into();
+                options["RawURL"] = true.into();
+                options["Expiration"] = "D1".into();
+            }
+            Paste(PasteHost::PrivateBin) => {
+                options["RequirePassword"] = true.into();
+                options["BurnAfterReading"] = true.into();
+                options["Format"] = "Markdown".into();
+            }
             Public(_) => unreachable!(),
         }
         let p = self.read(cx).unwrap();

@@ -10,9 +10,10 @@ impl HostedForm {
         }
         let keys: &[&str] = match host {
             PasteHost::Pastebin => &["Name", "APIKey", "UserKey", "Title", "Syntax"],
-            PasteHost::PasteEe => &["Name", "APIKey", "Title", "Syntax"],
+            PasteHost::PasteEe | PasteHost::Upaste => &["Name", "APIKey", "Title", "Syntax"],
             PasteHost::OneTimeSecret => &["Name", "Username", "APIKey"],
             PasteHost::Paste2 => &["Name", "Title", "Syntax"],
+            PasteHost::PrivateBin => &["Name", "Server", "Username", "Password", "SharePassword"],
         };
         Self::inputs(
             Provider::Web(Hosted::Paste(host)),
@@ -50,6 +51,9 @@ impl HostedForm {
     }
 
     pub(super) fn paste_panel(&self, host: PasteHost, cx: &Cx) -> Div {
+        if host == PasteHost::PrivateBin {
+            return self.private_bin_panel(cx);
+        }
         if host == PasteHost::OneTimeSecret {
             return self.onetime_panel(cx);
         }
@@ -86,7 +90,7 @@ impl HostedForm {
             )));
             return self.with_status(fields, cx);
         }
-        if bin {
+        if bin || host == PasteHost::Upaste {
             let privacy = self.options.field("Exposure");
             fields = fields.child(self.paste_options(
                 cx,
@@ -103,7 +107,7 @@ impl HostedForm {
                 "RawURL",
                 tr!("Raw link", "Ссылка на текст"),
             ));
-            if privacy != "Private" {
+            if bin && privacy != "Private" {
                 opts = opts.child(self.switch(
                     cx,
                     "RequireUser",
@@ -111,7 +115,7 @@ impl HostedForm {
                 ));
             }
             fields = fields.child(opts);
-            if privacy == "Private" || self.on("RequireUser") {
+            if bin && (privacy == "Private" || self.on("RequireUser")) {
                 fields = fields.child(self.field("UserKey", tr!("User key", "Ключ пользователя")));
             }
             if privacy == "Public" {
@@ -150,7 +154,13 @@ impl HostedForm {
                 ("N", tr!("Never", "Бессрочно")),
             ],
         ));
-        if !bin && self.options.field("Expiration") != "N" {
+        if host == PasteHost::Upaste {
+            fields = fields.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                "Use your uPaste API key. One paste every 30 seconds. Standard accounts accept up to 500 KB.",
+                "Укажите свой API-ключ uPaste. Один текст за 30 секунд. Для обычного аккаунта — до 500 КБ."
+            )));
+        }
+        if host == PasteHost::PasteEe && self.options.field("Expiration") != "N" {
             fields = fields.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
                 "Paste.ee controls deletion. The requested expiry is not guaranteed.",
                 "Срок удаления зависит от Paste.ee. Сервис может сохранить текст дольше."
@@ -159,6 +169,83 @@ impl HostedForm {
         self.with_status(fields, cx)
     }
 
+    fn private_bin_panel(&self, cx: &Cx) -> Div {
+        let mut fields = col()
+            .flex_shrink_0()
+            .gap_3()
+            .child(
+                row()
+                    .child(self.field("Name", tr!("Name", "Название")).flex_1())
+                    .child(
+                        self.field("Server", tr!("HTTPS server", "HTTPS-сервер"))
+                            .flex_1(),
+                    ),
+            )
+            .child(self.paste_options(
+                cx,
+                "Format",
+                tr!("Format", "Формат"),
+                &[
+                    ("PlainText", tr!("Plain text", "Текст")),
+                    ("SyntaxHighlighting", tr!("Code", "Код")),
+                    ("Markdown", "Markdown"),
+                ],
+            ))
+            .child(self.paste_options(
+                cx,
+                "Expiration",
+                tr!("Expires after", "Срок хранения"),
+                &[
+                    ("M5", tr!("5 min", "5 мин")),
+                    ("M10", tr!("10 min", "10 мин")),
+                    ("H1", tr!("1 h", "1 ч")),
+                    ("D1", tr!("1 day", "1 день")),
+                    ("W1", tr!("1 week", "Неделя")),
+                    ("M1", tr!("1 month", "Месяц")),
+                    ("Y1", tr!("1 year", "Год")),
+                    ("N", tr!("Never", "Бессрочно")),
+                ],
+            ))
+            .child(
+                row()
+                    .flex_wrap()
+                    .child(self.switch(
+                        cx,
+                        "BurnAfterReading",
+                        tr!("Burn after reading", "Удалить после чтения"),
+                    ))
+                    .child(self.switch(
+                        cx,
+                        "RequirePassword",
+                        tr!("Paste password", "Пароль к тексту"),
+                    ))
+                    .child(self.switch(cx, "RequireUser", tr!("Server login", "Вход на сервер"))),
+            );
+        if self.on("RequirePassword") {
+            fields = fields.child(self.field(
+                "SharePassword",
+                tr!(
+                    "Paste password · send separately",
+                    "Пароль к тексту · передайте отдельно"
+                ),
+            ));
+        }
+        if self.on("RequireUser") {
+            fields = fields.child(
+                row()
+                    .child(self.field("Username", tr!("Username", "Логин")).flex_1())
+                    .child(
+                        self.field("Password", tr!("Server password", "Пароль сервера"))
+                            .flex_1(),
+                    ),
+            );
+        }
+        fields=fields.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+            "RustX encrypts the text on this computer. The link contains the key. Send the entire link to the recipient.",
+            "RustX шифрует текст на компьютере. В ссылке находится ключ. Передайте получателю ссылку целиком."
+        )));
+        self.with_status(fields, cx)
+    }
     fn onetime_panel(&self, cx: &Cx) -> Div {
         let mut fields = col()
             .flex_shrink_0()
