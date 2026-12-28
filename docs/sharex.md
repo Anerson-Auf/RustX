@@ -6,7 +6,7 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 | --- | --- |
 | `.sxcu` | [Custom uploader](https://getsharex.com/docs/custom-uploader), including endpoint, headers, arguments and response template |
 | `.sxie`, standalone effect JSON | Open in the effects panel or under **Settings → After capture**, separately from server profiles |
-| `UploadersConfig.json` | Custom HTTP, [shared folders](#shared-folders), FTP, FTPS, SFTP, S3 and supported cloud accounts, separate selections for images, files, text and [URL shorteners](#url-shortener-profiles) |
+| `UploadersConfig.json` | Custom HTTP, [shared folders](#shared-folders), FTP, FTPS, SFTP, S3, B2, Azure and other supported accounts. Separate destinations for images, files, [text](#text-services), [URL shortening](#url-shortener-profiles) and [URL sharing](#url-sharing) |
 | `ApplicationConfig.json` | Image format, JPEG quality, cursor, delay, output folder, supported after-capture actions, destinations, MP4 and GIF frame rates, fixed duration |
 | `HotkeysConfig.json` | Supported capture, region, display, window and recording shortcuts. Import uploader settings in the same batch to preserve overrides |
 | `.sxb`, `.zip` | The three JSON files above, read directly from the archive |
@@ -16,6 +16,20 @@ Identical profiles are merged. Empty endpoints are skipped without shifting late
 Hover over the status line to read the full import report. The skipped count includes individual settings as well as profiles and shortcuts. For example, two blank uploader endpoints and a Bitly selection without an access token count as three skips even when every shortcut imports successfully. The report lists categories without including credential values or URLs.
 
 A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. Named and numeric `DestinationType` flags survive export. In a backup, an invalid destination index leaves that destination unassigned. Capture, clipboard and file shortcuts can keep their other destinations. A text-only upload or URL shortening shortcut with an unavailable override is skipped. Local window and display tools ignore uploader overrides.
+
+## Supported destinations
+
+Use this table to check a [ShareX 22 profile](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/Enums.cs) before moving. Each row counts entries in the corresponding ShareX destination list, including the custom option. **File uploader** routes an image or text file to the selected file service. A supported destination can still require a new key, token or account setting.
+
+| Destination | Supported options | ShareX 22 entries |
+| --- | --- | ---: |
+| Image | Imgur, Chevereto, vgy.me, custom uploader, file uploader | 5 of 8 |
+| Text | Pastebin, Paste.ee, GitHub Gist, Hastebin, custom uploader, file uploader | 6 of 12 |
+| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, ImgFish, Pomf, Uguu, Seafile, transfer.sh, Plik, shared folder, custom uploader | 19 of 31 |
+| Short link | Bitly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, custom shortener | 8 of 14 |
+| Share URL | Custom sharing service | 1 of 13 |
+
+These counts describe import and request handling. External services can change or close. Test a new destination with a non-sensitive example before enabling automatic uploads.
 
 ## Shortcut destinations
 
@@ -240,7 +254,7 @@ The importer reads `ToolsSettings.MouseHighlighterOptions` for default and per-s
 
 `PauseScreenRecording` toggles pause and resume. `AbortScreenRecording` pauses and opens a confirmation in RustX. Only **Delete** discards the recording. While paused you can save the completed parts. RustX joins MP4 parts without re-encoding and processes GIF frames in sequence. If joining fails, look for a `RustX-parts-` folder in the capture directory. Only a successfully saved recording can trigger an automatic upload.
 
-**Change recording area** is a RustX shortcut. Assign it under **Settings → Shortcuts → Record**. It pauses an active take and opens a live outline. If the previous selection no longer fits the available screen, draw a new one. Enter resumes with that area and keeps the remaining time, audio input and destination. Esc leaves the previous area unchanged. GIF output is limited to 960 pixels wide. MP4 dimensions are padded to even numbers. RustX never expands the screen input to fill the output frame.
+**Change recording area** is a RustX shortcut. Assign it under **Settings → Shortcuts → Record**. It pauses an active take and opens a live outline. If the previous selection no longer fits the available screen, draw a new one. Enter resumes with that area and keeps the remaining time, audio input and destination. Esc leaves the previous area unchanged. The initial selection sets the output canvas. GIF width defaults to 960 pixels. Choose 640, 1280 or **Original** in Settings or for an individual shortcut. All four modes limit a frame to 2,073,600 pixels and 4,096 pixels per side. MP4 dimensions are padded to even numbers.
 
 **Timed screenshots.** `AutoCapture` toggles a series. `StartAutoCapture` starts one and `StopAutoCapture` ends it early. RustX reads `AutoCaptureRepeatTime` (1 second to 24 hours) and `AutoCaptureRegion` from ApplicationConfig.json. Review the proposed area before starting. Clear it under **Settings → Timed capture area** if your display layout changes. The series uses the RustX frame count and saves locally.
 
@@ -381,7 +395,20 @@ Open **Servers → New** and choose SFTP, FTPS, FTP or Amazon S3. Changing the e
 
 **S3** uses a single HTTPS PUT with [curl's AWS Signature Version 4 support](https://curl.se/docs/manpage.html#--aws-sigv4). The endpoint, bucket, region, object prefix, path style, storage class, custom domain and extension preferences come from `AmazonS3Settings`. Explicit `SetPublicACL: true` requests public read access. Check this flag before uploading. A private object's link still requires access to the bucket.
 
-Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file can replace an existing object with the same name. Clipboard text gets a unique filename.
+Folder and object prefixes accept `%y`, `%mo`, `%d`, `%h`, `%mi` and `%s`. Uploading a file to S3 can replace an existing object with the same name. Clipboard text gets a unique filename.
+
+**Backblaze B2** reads `B2ApplicationKeyId`, `B2ApplicationKey`, `B2BucketName`, `B2UploadPath`, `B2UseCustomUrl` and `B2CustomUrl`. Use a key with permission to write to the selected bucket and prefix. RustX streams each file in one [Native API upload](https://www.backblaze.com/docs/cloud-storage-upload-files-with-the-native-api) with a trailing checksum. The limit is 5 GB. Reusing an object name creates a new version.
+
+**Azure Blob Storage** reads the account name, access key, container, environment, custom domain, upload path and cache policy from the `AzureStorage` fields. Choose the public, US Government or China environment. The account must allow [Shared Key authorization](https://learn.microsoft.com/en-us/rest/api/storageservices/authorize-with-shared-key). RustX uses one [Put Blob](https://learn.microsoft.com/en-us/rest/api/storageservices/put-blob) request up to 5,000 MiB. An existing blob with the same name blocks the upload.
+
+For both services, re-enter protected keys. A custom domain changes the returned link. Uploads still use the provider's API. Check access from the recipient's account before sharing a private object. Template export omits the keys. Full exports can include them in plain text.
+
+## Text services
+
+Select **Text** on a profile to make it the default for **Upload text**. Both services receive the draft as text. Use template export to omit the keys and paste title.
+
+* **[Pastebin](https://pastebin.com/doc_api)** reads `PastebinSettings` fields for exposure, title, user key, raw links, syntax and expiration. Supply your own developer key. Private pastes require a user key. RustX skips the account name and password. Replace protected keys before sending.
+* **[Paste.ee](https://pastee.github.io/docs/)** reads `Paste_eeUserKey` and `Paste_eeEncryptPaste`. Encryption is performed by the service, which receives the original text. RustX sends the ShareX expiration field, but the public API reference does not guarantee deletion at that time.
 
 ## Public links
 
@@ -441,7 +468,7 @@ The download icon offers two RustX JSON exports. **Without token** keeps the pro
 | Service | Account options | Upload limits in RustX |
 | --- | --- | --- |
 | Dropbox | `Folder`, `Share`, `Direct` | Single request up to 150 MB |
-| Google Drive | `FolderID`, `Share`, `Direct` | Single request up to 5 MB |
+| Google Drive | `FolderID`, `Share`, `Direct` | Single request up to 5 MB. Larger files use a [resumable upload](https://developers.google.com/workspace/drive/api/guides/manage-uploads) in 1 MiB chunks. RustX can resume a dropped connection during the same transfer for up to 30 minutes. Closing the app ends the session |
 | OneDrive | `FolderID`, `Share` | Single request up to 250 MB, view links only |
 | Box | `FolderID`, `Share`, `Access` | Single request up to 50 MB. Folder 0 is the root |
 | Google Cloud Storage | `Bucket`, `Domain`, `ObjectPrefix`, `Share`, extension rules | Single request, no overwrite or resume |
@@ -494,6 +521,14 @@ Use the play icon in the profile editor to try response templates locally. Paste
 **JSON paths.** The tester and uploader accept keys, array indices, wildcards, recursive key lookup and a single filter condition. Test for a field with `[?(@.url)]`, compare a scalar with `==` or `!=`, or compare numbers with `<`, `<=`, `>` or `>=`. The path must yield exactly one string, number or boolean. Search limits are 64 steps, 4,096 intermediate results per step and 100,000 visits per path. Slices, compound predicates, regular expressions in filters and HTTP DELETE are unsupported.
 
 **Output dialogs.** Use `{outputbox:text}` or `{outputbox:title|text}` in an interactive profile. The message is plain text. Continue inserts an empty string, so include a separate link expression when formatting a URL. Each argument can contain up to 64 KiB. No response text is executed. The offline tester and unattended jobs cannot answer dialogs.
+
+## URL sharing
+
+In **Servers → New → Share URL**, replace the endpoint with your webhook. The default JSON body is `{"url":"{input}"}`. Choose **Share URL** on the saved profile and enable **Show upload result**. Select the original, thumbnail or shortened link, check the displayed server and click **Send URL**. The server receives the entire URL. A successful response may be empty.
+
+RustX reads [custom sharing services](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/SharingServices/CustomURLSharingService.cs) with `DestinationType` flag `URLSharingService` (16). It resolves `URLSharingServiceDestination`, `CustomURLSharingServiceSelected` and shortcut overrides separately from URL shortening. An imported `ShareURL` action opens the result for review. It never submits the link automatically.
+
+Custom HTTP profiles also accept [numeric method and body values](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/Enums.cs). Methods 0–3 select GET, POST, PUT or PATCH. Body values 0–5 select no body, multipart, form URL encoding, JSON, XML or binary. Export preserves the original values.
 
 ## URL shortener profiles
 

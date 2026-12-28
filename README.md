@@ -213,7 +213,7 @@ The next capture uses fresh pixels. Check the preview and cover sensitive detail
 
 **Pin and copy.** Under **Settings → After capture**, choose **Pin and copy** to keep a floating image and paste the same screenshot into another app. This action writes no file.
 
-**Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab on your PATH. The default MP4 encoder is libx264. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
+**Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab on your PATH. The first recording shortcut checks for desktop capture support before you draw a region. You can also select an unmarked rectangle in the screenshot editor and press <kbd>G</kbd> or <kbd>V</kbd>. The default MP4 encoder is libx264. Audio is off by default.
 
 **Give yourself time to switch windows.** In **Settings → Recording**, choose a countdown. While the countdown has focus, press Enter to start early or Esc to cancel. If you switch windows, use the recording toggle to cancel. The countdown runs once and does not count towards the recording limit. Set a different delay for a specific GIF or MP4 shortcut under **Settings → Shortcuts → Record**.
 
@@ -232,6 +232,8 @@ For example, you can keep H.264 as the default and use H.265 with NVENC for one 
 <img src="docs/readme/nvenc.png" width="100%" alt="A shortcut set to HEVC with the NVIDIA hardware encoder and its P4 preset">
 
 </details>
+
+**Choose a GIF size.** In **Settings → Recording**, choose 640, 960 or 1280 pixels wide, or **Original** for small text. A recording shortcut can use its own width. Smaller selections keep their size. To limit memory use, RustX scales down frames over 2,073,600 pixels or 4,096 pixels on either side.
 
 **Choose GIF colors.** Under **Settings → Recording → GIF palette**, leave **Fast** on to save immediately. Try **Changes** for app demos, **Full** for a consistent palette across scenes or **Per frame** when the colors change completely. These three modes use temporary disk space and finish encoding after you stop.
 
@@ -330,11 +332,15 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Set up a server.** Open **Servers → New**, choose a template and save the profile. Select a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
 
-**Use your own storage.** Enter the host and a destination folder for SFTP, FTPS or FTP. For Amazon S3, choose a bucket, region and prefix. A prefix such as `screens/%y/%mo` groups uploads by year and month. [Storage settings and requirements](docs/sharex.md#storage-accounts)
+**Use your own storage.** Enter the host and a destination folder for SFTP, FTPS or FTP. For Amazon S3 or Backblaze B2, choose a bucket. For Azure Blob Storage, choose an account and container. A prefix such as `screens/%y/%mo` groups uploads by year and month. A link to a private object still requires permission to read it. [Storage settings and requirements](docs/sharex.md#storage-accounts)
 
-<details><summary>Configure an S3 bucket</summary>
+<details><summary>Configure Amazon S3, Backblaze B2 or Azure Blob Storage</summary>
 
 <img src="docs/readme/s3.png" width="100%" alt="Amazon S3 settings with masked access keys, a monthly prefix and public read disabled">
+
+<img src="docs/readme/b2.png" width="100%" alt="Backblaze B2 bucket, masked key ID and application key, object prefix and example link">
+
+<img src="docs/readme/azure.png" width="100%" alt="Azure account, container and cloud selection with a custom link root">
 
 Leave **Public read** off for private uploads. To share the configuration without the keys, choose **Export options → Without credentials**.
 
@@ -455,7 +461,19 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 
 </details>
 
+**Share code or logs.** Add Pastebin or Paste.ee under **Servers → New**, enter your own API key and choose **Text**. Review the draft for secrets before sending. [Visibility, expiration and imported keys](docs/sharex.md#text-services)
+
+<details><summary>Set visibility and expiration</summary>
+
+<img src="docs/readme/pastebin.png" width="100%" alt="Private Pastebin profile for Rust snippets with a raw link and one-week expiration">
+
+<img src="docs/readme/paste-ee.png" width="100%" alt="Paste.ee profile with server-side encryption and a one-hour expiration request">
+
+</details>
+
 **Shorten a link.** Import your ShareX settings or select a template under **Servers → New → Short links**. Choose **Links** for that profile, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
+
+**Send a finished link to a webhook.** Choose **Servers → New → Share URL** and set the endpoint, or import a [ShareX sharing profile](docs/sharex.md#url-sharing). Select **Share URL** on that profile. On the result screen, check the server and click **Send URL**. The webhook receives the selected URL, including any query parameters. The original file stays where it is.
 
 **Copy a link as Markdown, HTML, BBCode or wiki markup.** Click **…** beside an uploaded item in History or the queue. Pick a format, check the preview and press Ctrl + C. Choose **Tools → Format clipboard URL** to format an existing link locally. Both **Format clipboard URL** and **Last upload** can be bound under **Settings → Add shortcut → App**.
 
@@ -523,7 +541,7 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
 | H, Ctrl + H | Move the toolbar to the opposite edge, hide or restore it |
-| Ctrl + Z, Ctrl + Y | Undo or redo up to 256 layer changes. The primary crop stays in place |
+| Ctrl + Z, Ctrl + Y | Undo or redo layer edits and selection moves or resizes. Each drag or held arrow counts as one step. History holds up to 256 steps |
 | O, Q | Copy recognized text or the contents of a QR code |
 | Ctrl + Shift + C | Copy the entire selection without saving. Ctrl + C also works when no layer or ruler is selected |
 | Ctrl + U | Upload the edited image |
