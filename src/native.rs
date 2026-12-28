@@ -1,6 +1,7 @@
 use crate::config::Binding;
 mod recording_window;
 mod scroll_window;
+mod tray;
 use anyhow::{Result, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub(crate) use recording_window::RecordingWindow;
@@ -10,6 +11,7 @@ use std::{
     ptr::{null, null_mut},
     thread,
 };
+pub(crate) use tray::{DesktopEvent, Hotkeys, Instance};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::{Dwm::*, Gdi::*},
@@ -85,6 +87,16 @@ pub fn hide(id: isize) -> bool {
             return false;
         }
         ShowWindow(id as _, SW_HIDE) != 0
+    }
+}
+pub fn hide_main(id: isize) {
+    unsafe {
+        ShowWindow(id as HWND, SW_HIDE);
+    }
+}
+pub fn reveal_if_hidden(id: isize) {
+    if unsafe { IsWindowVisible(id as HWND) == 0 } {
+        show_inactive(id);
     }
 }
 pub fn show(id: isize) {
@@ -647,113 +659,6 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
     }
     Some((mods, key))
 }
-const TRAY_EVENT: u32 = WM_APP + 37;
-const TRAY_NOTICE: u32 = WM_APP + 38;
-struct Tray(windows_sys::Win32::UI::Shell::NOTIFYICONDATAW);
-impl Tray {
-    fn notice(&self, text: &str) {
-        use windows_sys::Win32::UI::Shell::*;
-        let mut data = NOTIFYICONDATAW {
-            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.0.hWnd,
-            uID: self.0.uID,
-            uFlags: NIF_INFO,
-            dwInfoFlags: NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
-            ..Default::default()
-        };
-        for (dst, c) in data.szInfoTitle.iter_mut().zip("RustX".encode_utf16()) {
-            *dst = c;
-        }
-        for (dst, c) in data.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
-            *dst = c;
-        }
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, &data);
-        }
-    }
-
-    fn new() -> Option<Self> {
-        use windows_sys::Win32::UI::Shell::*;
-        unsafe {
-            let module = GetModuleHandleW(null());
-            let window = CreateWindowExW(
-                0,
-                windows_sys::w!("STATIC"),
-                windows_sys::w!("RustX.Tray"),
-                0,
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                null_mut(),
-                module,
-                null(),
-            );
-            if window.is_null() {
-                return None;
-            }
-            let icon = LoadImageW(module, 1usize as _, IMAGE_ICON, 16, 16, LR_SHARED);
-            let mut data = NOTIFYICONDATAW {
-                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-                hWnd: window,
-                uID: 1,
-                uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
-                uCallbackMessage: TRAY_EVENT,
-                hIcon: icon,
-                ..Default::default()
-            };
-            for (dst, c) in data.szTip.iter_mut().zip(
-                tr!(
-                    "RustX · click to open · right-click for actions · Shift + right-click for region",
-                    "RustX · открыть окно · ПКМ — действия · Shift + ПКМ — область"
-                )
-                .encode_utf16(),
-            ) {
-                *dst = c
-            }
-            if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
-                DestroyWindow(window);
-                return None;
-            }
-            Some(Self(data))
-        }
-    }
-}
-impl Drop for Tray {
-    fn drop(&mut self) {
-        use windows_sys::Win32::UI::Shell::*;
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &self.0);
-            DestroyWindow(self.0.hWnd);
-        }
-    }
-}
-pub struct Hotkeys {
-    pub tray: bool,
-    tid: u32,
-    worker: Option<thread::JoinHandle<()>>,
-    notices: std::sync::mpsc::SyncSender<String>,
-}
-impl Hotkeys {
-    pub fn notice(&self, text: &str) {
-        if self.tray && self.notices.try_send(text.to_owned()).is_ok() {
-            unsafe {
-                PostThreadMessageW(self.tid, TRAY_NOTICE, 0, 0);
-            }
-        }
-    }
-}
-impl Drop for Hotkeys {
-    fn drop(&mut self) {
-        unsafe {
-            PostThreadMessageW(self.tid, WM_QUIT, 0, 0);
-        }
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
 #[derive(Clone)]
 pub struct Shortcut {
     pub keys: String,
@@ -766,75 +671,6 @@ impl From<&Binding> for Shortcut {
             job: source.job.clone(),
         }
     }
-}
-pub fn register(
-    bindings: &[Binding],
-    paused: bool,
-    sender: async_channel::Sender<Shortcut>,
-) -> (Hotkeys, Vec<usize>) {
-    let keys: Vec<_> = bindings.iter().map(Shortcut::from).collect();
-    let (notices, inbox) = std::sync::mpsc::sync_channel::<String>(2);
-    let (tx, rx) = std::sync::mpsc::channel();
-    let worker = thread::spawn(move || unsafe {
-        let mut msg = MSG::default();
-        PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-        let mut failed = vec![];
-        for (i, key) in keys.iter().enumerate() {
-            if paused && key.job != "DisableHotkeys" {
-                continue;
-            }
-            if !combo(&key.keys)
-                .is_some_and(|(m, k)| RegisterHotKey(null_mut(), i as i32, m, k) != 0)
-            {
-                failed.push(i)
-            }
-        }
-        let tray = Tray::new();
-        if tx
-            .send((GetCurrentThreadId(), failed, tray.is_some()))
-            .is_err()
-        {
-            return;
-        }
-        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-            if msg.message == TRAY_NOTICE
-                && let (Some(icon), Ok(text)) = (&tray, inbox.try_recv())
-            {
-                icon.notice(&text);
-            }
-            if msg.message == TRAY_EVENT {
-                let job = match msg.lParam as u32 {
-                    WM_LBUTTONUP => "Restore",
-                    windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK => "Restore",
-                    WM_RBUTTONUP if GetAsyncKeyState(VK_SHIFT as i32) < 0 => "RectangleRegion",
-                    WM_RBUTTONUP => "ToggleTrayMenu",
-                    _ => continue,
-                };
-                let _ = sender.try_send(Shortcut {
-                    keys: String::new(),
-                    job: job.into(),
-                });
-            }
-            if msg.message == WM_HOTKEY
-                && let Some(key) = keys.get(msg.wParam)
-            {
-                let _ = sender.try_send(key.clone());
-            }
-        }
-        for i in 0..keys.len() {
-            UnregisterHotKey(null_mut(), i as i32);
-        }
-    });
-    let (tid, failed, tray) = rx.recv().unwrap();
-    (
-        Hotkeys {
-            tid,
-            tray,
-            notices,
-            worker: Some(worker),
-        },
-        failed,
-    )
 }
 #[cfg(test)]
 mod tests {
@@ -951,8 +787,6 @@ pub fn place_popup(id: isize, area: Rect, top: bool, bar: bool) {
         }
     }
 }
-pub fn request_close(id: isize) {
-    unsafe {
-        PostMessageW(id as HWND, WM_CLOSE, 0, 0);
-    }
+pub fn request_close(id: isize) -> bool {
+    unsafe { PostMessageW(id as HWND, WM_CLOSE, 0, 0) != 0 }
 }

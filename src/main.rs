@@ -35,6 +35,7 @@ mod region;
 mod sequence;
 mod sharing;
 mod shorteners;
+mod startup;
 mod storage;
 mod transfer;
 mod updates;
@@ -99,6 +100,8 @@ struct Shell {
     inputs: Vec<String>,
     encoder_probe: Option<view::EncoderProbe>,
     keys: Option<native::Hotkeys>,
+    start_with_windows: bool,
+    exit_requested: bool,
     failed: Vec<usize>,
     focus: FocusHandle,
     window: isize,
@@ -171,53 +174,105 @@ impl Shell {
         }
         cx.notify();
     }
-    fn listen(&mut self, cx: &mut Cx) {
-        self.keys.take();
-        if cfg!(feature = "visual-tests") || std::env::var_os("RUSTX_DATA_DIR").is_some() {
+    fn tray_ready(&self) -> bool {
+        self.keys.as_ref().is_some_and(native::Hotkeys::tray_ready)
+    }
+
+    fn hide_to_tray(&mut self, cx: &mut Cx) {
+        if cfg!(feature = "visual-tests") || !self.tray_ready() {
             return;
         }
-        let (tx, rx) = async_channel::bounded(2);
-        let (keys, failed) = native::register(&self.config.keys, self.config.keys_paused, tx);
-        self.keys = Some(keys);
-        self.failed = failed;
-        if !self.failed.is_empty() {
-            self.fail(
-                tr!(
-                    "Some shortcuts are taken. Check Settings",
-                    "Некоторые сочетания заняты. Проверьте настройки"
-                ),
-                cx,
-            )
+        if self.editing.take().is_some() {
+            self.new_binding = None;
+            self.listen(cx);
+            self.message("", cx);
         }
+        native::hide_main(self.window);
+    }
+
+    fn tray_unavailable(&mut self, cx: &mut Cx) {
+        if !cfg!(feature = "visual-tests") {
+            native::reveal_if_hidden(self.window);
+        }
+        self.fail(
+            tr!(
+                "System tray unavailable. RustX will stay on the taskbar.",
+                "Трей недоступен. RustX останется на панели задач."
+            ),
+            cx,
+        );
+    }
+
+    fn pause_bindings(&mut self, _cx: &mut Cx) {
+        if let Some(keys) = &self.keys {
+            keys.bind(&[], true);
+        }
+    }
+
+    fn listen(&mut self, _cx: &mut Cx) {
+        if let Some(keys) = &self.keys {
+            keys.bind(&self.config.keys, self.config.keys_paused);
+        }
+    }
+
+    fn start_desktop(&mut self, instance: native::Instance, cx: &mut Cx) {
+        let (tx, rx) = async_channel::bounded(8);
+        let Ok(keys) =
+            native::Hotkeys::start(instance, tx, &self.config.keys, self.config.keys_paused)
+        else {
+            self.tray_unavailable(cx);
+            return;
+        };
+        self.keys = Some(keys);
         cx.spawn(async move |weak, cx| {
-            while let Ok(binding) = rx.recv().await {
-                if weak
-                    .update(cx, |s, cx| {
-                        if binding.keys.is_empty() {
-                            s.capture(&binding.job, None, cx)
-                        } else if (binding.job == "AutoScrollingCapture" && s.auto_scroll.is_some()
-                            || native::allowed(
-                                &binding.job,
-                                s.config.keys_paused,
-                                s.config.pause_fullscreen,
-                            ))
-                            && let Some(current) = s
-                                .config
-                                .keys
-                                .iter()
-                                .find(|b| b.keys == binding.keys && b.job == binding.job)
-                                .cloned()
-                        {
-                            s.capture(&current.job, Some(&current), cx)
-                        }
-                    })
-                    .is_err()
-                {
+            while let Ok(event) = rx.recv().await {
+                if weak.update(cx, |s, cx| s.desktop_event(event, cx)).is_err() {
                     break;
                 }
             }
         })
         .detach();
+    }
+
+    fn desktop_event(&mut self, event: native::DesktopEvent, cx: &mut Cx) {
+        use native::DesktopEvent;
+        match event {
+            DesktopEvent::Tray(false) => self.tray_unavailable(cx),
+            DesktopEvent::Tray(true) => cx.notify(),
+            DesktopEvent::Bindings(failed) => {
+                self.failed = failed;
+                if self.failed.is_empty() {
+                    cx.notify();
+                } else {
+                    self.fail(
+                        tr!(
+                            "Some shortcuts are taken. Check Settings",
+                            "Некоторые сочетания заняты. Проверьте настройки"
+                        ),
+                        cx,
+                    );
+                }
+            }
+            DesktopEvent::Action(job) => self.capture(job, None, cx),
+            DesktopEvent::Shortcut(binding) => {
+                if self.editing.is_none()
+                    && (binding.job == "AutoScrollingCapture" && self.auto_scroll.is_some()
+                        || native::allowed(
+                            &binding.job,
+                            self.config.keys_paused,
+                            self.config.pause_fullscreen,
+                        ))
+                    && let Some(current) = self
+                        .config
+                        .keys
+                        .iter()
+                        .find(|b| b.keys == binding.keys && b.job == binding.job)
+                        .cloned()
+                {
+                    self.capture(&current.job, Some(&current), cx);
+                }
+            }
+        }
     }
     fn run<T: Send + 'static>(
         &mut self,
@@ -901,6 +956,12 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
+        if matches!(job, "Restore" | "OpenMainWindow") {
+            if !cfg!(feature = "visual-tests") {
+                native::show(self.window);
+            }
+            return;
+        }
         let auto_scroll = job == "AutoScrollingCapture";
         if auto_scroll && (self.stop_auto_scroll(cx) || cfg!(any(test, feature = "visual-tests"))) {
             return;
@@ -1086,10 +1147,6 @@ impl Shell {
                 ),
                 cx,
             );
-        }
-        if matches!(job, "Restore" | "OpenMainWindow") {
-            native::show(self.window);
-            return;
         }
         if self.busy {
             return;
@@ -2064,16 +2121,72 @@ gpui_kit::assets::icon_assets!(
         Trash
     ]
 );
+fn start_hidden(requested: bool, desktop: bool, settings_ok: bool) -> bool {
+    requested && desktop && settings_ok
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum CloseAction {
+    Hide,
+    Close,
+    Quit,
+}
+
+fn close_action(enabled: bool, ready: bool, exit_requested: &mut bool) -> CloseAction {
+    if std::mem::take(exit_requested) {
+        CloseAction::Quit
+    } else if enabled && ready {
+        CloseAction::Hide
+    } else {
+        CloseAction::Close
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::{CloseAction, close_action, start_hidden};
+
+    #[test]
+    fn background_launch_and_close_have_a_visible_fallback() {
+        assert!(start_hidden(true, true, true));
+        assert!(!start_hidden(false, true, true));
+        assert!(!start_hidden(true, false, true));
+        assert!(!start_hidden(true, true, false));
+        let mut exit = false;
+        assert_eq!(close_action(true, true, &mut exit), CloseAction::Hide);
+        assert_eq!(close_action(false, true, &mut exit), CloseAction::Close);
+        assert_eq!(close_action(true, false, &mut exit), CloseAction::Close);
+        exit = true;
+        assert_eq!(close_action(true, true, &mut exit), CloseAction::Quit);
+        // A vetoed quit must not turn the next ordinary close into an exit.
+        assert_eq!(close_action(true, true, &mut exit), CloseAction::Hide);
+    }
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--apply-update") {
         let _ = updates::windows::run_update_helper();
         return;
     }
+    let background = std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--tray");
+    let instance = if cfg!(any(test, feature = "visual-tests"))
+        || std::env::var_os("RUSTX_DATA_DIR").is_some()
+    {
+        None
+    } else {
+        let Some(first) = native::Instance::claim(background) else {
+            return;
+        };
+        Some(first)
+    };
     let cfg = if cfg!(feature = "visual-tests") {
         Ok(Config::default())
     } else {
         Config::load()
     };
+    let hidden = start_hidden(background, instance.is_some(), cfg.is_ok());
     let mut language = cfg.as_ref().map(|c| c.language).unwrap_or_default();
     if cfg!(feature = "visual-tests") {
         language = if std::env::args().any(|a| a == "--system") {
@@ -2097,8 +2210,8 @@ fn main() {
             })
             .detach();
             let options = WindowOptions {
-                show: !cfg!(feature = "visual-tests"),
-                focus: !cfg!(feature = "visual-tests"),
+                show: !hidden && !cfg!(feature = "visual-tests"),
+                focus: !hidden && !cfg!(feature = "visual-tests"),
                 window_min_size: Some(size(px(590.), px(450.))),
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -2134,6 +2247,8 @@ fn main() {
                         inputs: vec![],
                         encoder_probe: None,
                         keys: None,
+                        start_with_windows: startup::enabled().unwrap_or_default(),
+                        exit_requested: false,
                         failed: vec![],
                         window,
                         focus,
@@ -2177,8 +2292,10 @@ fn main() {
                         bar_editor: false,
                         clip_inputs: None,
                     };
+                    if let Some(first) = instance {
+                        s.start_desktop(first, cx);
+                    }
                     if !cfg!(feature = "visual-tests") {
-                        s.listen(cx);
                         s.refresh_folders(cx)
                     }
                     if s.locked {
@@ -2200,6 +2317,15 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            let action = close_action(
+                                s.config.close_to_tray,
+                                s.tray_ready(),
+                                &mut s.exit_requested,
+                            );
+                            if action == CloseAction::Hide {
+                                s.hide_to_tray(cx);
+                                return false;
+                            }
                             if s.stop_auto_scroll(cx) {
                                 return false;
                             }
@@ -2261,6 +2387,10 @@ fn main() {
                             }
                             view::dismiss_all(cx);
                             s.clear_review(cx);
+                            if action == CloseAction::Quit {
+                                // Pins and auxiliary windows may outlive the main window.
+                                cx.quit();
+                            }
                             true
                         })
                         .unwrap_or(true)
@@ -2269,7 +2399,7 @@ fn main() {
                     w.on_next_frame(move |_, cx| {
                         if !cfg!(feature = "visual-tests") {
                             let _ = weak.update(cx, |s, cx| {
-                                if s.config.toolbar.startup {
+                                if !hidden && s.config.toolbar.startup {
                                     s.popup("ToggleActionsToolbar", cx)
                                 }
                             });

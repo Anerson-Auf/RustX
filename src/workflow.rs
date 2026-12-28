@@ -662,6 +662,7 @@ impl Config {
             effects: self.effects,
             preset: self.preset.clone(),
             language: self.language,
+            close_to_tray: self.close_to_tray,
             keys_paused: self.keys_paused,
             toolbar: crate::launcher::Bar {
                 items: Vec::new(),

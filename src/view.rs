@@ -70,7 +70,7 @@ mod watch_panel;
 mod workflow_panel;
 use gpui_kit::{
     assets::IconName as I,
-    component::{Icon, tooltip::Tooltip},
+    component::{Icon, checkbox::Checkbox, tooltip::Tooltip},
     prelude::*,
 };
 
@@ -1755,6 +1755,41 @@ impl Shell {
                 |c| c.tasks.reveal = !c.tasks.reveal,
             ))
     }
+    pub(super) fn set_startup(&mut self, enable: bool, cx: &mut Cx) {
+        match startup::set_enabled(enable) {
+            Ok(actual) => {
+                self.start_with_windows = actual;
+                self.message("", cx);
+            }
+            Err(error) => self.fail(error, cx),
+        }
+    }
+
+    fn desktop_preferences(&self, cx: &Cx) -> Div {
+        line().flex_wrap().child(
+            Checkbox::new("start-with-windows")
+                .label(tr!("Start with Windows", "Запускать с Windows"))
+                .checked(self.start_with_windows)
+                .tooltip(tr!(
+                    "Start in the tray at sign-in. Windows can block startup apps.",
+                    "При входе RustX откроется в трее. Windows может ограничить автозапуск."
+                ))
+                .on_change(cx.listener(|s, enable: &bool, _, cx| s.set_startup(*enable, cx))),
+        ).child(
+            Checkbox::new("close-to-tray")
+                .label(tr!("Close to tray", "При закрытии сворачивать в трей"))
+                .checked(self.config.close_to_tray)
+                .tooltip(tr!(
+                    "Keep shortcuts active after closing the window. Choose Quit RustX in the tray menu to exit.",
+                    "Горячие клавиши останутся активны. Для выхода выберите «Выйти из RustX» в меню трея."
+                ))
+                .on_change(cx.listener(|s, enable: &bool, _, cx| {
+                    s.config.close_to_tray = *enable;
+                    s.save(cx)
+                })),
+        )
+    }
+
     fn settings(&self, cx: &Cx, narrow: bool) -> Div {
         if let Some(form) = &self.file_form {
             return form.panel(&self.config, cx);
@@ -1834,6 +1869,7 @@ impl Shell {
                     .child(tr!("Language", "Язык"))
                     .child(languages),
             )
+            .child(self.desktop_preferences(cx))
             .child(title(tr!("Images", "Снимки")).mt_2())
             .child(
                 line()
@@ -2253,7 +2289,7 @@ impl Shell {
                             ))
                         })
                         .child(btn(cx, ("key", i), name, I::Keyboard, move |s, cx| {
-                            s.keys.take();
+                            s.pause_bindings(cx);
                             s.new_binding = None;
                             s.editing = Some(i);
                             s.message(
@@ -2335,7 +2371,7 @@ impl Shell {
         for &job in crate::jobs::GROUPS[group] {
             jobs = jobs.child(
                 btn(cx, job, label(job), I::Plus, move |s, cx| {
-                    s.keys.take();
+                    s.pause_bindings(cx);
                     s.editing = Some(s.config.keys.len());
                     s.new_binding = Some(job);
                     s.message(
@@ -2498,6 +2534,12 @@ impl Render for Shell {
                         s.inputs.clear();
                         s.page = page;
                         s.confirm = None;
+                        if page == Page::Settings {
+                            match startup::enabled() {
+                                Ok(actual) => s.start_with_windows = actual,
+                                Err(error) => return s.fail(error, cx),
+                            }
+                        }
                         s.message("", cx)
                     };
                     if compact
@@ -2681,15 +2723,13 @@ impl Render for Shell {
                 self.config.delay.seconds()
             )))
         }
-        if self.keys.as_ref().is_some_and(|k| k.tray) {
+        if self.tray_ready() {
             nav = nav.child(tool(
                 cx,
                 "tray",
                 tr!("Minimize to tray", "Свернуть в область уведомлений"),
                 I::Minimize,
-                |s, _| {
-                    native::hide(s.window);
-                },
+                |s, cx| s.hide_to_tray(cx),
             ));
         }
         let body = if let Some(panel) = &self.index_panel {

@@ -266,7 +266,14 @@ impl Shell {
                 cx,
             );
         }
-        native::request_close(self.window);
+        self.exit_requested = native::request_close(self.window);
+        if !self.exit_requested {
+            native::show(self.window);
+            self.fail(
+                tr!("Could not close the window", "Не удалось закрыть окно"),
+                cx,
+            );
+        }
     }
 }
 impl Popup {
@@ -772,6 +779,15 @@ pub(crate) async fn exercise_popups(shell: &Entity<Shell>, cx: &mut AsyncApp) {
                 s.capture("DisableHotkeys", None, cx);
                 assert!(!s.config.keys_paused);
                 assert!(s.keys.is_none());
+                assert!(!s.tray_ready());
+                s.pause_bindings(cx);
+                s.hide_to_tray(cx);
+                let old_status = (s.status.clone(), s.error);
+                s.desktop_event(native::DesktopEvent::Tray(false), cx);
+                assert!(s.error && !s.status.is_empty());
+                s.desktop_event(native::DesktopEvent::Action("Restore"), cx);
+                (s.status, s.error) = old_status;
+                assert!(s.keys.is_none() && !s.exit_requested);
             });
         }
     }

@@ -358,6 +358,7 @@ pub struct Entry {
 #[serde(default)]
 pub struct Config {
     pub language: crate::i18n::Language,
+    pub close_to_tray: bool,
     pub keys_paused: bool,
     pub toolbar: crate::launcher::Bar,
     pub pause_fullscreen: bool,
@@ -423,6 +424,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: crate::i18n::Language::System,
+            close_to_tray: true,
             keys_paused: false,
             toolbar: Default::default(),
             pause_fullscreen: false,
@@ -1387,6 +1389,14 @@ fn parse(input: impl Read) -> Result<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn legacy_settings_keep_the_tray_and_respect_opt_out() {
+        let legacy: Config = serde_json::from_value(json!({})).unwrap();
+        assert!(legacy.close_to_tray && legacy.snapshot(None).close_to_tray);
+        let disabled: Config = serde_json::from_value(json!({"close_to_tray":false})).unwrap();
+        assert!(!disabled.close_to_tray && !disabled.snapshot(None).close_to_tray);
+    }
+
     #[test]
     fn after_upload_actions_templates_and_shortcut_inheritance() {
         let app = json!({

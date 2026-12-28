@@ -18,6 +18,18 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
+                if name=="settings" {
+                    assert!(s.config.close_to_tray);
+                    assert!(!s.start_with_windows && !startup::enabled().unwrap());
+                    s.set_startup(true,cx);
+                    assert!(s.start_with_windows && startup::enabled().unwrap());
+                    if width<700. {
+                        s.set_startup(false,cx);
+                    }
+                } else if name=="shortcuts" {
+                    s.set_startup(false,cx);
+                    assert!(!s.start_with_windows && !startup::enabled().unwrap());
+                }
                 s.window_panel=(name=="inspect").then(view::WindowPanel::demo);
                 s.bar_editor=name=="toolbars";
                 if s.photos.is_some(){s.close_photos(cx);}

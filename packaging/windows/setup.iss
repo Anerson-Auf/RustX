@@ -36,3 +36,22 @@ Name: "{autoprograms}\RustX"; Filename: "{app}\rustx.exe"
 Name: "{autodesktop}\RustX"; Filename: "{app}\rustx.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\rustx.exe"; Description: "{cm:LaunchProgram,RustX}"; Flags: postinstall nowait skipifsilent
+
+[Code]
+const
+  RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  TraySwitch = ' --tray';
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Saved, QuotedPath: String;
+begin
+  if CurUninstallStep <> usPostUninstall then Exit;
+  { Only the app can opt in. Leave other installations and custom commands alone. }
+  QuotedPath := '"' + ExpandConstant('{app}\rustx.exe') + '"';
+  if RegQueryStringValue(HKCU, RunKey, 'RustX', Saved) and
+     (CompareText(Copy(Saved, 1, Length(QuotedPath)), QuotedPath) = 0) and
+     (Copy(Saved, Length(QuotedPath) + 1, Length(Saved)) = TraySwitch) then
+    if not RegDeleteValue(HKCU, RunKey, 'RustX') then
+      Log('Could not remove the RustX startup entry.');
+end;
