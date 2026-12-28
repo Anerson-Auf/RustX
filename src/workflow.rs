@@ -18,16 +18,33 @@ pub enum Output {
     Copy,
     Pin,
     PinAndCopy,
+    PhotoEditor,
     Ocr,
     Qr,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Delivery {
+    Local,
+    ReviewRecording,
+    Send,
+}
 impl Output {
-    pub fn uploads(self, auto: bool, video: bool, explicit: bool) -> bool {
-        explicit || (auto && (video || self != Self::Choose))
+    pub fn delivery(self, auto: bool, video: bool, explicit: bool) -> Delivery {
+        if explicit {
+            Delivery::Send
+        } else if !auto || self == Self::PhotoEditor {
+            Delivery::Local
+        } else if self != Self::Choose {
+            Delivery::Send
+        } else if video {
+            Delivery::ReviewRecording
+        } else {
+            Delivery::Local
+        }
     }
     pub fn finish(self) -> Finish {
         match self {
-            Self::Save => Finish::Save,
+            Self::Save | Self::PhotoEditor => Finish::Save,
             Self::SaveAs => Finish::SaveAs,
             Self::Choose => Finish::Choose,
             Self::Copy => Finish::Copy,
@@ -39,6 +56,7 @@ impl Output {
     pub fn label(self) -> &'static str {
         match self {
             Self::Save => tr!("Save", "Сохранить"),
+            Self::PhotoEditor => tr!("Photo editor", "Фоторедактор"),
             Self::SaveAs => tr!("Save as…", "Сохранить как…"),
             Self::Choose => tr!("Ask each time", "Спрашивать"),
             Self::Copy => tr!("Copy only", "Только в буфер"),
@@ -349,38 +367,39 @@ impl Workflow {
                 flow.preset = Some(steps);
             }
             let upload = action(list, "UploadImageToHost");
-            flow.upload = Some(upload);
+            let photo = action(list, "OpenInPhotoEditor");
+            flow.upload = Some(upload && !photo);
             let save = action(list, "SaveImageToFile")
                 || action(list, "SaveImageToFileWithDialog")
                 || upload
                 || tasks.reveal
                 || tasks.thumbnail;
-            flow.output = Some(
-                if action(list, "ShowQuickTaskMenu")
-                    || action(list, "ShowAfterCaptureWindow")
-                    || (upload && action(list, "ShowBeforeUploadWindow"))
-                {
-                    Output::Choose
-                } else if action(list, "SaveImageToFileWithDialog") {
-                    Output::SaveAs
-                } else if save {
-                    Output::Save
-                } else if tasks.pin && copy && tasks.clipboard == Clipboard::Image {
-                    Output::PinAndCopy
-                } else if tasks.pin {
-                    Output::Pin
-                } else if copy {
-                    match tasks.clipboard {
-                        Clipboard::Image => Output::Copy,
-                        Clipboard::Attachment => Output::Save,
-                        Clipboard::Ocr => Output::Ocr,
-                        Clipboard::Qr => Output::Qr,
-                        _ => Output::Save,
-                    }
-                } else {
-                    Output::Save
-                },
-            );
+            flow.output = Some(if photo {
+                Output::PhotoEditor
+            } else if action(list, "ShowQuickTaskMenu")
+                || action(list, "ShowAfterCaptureWindow")
+                || (upload && action(list, "ShowBeforeUploadWindow"))
+            {
+                Output::Choose
+            } else if action(list, "SaveImageToFileWithDialog") {
+                Output::SaveAs
+            } else if save {
+                Output::Save
+            } else if tasks.pin && copy && tasks.clipboard == Clipboard::Image {
+                Output::PinAndCopy
+            } else if tasks.pin {
+                Output::Pin
+            } else if copy {
+                match tasks.clipboard {
+                    Clipboard::Image => Output::Copy,
+                    Clipboard::Attachment => Output::Save,
+                    Clipboard::Ocr => Output::Ocr,
+                    Clipboard::Qr => Output::Qr,
+                    _ => Output::Save,
+                }
+            } else {
+                Output::Save
+            });
         }
         if overrides("UseDefaultAfterUploadJob")
             && let Some(list) = task["AfterUploadJob"].as_str()
@@ -679,6 +698,15 @@ impl Config {
         }
         Arc::new(cfg)
     }
+    pub fn recording_review(mut self: Arc<Self>) -> Arc<Self> {
+        // A GIF recording must keep the file route, even with custom extension rules.
+        let plan = Arc::make_mut(&mut self);
+        plan.files.images = Some(Arc::default());
+        plan.files.text = Some(Arc::default());
+        plan.auto = false;
+        self
+    }
+
     pub fn checked_destination(&self, current: &Config, video: bool) -> Option<usize> {
         let index = if video { self.file } else { self.image }?;
         let expected = self.profiles.get(index)?;
@@ -863,10 +891,35 @@ mod tests {
                 assert!(flow.clipboard == Some(Clipboard::Attachment));
             }
         }
-        assert!(!Output::Choose.uploads(true, false, false));
-        assert!(Output::Choose.uploads(false, false, true));
-        assert!(Output::Save.uploads(true, false, false));
-        assert!(Output::Copy.uploads(true, true, false));
+        assert_eq!(Output::Choose.delivery(true, false, false), Delivery::Local);
+        assert_eq!(Output::Choose.delivery(false, false, true), Delivery::Send);
+        assert_eq!(Output::Save.delivery(true, false, false), Delivery::Send);
+        assert_eq!(Output::Copy.delivery(true, true, false), Delivery::Send);
+        assert_eq!(
+            Output::Choose.delivery(true, true, false),
+            Delivery::ReviewRecording
+        );
+        assert_eq!(Output::Choose.delivery(false, true, false), Delivery::Local);
+        assert_eq!(
+            Output::PhotoEditor.delivery(true, true, false),
+            Delivery::Local
+        );
+    }
+    #[test]
+    fn recording_confirmation_preserves_the_file_destination_for_gif_and_mp4() {
+        let cfg = Arc::new(Config {
+            image: Some(0),
+            file: Some(1),
+            auto: true,
+            ..Default::default()
+        });
+        let plan = cfg.clone().recording_review();
+        assert!(!plan.auto && cfg.auto);
+        assert_eq!(plan.file, Some(1));
+        assert_eq!(cfg.files.kind(std::path::Path::new("x.gif")), "img");
+        for path in ["x.gif", "x.mp4"] {
+            assert_eq!(plan.files.kind(std::path::Path::new(path)), "file");
+        }
     }
     #[test]
     fn clipboard_only_has_no_file_side_effects() {

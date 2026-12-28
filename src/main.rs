@@ -807,6 +807,7 @@ impl Shell {
                 cx,
             ),
             FrameResult::Review(frame) => self.edit_input(region::Input::Frame(frame), plan, cx),
+            FrameResult::Photo(doc) => self.edit_capture_photo(doc, cx),
             FrameResult::Clipboard(item) => {
                 cx.write_to_clipboard(item);
                 self.message(
@@ -1682,6 +1683,12 @@ impl Shell {
             ),
             Choose => self.message(tr!("Choose an action", "Выберите действие"), cx),
             SaveAs => self.save_as(move || scene.flatten(), plan, cx),
+            Save if plan.output == workflow::Output::PhotoEditor => self.run(
+                tr!("Opening photo editor…", "Открываю фоторедактор…"),
+                cx,
+                move || darkroom::Photo::from_image(scene.flatten()),
+                |s, doc, cx| s.edit_capture_photo(doc, cx),
+            ),
             Save | Upload => self.run(
                 tr!("Saving…", "Сохраняю…"),
                 cx,
@@ -1753,7 +1760,6 @@ impl Shell {
             cx,
         );
         self.save(cx);
-        let send = plan.output.uploads(plan.auto, video, upload);
         if plan.tasks.reveal {
             cx.reveal_path(&path)
         }
@@ -1779,12 +1785,10 @@ impl Shell {
                     if let Some(image) = result.pin {
                         region::center_pin(image, plan.pin_options, cx)
                     }
-                    if send {
-                        s.send_capture(path, plan, video, upload, cx)
-                    }
+                    s.send_capture(path, plan, video, upload, cx)
                 },
             )
-        } else if send {
+        } else {
             self.send_capture(path, plan, video, upload, cx)
         }
     }
@@ -1807,8 +1811,24 @@ impl Shell {
         manual: bool,
         cx: &mut Cx,
     ) {
-        if !manual && !self.config.auto {
-            return;
+        match plan
+            .output
+            .delivery(plan.auto && self.config.auto, video, manual)
+        {
+            workflow::Delivery::Local => return,
+            workflow::Delivery::ReviewRecording => {
+                if self.busy || self.batch.as_ref().is_some_and(|q| !q.items.is_empty()) {
+                    return self.message(
+                        tr!(
+                            "Recording saved locally. Finish the current queue to upload it.",
+                            "Запись сохранена. Перед отправкой завершите текущую очередь."
+                        ),
+                        cx,
+                    );
+                }
+                return self.review_files(vec![path], plan.recording_review(), cx);
+            }
+            workflow::Delivery::Send => {}
         }
         let dest = plan.checked_destination(&self.config, video);
         let remote = plan.files.clean_name(&path);

@@ -323,6 +323,7 @@ impl Shell {
                     Some(Output::Copy),
                     Some(Output::Pin),
                     Some(Output::PinAndCopy),
+                    Some(Output::PhotoEditor),
                     Some(Output::Ocr),
                     Some(Output::Qr),
                 ]
@@ -575,6 +576,29 @@ impl Shell {
             toggle_flow!(reveal, tr!("Show in folder", "Показать в папке"));
             if !self.config.profiles.is_empty() {
                 toggle_flow!(upload, tr!("Allow auto-upload", "Разрешить автоотправку"));
+                if video {
+                    let mut choices_row = row().gap_1().flex_wrap();
+                    for (id, (value, label)) in [
+                        (None, common),
+                        (Some(Output::Choose), tr!("Ask first", "Спрашивать")),
+                        (Some(Output::Save), tr!("Don't ask", "Без запроса")),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        choices_row = choices_row.child(chip(
+                            cx,
+                            ("confirm-recording", id),
+                            label,
+                            flow.output == value,
+                            move |s, cx| s.change_flow(i, cx, |f| f.output = value),
+                        ));
+                    }
+                    body = body.child(choices(
+                        tr!("Before upload", "Перед отправкой"),
+                        choices_row,
+                    ));
+                }
                 if !self.config.auto {
                     body = body.child(muted(tr!(
                         "Automatic uploads are off in Servers.",

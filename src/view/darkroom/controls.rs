@@ -723,10 +723,17 @@ impl Panel {
         if self.ask.is_some() {
             return bar
                 .child(
-                    muted(tr!(
-                        "Discard unsaved edits?",
-                        "Сбросить несохранённые изменения?"
-                    ))
+                    muted(if self.ask == Some(A::Capture) {
+                        tr!(
+                            "Discard edits and open capture?",
+                            "Сбросить правки и открыть снимок?"
+                        )
+                    } else {
+                        tr!(
+                            "Discard unsaved edits?",
+                            "Сбросить несохранённые изменения?"
+                        )
+                    })
                     .flex_1(),
                 )
                 .child(text(cx, A::Cancel, tr!("Cancel", "Отмена"), false))

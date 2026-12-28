@@ -169,6 +169,22 @@ pub(crate) async fn exercise(cx: &mut AsyncApp) {
             view.update(cx, |p, cx| {
                 p.act(A::Cancel, w, cx);
                 assert!(p.history.dirty());
+                let old = p.doc.size();
+                let capture = || {
+                    Photo::from_image(RgbaImage::from_pixel(128, 96, Rgba([150, 27, 77, 255])))
+                        .unwrap()
+                };
+                assert!(p.accept_capture(capture(), cx));
+                assert_eq!(p.ask, Some(A::Capture));
+                assert_eq!(p.doc.size(), old);
+                p.act(A::Cancel, w, cx);
+                assert_eq!(p.doc.size(), old);
+                assert!(p.pending_capture.is_none());
+                assert!(p.accept_capture(capture(), cx));
+                p.act(A::Confirm, w, cx);
+                assert_eq!(p.doc.size(), [128., 96.]);
+                assert!(p.history.dirty());
+                assert_eq!(p.doc.flatten()[(0, 0)].0, [150, 27, 77, 255]);
                 p.act(A::Close, w, cx);
                 p.act(A::Confirm, w, cx)
             })

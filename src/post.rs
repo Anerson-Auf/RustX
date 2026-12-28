@@ -11,6 +11,7 @@ pub enum FrameResult {
     Pin(Arc<RenderImage>),
     PinAndCopy(Arc<RenderImage>, ClipboardItem),
     Review(image::RgbImage),
+    Photo(crate::darkroom::Photo),
 }
 
 pub fn pin_frame(mut frame: image::RgbaImage, cfg: &Config) -> Result<FrameResult> {
@@ -44,6 +45,7 @@ pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult>
         }
         Output::Save => FrameResult::Saved(media::save(frame, cfg)?),
         Output::Choose => FrameResult::Review(frame),
+        Output::PhotoEditor => FrameResult::Photo(crate::darkroom::Photo::from_image(rgba(frame))?),
         Output::SaveAs => FrameResult::SaveAs(frame),
         Output::Copy => {
             let mut buffer = std::io::Cursor::new(Vec::new());
@@ -149,6 +151,31 @@ pub fn process(path: &Path, cfg: &Config, video: bool) -> Result<LocalResult> {
 mod tests {
     use super::*;
     use crate::workflow::{Output, Workflow};
+
+    #[test]
+    fn photo_editor_receives_pixels_without_local_or_remote_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config {
+            folder: dir.path().to_owned(),
+            auto: true,
+            ..Default::default()
+        };
+        let task = serde_json::json!({"AfterCaptureJob":"OpenInPhotoEditor, UploadImageToHost"});
+        Workflow::import(&task, true, &mut 0).apply(&mut cfg);
+        assert!(cfg.output == Output::PhotoEditor && !cfg.auto);
+        let frame = image::RgbImage::from_pixel(32, 16, image::Rgb([124, 67, 13]));
+        let FrameResult::Photo(doc) = finish_frame(frame.clone(), &cfg).unwrap() else {
+            panic!("expected a photo")
+        };
+        assert_eq!(doc.size(), [32., 16.]);
+        assert_eq!(doc.flatten()[(0, 0)].0, [124, 67, 13, 255]);
+        cfg.review = true;
+        assert!(matches!(
+            finish_frame(frame, &cfg).unwrap(),
+            FrameResult::Review(_)
+        ));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn pin_and_copy_preserves_alpha_without_saving_or_uploading() {

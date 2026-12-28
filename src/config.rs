@@ -749,22 +749,26 @@ impl Config {
                 archive.len() <= 4096,
                 tr!("Too many archive entries", "Слишком много записей в архиве")
             );
+            let mut found = [false; CONFIGS.len()];
             for i in 0..archive.len() {
                 let file = archive.by_index(i)?;
-                if CONFIGS.iter().any(|name| {
-                    file.name()
-                        .unwrap_or_default()
-                        .rsplit(['/', '\\'])
-                        .next()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                }) {
+                let slot = {
+                    let name = file.name().unwrap_or_default();
+                    let basename = name.rsplit(['/', '\\']).next().unwrap_or_default();
+                    CONFIGS
+                        .iter()
+                        .position(|n| n.eq_ignore_ascii_case(basename))
+                };
+                if let Some(slot) = slot {
                     ensure!(
-                        docs.len() < 3,
-                        tr!(
-                            "Multiple settings found. Select individual JSON files",
-                            "Несколько наборов настроек. Выберите отдельные JSON"
+                        !found[slot],
+                        tr_format!(
+                            "Duplicate {}. Import a single set of JSON files.",
+                            "Повторяется {}. Импортируйте один набор JSON.",
+                            CONFIGS[slot]
                         )
                     );
+                    found[slot] = true;
                     docs.push(parse(file)?);
                 }
             }
@@ -2585,6 +2589,62 @@ mod tests {
         cipher[0] ^= 1;
         assert!(protect(&cipher, false).is_err());
     }
+    #[test]
+    fn sharex_225_photo_and_video_overrides_do_not_bypass_confirmation() {
+        let task = |key: &str, job: &str, flag: u64| {
+            json!({
+                "HotkeyInfo":{"Hotkey":key},
+                "TaskSettings":{"Job":job,"UseDefaultAfterCaptureJob":false,
+                    "AfterCaptureJob":flag | (1u64<<21)}
+            })
+        };
+        let app =
+            json!({"Version":"22.5","DefaultTaskSettings":{"AfterCaptureJob":"AnnotateImage"}});
+        let hot = json!({"Version":"22.5","Hotkeys":[
+            task("F6","PrintScreen",1<<5),
+            task("F7","ScreenRecorderGIF",1<<20),
+            task("F8","ScreenRecorder",1<<20)
+        ]});
+        let (mut cfg, _) = Config::default().merge(vec![app, hot]).unwrap();
+        cfg.auto = true;
+        assert!(cfg.review);
+        assert_eq!(cfg.keys.len(), 3);
+        let photo = cfg.snapshot(Some(&cfg.keys[0]));
+        assert!(photo.output == Output::PhotoEditor && !photo.review && !photo.auto);
+        for key in &cfg.keys[1..] {
+            let video = cfg.snapshot(Some(key));
+            assert_eq!(
+                video.output.delivery(video.auto, true, false),
+                crate::workflow::Delivery::ReviewRecording
+            );
+        }
+    }
+
+    #[test]
+    fn archive_rejects_duplicate_config_names_before_resolving_routes() {
+        for name in CONFIGS {
+            let mut f = tempfile::Builder::new().suffix(".sxb").tempfile().unwrap();
+            let mut zip = zip::ZipWriter::new(&mut f);
+            for path in [
+                format!("old/{name}"),
+                format!("new\\{}", name.to_ascii_uppercase()),
+            ] {
+                zip.start_file(path, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(
+                    br#"{"CustomUploadersList":[{"RequestURL":"https://demo.invalid"}]}"#,
+                )
+                .unwrap();
+            }
+            zip.finish().unwrap();
+            let err = Config::default()
+                .import(f.path())
+                .err()
+                .expect("two copies of the same configuration");
+            assert!(err.to_string().contains(name));
+        }
+    }
+
     #[test]
     fn sharex_archive() {
         let mut f = tempfile::Builder::new().suffix(".sxb").tempfile().unwrap();

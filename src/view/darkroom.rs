@@ -32,6 +32,41 @@ pub(crate) fn close_for_exit(cx: &mut App) -> bool {
     close
 }
 impl Shell {
+    pub(crate) fn edit_capture_photo(&mut self, doc: Photo, cx: &mut Cx) {
+        if let Some((handle, weak)) = cx.default_global::<Current>().0.clone()
+            && let Some(view) = weak.upgrade()
+            && let Ok(id) = handle.update(cx, |_, w, _| native::hwnd(w))
+        {
+            if !cfg!(feature = "visual-tests") {
+                native::show(id);
+            }
+            if !view.update(cx, |p, cx| p.accept_capture(doc, cx)) {
+                self.fail(
+                    tr!(
+                        "Finish the current photo edit before capturing again",
+                        "Завершите действие в фоторедакторе и повторите снимок"
+                    ),
+                    cx,
+                );
+            } else {
+                self.message(tr!("Capture in photo editor", "Снимок в фоторедакторе"), cx);
+            }
+            return;
+        }
+        let task = open(cx);
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |s, cx| match result {
+                Ok((_, view)) => {
+                    view.update(cx, |p, cx| p.accept_capture(doc, cx));
+                    s.message(tr!("Capture in photo editor", "Снимок в фоторедакторе"), cx);
+                }
+                Err(e) => s.fail(e, cx),
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn photo_editor(&mut self, cx: &mut Cx) {
         if let Some((handle, _)) = cx.default_global::<Current>().0.clone()
             && let Ok(id) = handle.update(cx, |_, w, _| native::hwnd(w))
@@ -116,6 +151,7 @@ fn open(cx: &mut App) -> Task<Result<(AnyWindowHandle, Entity<Panel>)>> {
                 tab: Tab::Layers,
                 selection: None,
                 ask: None,
+                pending_capture: None,
                 busy: false,
                 note: String::new(),
                 camera: Camera::default(),
@@ -144,6 +180,7 @@ struct Panel {
     tab: Tab,
     selection: Option<Area>,
     ask: Option<A>,
+    pending_capture: Option<Photo>,
     busy: bool,
     note: String,
     camera: Camera,
@@ -163,6 +200,7 @@ enum Tab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum A {
     New,
+    Capture,
     Open,
     AddFile,
     Preset,
@@ -217,11 +255,32 @@ enum Change {
     Saved(Format, PathBuf),
 }
 impl Panel {
+    fn accept_capture(&mut self, doc: Photo, cx: &mut Context<Self>) -> bool {
+        if self.busy || self.drag.is_some() || self.ask.is_some() {
+            return false;
+        }
+        if self.history.dirty() {
+            self.pending_capture = Some(doc);
+            self.ask = Some(A::Capture);
+            cx.notify();
+        } else {
+            self.load_capture(doc, cx);
+        }
+        true
+    }
+    fn load_capture(&mut self, doc: Photo, cx: &mut Context<Self>) {
+        self.reset(doc, cx);
+        // A capture has no backing project yet. Closing must ask before discarding it.
+        self.history = History::default();
+        self.note = tr!("Captured image · unsaved", "Снимок · не сохранён").into();
+    }
+
     fn close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy {
             return false;
         }
         if self.history.dirty() || self.drag.is_some() {
+            self.pending_capture = None;
             self.ask = Some(A::Close);
             cx.notify();
             return false;
@@ -366,6 +425,9 @@ impl Panel {
         }
         self.camera.grab = None;
         let ask = self.ask.take();
+        if a != A::Confirm {
+            self.pending_capture = None;
+        }
         let a = if a == A::Confirm {
             let Some(a) = ask else { return };
             a
@@ -377,6 +439,11 @@ impl Panel {
         };
         match a {
             A::Close => w.remove_window(),
+            A::Capture => {
+                if let Some(doc) = self.pending_capture.take() {
+                    self.load_capture(doc, cx);
+                }
+            }
             A::Cancel => {
                 if ask.is_none() {
                     self.selection = None;

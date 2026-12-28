@@ -1620,6 +1620,7 @@ impl Shell {
             Output::Copy,
             Output::Pin,
             Output::PinAndCopy,
+            Output::PhotoEditor,
             Output::Ocr,
             Output::Qr,
         ]
