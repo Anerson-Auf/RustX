@@ -242,6 +242,16 @@ fn swap_and_confirm(
 }
 
 fn apply(install: &Path, dir: &Path, version: &Version, id: Uuid) -> io::Result<()> {
+    apply_with_confirm(install, dir, version, id, start_and_confirm)
+}
+
+fn apply_with_confirm(
+    install: &Path,
+    dir: &Path,
+    version: &Version,
+    id: Uuid,
+    confirm: impl FnOnce(&Path, Uuid) -> io::Result<()>,
+) -> io::Result<()> {
     let app = install.join(APP);
     let key = read_limited(locked(&install.join("update-key.der"))?, 4096)?;
     let sig = read_limited(locked(&dir.join(SIGNATURE))?, 1024)?;
@@ -257,7 +267,7 @@ fn apply(install: &Path, dir: &Path, version: &Version, id: Uuid) -> io::Result<
                 "Загруженное обновление изменилось"
             )));
         }
-        start_and_confirm(&app, id)
+        confirm(&app, id)
     })
 }
 
@@ -351,6 +361,87 @@ fn report_launch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updates::KEY;
+
+    const FIXTURE: &[u8] = b"RustX verification fixture";
+    const SIGNED: &[u8] = include_bytes!("fixture.sig");
+
+    fn stage_fixture(payload: &[u8]) -> io::Result<(tempfile::TempDir, Uuid, PathBuf)> {
+        let install = tempfile::tempdir()?;
+        write_new(&install.path().join(APP), b"old")?;
+        write_new(&install.path().join("update-key.der"), KEY)?;
+        let id = Uuid::new_v4();
+        let dir = staging_dir(install.path(), id);
+        fs::create_dir(&dir)?;
+        write_new(&dir.join(PAYLOAD), payload)?;
+        write_new(&dir.join(SIGNATURE), SIGNED)?;
+        Ok((install, id, dir))
+    }
+
+    #[test]
+    fn signed_update_keeps_only_a_confirmed_candidate() -> io::Result<()> {
+        for ready in [true, false] {
+            let (install, id, dir) = stage_fixture(FIXTURE)?;
+            let app = install.path().join(APP);
+            let mut attempted = false;
+            let result = apply_with_confirm(
+                install.path(),
+                &dir,
+                &Version::new(0, 0, 0),
+                id,
+                |candidate, event| {
+                    attempted = true;
+                    assert_eq!(candidate, app);
+                    assert_eq!(event, id);
+                    assert_eq!(fs::read(candidate)?, FIXTURE);
+                    assert_eq!(fs::read(dir.join(BACKUP))?, b"old");
+                    if ready {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("startup failed"))
+                    }
+                },
+            );
+            assert!(attempted);
+            if ready {
+                result?;
+                assert_eq!(fs::read(&app)?, FIXTURE);
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "startup failed");
+                assert_eq!(fs::read(&app)?, b"old");
+            }
+            assert_eq!(fs::read(install.path().join("update-key.der"))?, KEY);
+            assert!(!dir.join(PAYLOAD).try_exists()?);
+            assert!(!dir.join(BACKUP).try_exists()?);
+            cleanup(&dir);
+            assert!(!dir.try_exists()?);
+            install.close()?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signed_update_rejects_changed_payload_before_replacement() -> io::Result<()> {
+        let mut damaged = FIXTURE.to_vec();
+        damaged[0] ^= 1;
+        let (install, id, dir) = stage_fixture(&damaged)?;
+        let version = Version::new(0, 0, 0);
+        let error = apply_with_confirm(install.path(), &dir, &version, id, |_, _| {
+            panic!("a rejected update must never launch")
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            verify(&version, KEY, &damaged, SIGNED).unwrap_err()
+        );
+        assert_eq!(fs::read(install.path().join(APP))?, b"old");
+        assert_eq!(fs::read(install.path().join("update-key.der"))?, KEY);
+        assert_eq!(fs::read(dir.join(PAYLOAD))?, damaged);
+        assert!(!dir.join(BACKUP).try_exists()?);
+        cleanup(&dir);
+        assert!(!dir.try_exists()?);
+        install.close()
+    }
 
     #[test]
     fn swap_only_keeps_the_candidate_after_confirmation() -> io::Result<()> {
