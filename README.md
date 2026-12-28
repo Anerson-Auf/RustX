@@ -56,6 +56,14 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
+**Move an irregular detail.** Press **X** to cut or **Shift + X** to copy. Press **L** and draw around the detail, then drag it into place. For straight sides, use **Shift + L**, click the vertices and press Enter to close the polygon. Use **E** for an ellipse, **U** for rounded corners or Tab for a rectangle. Ctrl + Z undoes the first move and the cut together.
+
+<details><summary>See an elliptical cutout and a polygon copy</summary>
+
+<img src="docs/readme/shape-patch.png" width="100%" alt="Region editor with an elliptical part of a button moved and a polygon copied beneath the original">
+
+</details>
+
 **Place another image.** Press <kbd>Shift</kbd> + <kbd>I</kbd> and click inside the capture or draw a box before choosing a file. Ctrl + O places the file in the center of the first region. You can also drop a file onto the canvas or paste from the clipboard.
 
 **Add an emoji.** Press <kbd>Shift</kbd> + <kbd>E</kbd>, then click or draw a box. Choose a category, type an English name or paste one emoji. Click the waving hand to change skin tone. The emoji becomes a picture layer you can move, resize and duplicate.
@@ -192,6 +200,8 @@ Use `$filename` for the source name without its extension and `$index` for the f
 | Shortcut | Action |
 | --- | --- |
 | Ctrl + C | Copy the original image with transparency, at full resolution |
+| Ctrl + S | Save the original in your capture folder. Transparent pins use PNG |
+| E | Open the original in the editor. The pinned image stays unchanged |
 | Arrow keys | Move one pixel, or ten with Shift |
 | + / − | Zoom. Hold Ctrl to change opacity |
 | Space | Switch between the thumbnail and the previous size |
@@ -473,7 +483,19 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 
 **Shorten a link.** Import your ShareX settings or select a template under **Servers → New → Short links**. Choose **Links** for that profile, then copy a URL and click **Shorten clipboard URL**. Check the destination before clicking **Shorten**. The service receives the full URL, including query parameters. RustX copies the short link to your clipboard.
 
-**Send a finished link to a webhook.** Choose **Servers → New → Share URL** and set the endpoint, or import a [ShareX sharing profile](docs/sharex.md#url-sharing). Select **Share URL** on that profile. On the result screen, check the server and click **Send URL**. The webhook receives the selected URL, including any query parameters. The original file stays where it is.
+**Share a link.** In the result window, click **Share URL** to choose a service for this link. Open an email draft, a social post or an image search. Set a default under **Settings → After upload** or choose a separate service for a shortcut. Opening a service passes the full URL, including query parameters.
+
+**Send a file to another device.** Import your [Pushbullet profile](docs/sharex.md#url-sharing) or choose **Servers → New → Pushbullet**. Enter the token and the destination device ID. Choose **Files**, **Text** or **Share URL**. Anyone with a file's direct download URL can access it.
+
+<details><summary>Choose a service or set up Pushbullet</summary>
+
+<img src="docs/readme/share-url.png" width="100%" alt="Share URL picker with Reddit selected for one link and the destination host visible">
+
+<img src="docs/readme/pushbullet.png" width="100%" alt="Pushbullet profile with a masked token and a single destination device">
+
+</details>
+
+**Send a finished link to a webhook.** Choose **Servers → New → Share URL** and set the endpoint, or import a [ShareX sharing profile](docs/sharex.md#url-sharing). Select **Share URL** on that profile. On the result screen, check the server and click **Send URL**. The original file stays where it is.
 
 **Copy a link as Markdown, HTML, BBCode or wiki markup.** Click **…** beside an uploaded item in History or the queue. Pick a format, check the preview and press Ctrl + C. Choose **Tools → Format clipboard URL** to format an existing link locally. Both **Format clipboard URL** and **Last upload** can be bound under **Settings → Add shortcut → App**.
 
@@ -537,7 +559,7 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 | J, middle drag, 0 | Pan tool, temporary pan, reset view |
 | D | Measure a line |
 | Ctrl + Shift + V, Shift + wheel | Insert a clipboard picture, resize a picture |
-| X, Shift + X | Move or clone pixels |
+| X, Shift + X | Move or clone pixels. Choose the shape with Tab, E, U, L or Shift + L |
 | S, I | Scrolling or timed capture |
 | G, V, P | GIF, MP4, pin to screen |
 | H, Ctrl + H | Move the toolbar to the opposite edge, hide or restore it |

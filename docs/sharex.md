@@ -25,9 +25,9 @@ Use this table to check a [ShareX 22 profile](https://github.com/ShareX/ShareX/b
 | --- | --- | ---: |
 | Image | Imgur, Chevereto, vgy.me, custom uploader, file uploader | 5 of 8 |
 | Text | Pastebin, Paste.ee, GitHub Gist, Hastebin, custom uploader, file uploader | 6 of 12 |
-| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, ImgFish, Pomf, Uguu, Seafile, transfer.sh, Plik, shared folder, custom uploader | 19 of 31 |
+| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, Pushbullet, ImgFish, Pomf, Uguu, Seafile, transfer.sh, Plik, shared folder, custom uploader | 20 of 31 |
 | Short link | Bitly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, custom shortener | 8 of 14 |
-| Share URL | Custom sharing service | 1 of 13 |
+| Share URL | Email draft, Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Pushbullet, Google Lens, Bing Visual Search, custom sharing service | 11 of 13 |
 
 These counts describe import and request handling. External services can change or close. Test a new destination with a non-sensitive example before enabling automatic uploads.
 
@@ -157,6 +157,8 @@ The first 64 entries are considered. RustX keeps the first occurrence of each su
 **Repeat a selection.** Last region, saved region and individual custom region shortcuts reuse the outlines and spacing of up to 256 shapes with 65,536 points in total. The bounding area can be up to 16,384 pixels per side. Invalid or oversized outlines require a new selection. ShareX rectangles and older RustX settings without outlines still use their original coordinates. For recording, save a plain rectangle.
 
 `PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
+
+Ctrl + S writes a new file from the original pixels and adds it to History. Display zoom, opacity, borders and thumbnail size do not affect the saved file. Press E to edit a copy with automatic uploads disabled. Watch folders still process files saved in a monitored directory.
 
 RustX reads `ToolsSettings.PinToScreenOptions` for the default task and shortcuts with their own tools settings. Supported options include initial scale and opacity, adjustment steps, topmost state, centered zoom, thumbnail size, placement, offset, border width and basic colors. Use opaque RGB triples or `#RRGGBB` for colors. Shadows and ShareX scaling filters are skipped.
 
@@ -523,6 +525,12 @@ Use the play icon in the profile editor to try response templates locally. Paste
 **Output dialogs.** Use `{outputbox:text}` or `{outputbox:title|text}` in an interactive profile. The message is plain text. Continue inserts an empty string, so include a separate link expression when formatting a URL. Each argument can contain up to 64 KiB. No response text is executed. The offline tester and unattended jobs cannot answer dialogs.
 
 ## URL sharing
+
+RustX reads the default and per-shortcut [ShareX sharing service](https://github.com/ShareX/ShareX/tree/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/SharingServices). Choose **Share URL** on the result screen to change the destination for one link. This also works for an existing URL via **Tools → Format clipboard URL**. Choose **None** to clear the preset or **Default** on a shortcut to follow the global setting.
+
+Facebook, Reddit, Pinterest, Tumblr, LinkedIn and VK open a browser page. Google Lens and Bing Visual Search expect a publicly reachable image URL. Email opens an unaddressed draft in the default mail app. RustX does not import SMTP settings or send mail. Check the displayed destination before opening it. The entire URL, including query parameters and fragments, goes to the selected app or site.
+
+**[Pushbullet](https://docs.pushbullet.com/)** reads `PushbulletSettings.UserAPIKey` and the selected device key from `DeviceList`. A missing or invalid device ID requires manual entry. RustX targets one device and supports links, notes up to 32 KiB and files. A successful push returns a link to the push history. Template export omits the token and device ID. Protected tokens require re-entry.
 
 In **Servers → New → Share URL**, replace the endpoint with your webhook. The default JSON body is `{"url":"{input}"}`. Choose **Share URL** on the saved profile and enable **Show upload result**. Select the original, thumbnail or shortened link, check the displayed server and click **Send URL**. The server receives the entire URL. A successful response may be empty.
 
