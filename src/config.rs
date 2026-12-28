@@ -611,6 +611,20 @@ impl Destinations {
         };
         Self::override_index(&self.custom, index).filter(|&i| profiles[i].shortens_urls())
     }
+    fn folder_selection(kind: &str) -> &'static str {
+        match kind {
+            "Image" => "LocalhostSelectedImages",
+            "Text" => "LocalhostSelectedText",
+            _ => "LocalhostSelectedFiles",
+        }
+    }
+    fn selections(raw: &Value, kind: &str) -> [bool; 3] {
+        [
+            raw.get(format!("Custom{kind}UploaderSelected")).is_some(),
+            raw.get(format!("FTPSelected{kind}")).is_some(),
+            raw.get(Self::folder_selection(kind)).is_some(),
+        ]
+    }
     fn resolve(&self, v: &Value, t: &Value, overrides: &Value, kind: &str) -> Option<usize> {
         let pick = |list: &[Option<usize>], key: &str| {
             let index = match v.get(key) {
@@ -641,14 +655,7 @@ impl Destinations {
         } else {
             pick(&self.ftp, &format!("FTPSelected{kind}"))
         };
-        let folder = pick(
-            &self.folders,
-            match kind {
-                "Image" => "LocalhostSelectedImages",
-                "Text" => "LocalhostSelectedText",
-                _ => "LocalhostSelectedFiles",
-            },
-        );
+        let folder = pick(&self.folders, Self::folder_selection(kind));
         match request {
             "" if overrides["OverrideCustomUploader"] == true => custom,
             "" if overrides["OverrideFTP"] == true => ftp,
@@ -656,10 +663,25 @@ impl Destinations {
             "SharedFolder" | "Localhost" => folder,
             "AmazonS3" => self.s3,
             "CustomImageUploader" | "CustomTextUploader" | "CustomFileUploader" => custom,
-            "" if self.custom.iter().any(Option::is_some) => custom,
-            "" if self.ftp.iter().any(Option::is_some) => ftp,
-            "" if self.s3.is_some() => self.s3,
-            "" => folder,
+            "" => {
+                // UploadersConfig alone may contain a selection for every
+                // service. Infer a route only when a single list matches.
+                // Count lists before filtering broken entries, not after.
+                let selected = Self::selections(v, kind);
+                let infer = !selected.contains(&true);
+                match (
+                    (infer || selected[0]) && !self.custom.is_empty(),
+                    (infer || selected[1]) && !self.ftp.is_empty(),
+                    (infer || selected[2]) && !self.folders.is_empty(),
+                    infer && self.s3.is_some(),
+                ) {
+                    (true, false, false, false) => custom,
+                    (false, true, false, false) => ftp,
+                    (false, false, true, false) => folder,
+                    (false, false, false, true) => self.s3,
+                    _ => None,
+                }
+            }
             _ => self.cloud.get(request).copied(),
         }
     }
@@ -728,6 +750,40 @@ impl Config {
         }
         self.profiles.push(p.into());
         Ok(self.profiles.len() - 1)
+    }
+    fn add_uploader(&mut self, profile: Profile) -> Result<()> {
+        let next = self.profiles.len();
+        let i = self.add(profile)?;
+        if i != next {
+            return Ok(());
+        }
+        // A standalone .sxcu adds a server. It must not redirect existing
+        // shortcuts or fill a destination an earlier backup left unavailable.
+        let p = &self.profiles[i];
+        let untyped = p.destination("None");
+        for (slot, (route, flag, kind)) in [
+            (&mut self.image, "ImageUploader", "img"),
+            (&mut self.file, "FileUploader", "file"),
+            (&mut self.text, "TextUploader", "text"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if route.is_none()
+                && !self.strict_routes[slot]
+                && (p.destination(flag) || (untyped && kind != "text"))
+                && p.supports(kind)
+            {
+                *route = Some(i);
+            }
+        }
+        if p.shortens_urls() {
+            self.shortener.get_or_insert(i);
+        }
+        if p.shares_urls() {
+            self.sharer.get_or_insert(ShareVia::Profile(i));
+        }
+        Ok(())
     }
     pub fn import(self, path: &Path) -> Result<(Self, String)> {
         let mut docs = vec![];
@@ -823,25 +879,10 @@ impl Config {
         let uses_hastebin = defaults["TextDestination"] == "Hastebin"
             || task_overrides().any(|t| t["TextDestination"] == "Hastebin");
         let mut upload = false;
+        let mut accounts = None;
         for v in &docs {
             if v.get("RequestURL").is_some() {
-                let i = self.add(Profile(v.clone()))?;
-                let has = |kind| self.profiles[i].destination(kind);
-                if has("None") || has("ImageUploader") {
-                    self.image = Some(i)
-                }
-                if has("None") || has("FileUploader") {
-                    self.file = Some(i)
-                }
-                if has("TextUploader") {
-                    self.text = Some(i)
-                }
-                if has("URLShortener") {
-                    self.shortener = Some(i);
-                }
-                if self.profiles[i].shares_urls() {
-                    self.sharer = Some(ShareVia::Profile(i));
-                }
+                self.add_uploader(Profile(v.clone()))?;
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
                 ensure!(
@@ -860,6 +901,14 @@ impl Config {
                 || v.get("LocalhostAccountList").is_some()
                 || v.get("AmazonS3Settings").is_some()
             {
+                ensure!(
+                    accounts.is_none(),
+                    tr!(
+                        "Multiple uploader configurations. Import one set of accounts at a time.",
+                        "Несколько конфигураций серверов. Импортируйте один набор профилей за раз."
+                    )
+                );
+                accounts = Some(v);
                 let list = v["CustomUploadersList"]
                     .as_array()
                     .or(v["CustomUploaders"].as_array())
@@ -966,23 +1015,6 @@ impl Config {
                         }
                     }
                 }
-                self.image = destinations.resolve(v, defaults, defaults, "Image");
-                self.file = destinations.resolve(v, defaults, defaults, "File");
-                self.text = destinations.resolve(v, defaults, defaults, "Text");
-                self.strict_routes = ["Image", "File", "Text"].map(|kind| {
-                    defaults.get(format!("{kind}Destination")).is_some()
-                        || v.get(format!("Custom{kind}UploaderSelected")).is_some()
-                });
-                self.shortener = None;
-                for (route, kind) in [
-                    (&mut self.image, "img"),
-                    (&mut self.file, "file"),
-                    (&mut self.text, "text"),
-                ] {
-                    if route.is_some_and(|i| !self.profiles[i].supports(kind)) {
-                        *route = None;
-                    }
-                }
             } else if !v.is_object()
                 || (v.get("DefaultTaskSettings").is_none()
                     && v.get("Hotkeys").is_none()
@@ -998,22 +1030,6 @@ impl Config {
             rule.enabled = false;
             rule.automatic = false
         }
-        let accounts = docs.iter().find(|v| {
-            v.get("RequestURL").is_none()
-                && v.get("RustXService").is_none()
-                && (Service::config(v)
-                    || Hosted::config(v)
-                    || Shortener::config(v)
-                    || [
-                        "FTPAccountList",
-                        "LocalhostAccountList",
-                        "CustomUploadersList",
-                        "AmazonS3Settings",
-                        "CustomUploaders",
-                    ]
-                    .iter()
-                    .any(|k| v.get(k).is_some()))
-        });
         let raw = accounts.unwrap_or(&Value::Null);
         for host in PasteHost::ALL {
             let selected = defaults["TextDestination"] == host.key();
@@ -1025,21 +1041,15 @@ impl Config {
             }
             let account = host.profile(raw);
             let needs_key = Hosted::Paste(host).missing_access(&account).is_some();
-            let index = match self.add(account) {
+            match self.add(account) {
                 Ok(i) => {
                     missing_tokens += usize::from(needs_key);
                     destinations.cloud.insert(host.key(), i);
-                    Some(i)
                 }
                 Err(_) => {
                     invalid_profiles += 1;
                     skipped += 1;
-                    None
                 }
-            };
-            if selected {
-                self.text = index;
-                self.strict_routes[2] = true;
             }
         }
         // These hosts can be selected in a task even without an uploader file.
@@ -1057,29 +1067,37 @@ impl Config {
             }
             let account = host.profile(raw);
             let needs_key = host.needs_key(&account);
-            let index = match self.add(account) {
+            match self.add(account) {
                 Ok(i) => {
                     missing_tokens += usize::from(needs_key);
                     destinations.cloud.insert(host.key(), i);
-                    Some(i)
                 }
                 Err(_) => {
                     invalid_profiles += 1;
                     skipped += 1;
-                    None
                 }
-            };
-            for (slot, (route, kind)) in [
-                (&mut self.image, "img"),
-                (&mut self.file, "file"),
-                (&mut self.text, "text"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if selected[slot] {
-                    *route = index.filter(|_| host.accepts(kind));
-                    self.strict_routes[slot] = true;
+            }
+        }
+        // Resolve once, after all providers have been read. Explicit choices
+        // without matching accounts cannot inherit a previous server.
+        for (slot, (route, kind, input)) in [
+            (&mut self.image, "Image", "img"),
+            (&mut self.file, "File", "file"),
+            (&mut self.text, "Text", "text"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let explicit = defaults.get(format!("{kind}Destination")).is_some()
+                || Destinations::selections(raw, kind).contains(&true);
+            if explicit || (accounts.is_some() && route.is_none() && !self.strict_routes[slot]) {
+                *route = destinations
+                    .resolve(raw, defaults, defaults, kind)
+                    .filter(|&i| self.profiles[i].supports(input));
+                self.strict_routes[slot] = explicit;
+                if route.is_none() && explicit {
+                    skipped += 1;
+                    unavailable += 1;
                 }
             }
         }
@@ -1101,13 +1119,17 @@ impl Config {
                 }
             }
         }
-        if accounts.is_some() || defaults.get("URLSharingServiceDestination").is_some() {
+        if raw.get("CustomURLSharingServiceSelected").is_some()
+            || defaults.get("URLSharingServiceDestination").is_some()
+        {
             self.sharer = destinations.sharer(raw, defaults, defaults, &self.profiles);
             if self.sharer.is_none() && defaults.get("URLSharingServiceDestination").is_some() {
                 skipped += 1;
             }
         }
-        if accounts.is_some() || defaults.get("URLShortenerDestination").is_some() {
+        if raw.get("CustomURLShortenerSelected").is_some()
+            || defaults.get("URLShortenerDestination").is_some()
+        {
             self.shortener = destinations.shortener(raw, defaults, defaults, &self.profiles);
             if self.shortener.is_none() && defaults.get("URLShortenerDestination").is_some() {
                 skipped += 1;
@@ -2628,6 +2650,152 @@ mod tests {
                 crate::workflow::Delivery::ReviewRecording
             );
         }
+    }
+
+    #[test]
+    fn repeated_sharex_imports_keep_typed_routes_and_local_settings_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let backup = dir.path().join("settings.SXB");
+        let profile = dir.path().join("server.SXCU");
+        let still = json!({"Name":"Work","RequestURL":"https://still.invalid","DestinationType":1});
+        let video = json!({"Name":"Work","RequestURL":"https://video.invalid","DestinationType":"FileUploader","Body":"Binary"});
+        let notes = json!({"RequestURL":"https://notes.invalid","DestinationType":"TextUploader","Body":"JSON"});
+        let extra = json!({"Name":"Work","RequestURL":"https://extra.invalid","DestinationType":"ImageUploader"});
+        let links = json!({"RequestURL":"https://links.invalid","DestinationType":"URLShortener, URLSharingService"});
+        let accounts = json!({
+            "CustomUploadersList":[{"RequestURL":""},still,video,notes,video,extra,links],
+            "CustomImageUploaderSelected":1,"CustomFileUploaderSelected":4,"CustomTextUploaderSelected":3,
+            "CustomURLShortenerSelected":6,"CustomURLSharingServiceSelected":6
+        });
+        let app = json!({"ApplicationVersion":"22.5.0","DefaultTaskSettings":{
+            "ImageDestination":6,"FileDestination":30,"TextDestination":10,
+            "URLShortenerDestination":13,"URLSharingServiceDestination":12
+        }});
+        let hotkeys = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{"Job":"RectangleRegion",
+                "UseDefaultDestinations":false,"ImageDestination":"FileUploader","ImageFileDestination":"CustomFileUploader"}},
+            {"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"RectangleRegion",
+                "OverrideCustomUploader":true,"CustomUploaderIndex":5}},
+            {"HotkeyInfo":{"Hotkey":"Control, F8"},"TaskSettings":{"Job":"ClipboardUpload"}}
+        ]});
+        let mut zip = zip::ZipWriter::new(fs::File::create(&backup).unwrap());
+        for (name, data) in [
+            ("settings/HotkeysConfig.json", hotkeys),
+            ("settings/UploadersConfig.json", accounts),
+            ("settings/ApplicationConfig.json", app),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"\xef\xbb\xbf").unwrap();
+            serde_json::to_writer(&mut zip, &data).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        let restart = |cfg: &Config| -> Config {
+            serde_json::from_slice(&serde_json::to_vec(cfg).unwrap()).unwrap()
+        };
+        let mut cfg = Config {
+            close_to_tray: false,
+            ..Config::default()
+        };
+        // A pre-existing profile shifts all later indices. An empty entry
+        // and a duplicate in the archive must not shift ShareX selections.
+        fs::write(&profile, extra.to_string()).unwrap();
+        cfg = cfg.import(&profile).unwrap().0;
+        for _ in 0..2 {
+            cfg.auto = true;
+            cfg.trust_shortener = true;
+            cfg = restart(&cfg.import(&backup).unwrap().0);
+            assert!(!cfg.auto && !cfg.trust_shortener && !cfg.close_to_tray);
+            assert_eq!(cfg.keys.len(), 3);
+            assert_eq!(cfg.profiles.len(), 5);
+            let defaults = [Some(1), Some(2), Some(3)];
+            assert_eq!(cfg.routes_for(None), defaults);
+            assert_eq!(
+                cfg.routes_for(Some(&cfg.keys[0])),
+                [Some(2), Some(2), Some(3)]
+            );
+            assert_eq!(cfg.routes_for(Some(&cfg.keys[1])), [Some(0), None, None]);
+            assert_eq!(cfg.routes_for(Some(&cfg.keys[2])), defaults);
+            let plan = cfg.snapshot(Some(&cfg.keys[1]));
+            assert_eq!(plan.strict_routes, [true; 3]);
+            assert!(!plan.close_to_tray && plan.file.is_none() && plan.text.is_none());
+            assert_eq!(
+                plan.profiles[plan.image.unwrap()].host(),
+                "https://extra.invalid"
+            );
+        }
+        assert!(cfg.set_route(0, 0, Some(0)));
+        assert!(cfg.set_route(0, 2, None));
+        let another = json!({"RequestURL":"https://new.invalid","DestinationType":31});
+        for raw in [&extra, &another, &another] {
+            fs::write(&profile, raw.to_string()).unwrap();
+            cfg = restart(&cfg.import(&profile).unwrap().0);
+            let plan = cfg.snapshot(Some(&cfg.keys[0]));
+            assert_eq!((plan.image, plan.file, plan.text), (Some(0), Some(2), None));
+            assert_eq!(
+                plan.profiles[plan.file.unwrap()].host(),
+                "https://video.invalid"
+            );
+            let inherited = cfg.snapshot(Some(&cfg.keys[2]));
+            assert_eq!(
+                inherited.profiles[inherited.image.unwrap()].host(),
+                "https://still.invalid"
+            );
+            assert_eq!(
+                inherited.profiles[inherited.text.unwrap()].host(),
+                "https://notes.invalid"
+            );
+            assert_eq!(inherited.shortener, Some(4));
+            assert_eq!(inherited.sharer, Some(ShareVia::Profile(4)));
+            assert!(!cfg.close_to_tray);
+        }
+        assert_eq!(cfg.profiles.len(), 6);
+        assert_eq!(cfg.profiles[0].0, extra);
+        assert_eq!(cfg.profiles[5].0, another);
+    }
+
+    #[test]
+    fn a_partial_import_never_reuses_an_unrelated_destination() {
+        let old = json!({"RequestURL":"https://old.invalid","DestinationType":31});
+        let (cfg, _) = Config::default().merge(vec![old]).unwrap();
+        let app = json!({"DefaultTaskSettings":{"ImageDestination":"CustomImageUploader"}});
+        let (cfg, report) = cfg.merge(vec![app]).unwrap();
+        assert!(report.contains("× 1"));
+        assert_eq!(cfg.routes_for(None), [None, Some(0), Some(0)]);
+        assert_eq!(cfg.strict_routes, [true, false, false]);
+        let new = json!({"RequestURL":"https://other.invalid","DestinationType":"ImageUploader"});
+        let (cfg, _) = cfg.merge(vec![new]).unwrap();
+        assert!(cfg.image.is_none() && cfg.strict_routes[0]);
+        let (cfg, _) = cfg
+            .merge(vec![json!({"FTPAccountList":[
+                {"Host":"ftp.invalid","Protocol":"FTPS"}
+            ]})])
+            .unwrap();
+        assert_eq!(cfg.routes_for(None), [None, Some(0), Some(0)]);
+        assert_eq!(cfg.shortener, Some(0));
+        assert_eq!(cfg.sharer, Some(ShareVia::Profile(0)));
+    }
+
+    #[test]
+    fn malformed_accounts_never_select_a_different_provider() {
+        let ftp = json!({"Host":"ftp.invalid","Protocol":"FTPS"});
+        let both = json!({"CustomUploadersList":[{"RequestURL":""}],"CustomImageUploaderSelected":0,
+            "FTPAccountList":[ftp]});
+        let (cfg, _) = Config::default().merge(vec![both.clone()]).unwrap();
+        assert!(cfg.image.is_none() && cfg.strict_routes[0]);
+        let partial = json!({"FTPAccountList":[{},ftp],"FTPSelectedImage":0,"FTPSelectedFile":1});
+        let (cfg, _) = Config::default().merge(vec![partial.clone()]).unwrap();
+        assert!(cfg.image.is_none() && cfg.strict_routes[0]);
+        assert_eq!(cfg.file, Some(0));
+        assert!(Config::default().merge(vec![both, partial]).is_err());
+        let mixed = json!({
+            "CustomUploadersList":[{"RequestURL":"https://custom.invalid"}],
+            "FTPAccountList":[ftp],"FTPSelectedImage":0,"CustomFileUploaderSelected":0,
+            "FTPSelectedText":0,"CustomTextUploaderSelected":0
+        });
+        let (cfg, _) = Config::default().merge(vec![mixed]).unwrap();
+        assert_eq!(cfg.routes_for(None), [Some(1), Some(0), None]);
+        assert!(cfg.strict_routes[2]);
     }
 
     #[test]
