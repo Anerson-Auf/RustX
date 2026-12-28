@@ -710,6 +710,16 @@ impl Config {
             .filter(|doc| doc.get("RequestURL").is_none() && doc.get("RustXService").is_none())
             .find_map(|doc| doc.get("DefaultTaskSettings"))
             .unwrap_or(&Value::Null);
+        let task_overrides = || {
+            docs.iter()
+                .filter(|doc| doc.get("RequestURL").is_none() && doc.get("RustXService").is_none())
+                .filter_map(|doc| doc["Hotkeys"].as_array())
+                .flatten()
+                .map(|v| &v["TaskSettings"])
+                .filter(|t| t["UseDefaultDestinations"] == false)
+        };
+        let uses_hastebin = defaults["TextDestination"] == "Hastebin"
+            || task_overrides().any(|t| t["TextDestination"] == "Hastebin");
         let mut upload = false;
         for v in &docs {
             if v.get("RequestURL").is_some() {
@@ -827,10 +837,13 @@ impl Config {
                     skipped += usize::from(destinations.s3.is_none());
                 }
                 destinations.cloud.clear();
-                for (provider, account) in Hosted::accounts(v, defaults) {
+                for (provider, account) in Hosted::accounts(v, uses_hastebin) {
+                    let needs_access = provider.missing_access(&account).is_some();
                     if let Ok(index) = self.add(account) {
+                        missing_tokens += usize::from(needs_access);
                         destinations.cloud.insert(provider.name(), index);
                     } else {
+                        invalid_profiles += 1;
                         skipped += 1;
                     }
                 }
@@ -897,14 +910,6 @@ impl Config {
                     .any(|k| v.get(k).is_some()))
         });
         let raw = accounts.unwrap_or(&Value::Null);
-        let task_overrides = || {
-            docs.iter()
-                .filter(|doc| doc.get("RequestURL").is_none() && doc.get("RustXService").is_none())
-                .filter_map(|doc| doc["Hotkeys"].as_array())
-                .flatten()
-                .map(|v| &v["TaskSettings"])
-                .filter(|t| t["UseDefaultDestinations"] == false)
-        };
         // These hosts can be selected in a task even without an uploader file.
         // Ignore factory settings unless the host is selected or configured.
         for host in PublicHost::ALL {
@@ -1191,8 +1196,8 @@ impl Config {
         }
         if missing_tokens > 0 {
             msg.push_str(&tr_format!(
-                " · enter access tokens × {missing_tokens}",
-                " · укажите токены доступа × {missing_tokens}"
+                " · missing credentials × {missing_tokens}",
+                " · нужны данные доступа × {missing_tokens}"
             ));
         }
         if upload {
@@ -1925,6 +1930,30 @@ mod tests {
         let short = cfg.snapshot(Some(&cfg.keys[1]));
         assert!(short.profiles[short.shortener.unwrap()].shortens_urls());
     }
+    #[test]
+    fn self_hosted_hastebin_override_keeps_the_factory_domain_only_when_selected() {
+        let defaults = json!({"DefaultTaskSettings":{"TextDestination":"CustomTextUploader"}});
+        let accounts = json!({"CustomUploadersList":[{"RequestURL":"https://notes.invalid","Body":"JSON","DestinationType":"TextUploader"}],
+            "HastebinCustomDomain":"https://hastebin.com/","HastebinSyntaxHighlighting":"rs","HastebinUseFileExtension":false});
+        for use_global in [true, false] {
+            let keys = json!({"ApplicationVersion":"22.5.0","Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},
+                "TaskSettings":{"Job":"UploadText","UseDefaultDestinations":use_global,"TextDestination":6}}]});
+            let (cfg, _) = Config::default()
+                .merge(vec![keys, accounts.clone(), defaults.clone()])
+                .unwrap();
+            assert_eq!(cfg.keys.len(), 1);
+            assert_eq!(cfg.text, Some(0));
+            assert_eq!(cfg.profiles.len(), if use_global { 1 } else { 2 });
+            if !use_global {
+                let p = &cfg.profiles[cfg.keys[0].profile.unwrap()];
+                assert_eq!(p.host(), "hastebin.com");
+                assert_eq!(p.field("Syntax"), "rs");
+                assert_eq!(p.0["UseExtension"], false);
+            }
+            assert!(!cfg.auto);
+        }
+    }
+
     #[test]
     fn self_hosted_routes_survive_backup_import_and_account_export() {
         let defaults = json!({"DefaultTaskSettings":{"ImageDestination":"Chevereto","FileDestination":"OwnCloud","TextDestination":"Hastebin"}});

@@ -354,13 +354,145 @@ fn pomf_chevereto_and_hastebin_use_distinct_wire_formats() {
 }
 
 #[test]
+fn pomf_keeps_upload_and_result_parameters_separate() {
+    let (listener, base) = local();
+    let cases = [
+        (false, "a.png", "https://cdn.invalid/images/a.png"),
+        (true, "a.png", "https://cdn.invalid/images/a.png?size=large"),
+        (
+            true,
+            "a.png?signed=123",
+            "https://cdn.invalid/images/a.png?signed=123",
+        ),
+        (
+            true,
+            "https://other.invalid/a.png",
+            "https://other.invalid/a.png",
+        ),
+        (true, "../a.png", "https://cdn.invalid/a.png"),
+    ];
+    let server = mock(
+        listener,
+        cases
+            .iter()
+            .map(|(_, url, _)| json!({"success":true,"files":[{"url":url}]}).to_string())
+            .collect(),
+    );
+    for (enabled, _, expected) in cases {
+        let p = Profile(
+            json!({"RustXService":"Pomf","Server":format!("{base}/upload?key=demo"),"RequireQuery":true,
+            "ResultURL":"https://cdn.invalid/images?size=large","AppendResultQuery":enabled}),
+        );
+        assert_eq!(
+            upload::send(&p, Source::Text("demo", None)).unwrap().url,
+            expected
+        );
+        assert!(
+            Hosted::Pomf
+                .template(&p)
+                .0
+                .get("AppendResultQuery")
+                .is_none()
+        );
+    }
+    for request in server.join().unwrap() {
+        assert!(request.starts_with("POST /upload?key=demo "));
+        assert!(!request.contains("size=large"));
+    }
+}
+
+#[test]
+fn templates_remove_credentials_without_removing_required_protection() {
+    let dir = tempfile::tempdir().unwrap();
+    for service in PROVIDERS {
+        let query = matches!(service, Hosted::Chevereto | Hosted::Pomf);
+        let server = if query {
+            "https://example.org/api?key=private"
+        } else {
+            "https://example.org/api"
+        };
+        let p = Profile(json!({
+            "Name":"Demo","RustXService":service.name(),"Server":server,"Share":true,
+            "Username":"private","Token":"private","Password":"private","Login":"private",
+            "SharePassword":"private","APIKey":"private","Comment":"private","IsSecured":true,
+            "Headers":{"Authorization":"private"},"Unexpected":"private","ResultURL":"https://cdn.invalid/p?key=private",
+            "Library":"abc","TTL":1.5,"TTLUnit":1,"Folder":"screenshots","OneShot":true,
+            "Direct":true,"ShowMetadata":false,"LegacyWebDAV":true,"UseExtension":true
+        }));
+        let template = service.template(&p);
+        assert_eq!(template.field("Server"), "https://example.org/api");
+        assert!(!template.json().contains("private"));
+        assert!(p.json().contains("private"));
+        assert!(service.missing_access(&template).is_some());
+        assert_eq!(service.template(&template).0, template.0);
+        match service {
+            Hosted::Hastebin => assert_eq!(template.0["RequireToken"], true),
+            Hosted::Seafile => assert_eq!(template.0["RequirePassword"], true),
+            Hosted::Plik => {
+                assert_eq!(template.0["IsSecured"], true);
+                assert_eq!(media::plik_ttl(&template.0).unwrap(), 5400)
+            }
+            Hosted::OwnCloud => assert_eq!(template.0["LegacyWebDAV"], true),
+            Hosted::Pomf => assert_eq!(template.field("ResultURL"), "https://cdn.invalid/p"),
+            Hosted::Chevereto => assert_eq!(template.0["RequireQuery"], true),
+            Hosted::Immich => assert_eq!(template.0["ShowMetadata"], false),
+            _ => unreachable!(),
+        }
+        let file = dir.path().join(format!("{}.json", service.name()));
+        template.export(&file).unwrap();
+        let (cfg, _) = crate::config::Config::default().import(&file).unwrap();
+        assert_eq!(cfg.profiles[0].0, template.0);
+        assert!(!cfg.auto);
+    }
+}
+
+#[test]
+fn incomplete_templates_and_invalid_syntax_do_not_start_uploads() {
+    let (listener, server) = local();
+    listener.set_nonblocking(true).unwrap();
+    for (host, settings) in [
+        (Hosted::Hastebin, json!({"RequireToken":true})),
+        (Hosted::Hastebin, json!({"Syntax":"rs/other"})),
+        (Hosted::Pomf, json!({"RequireQuery":true})),
+        (
+            Hosted::Chevereto,
+            json!({"APIKey":"demo","RequireQuery":true}),
+        ),
+        (Hosted::Plik, json!({"IsSecured":true,"APIKey":"demo"})),
+        (
+            Hosted::Seafile,
+            json!({"Library":"abc","Token":"demo","Share":true,"RequirePassword":true}),
+        ),
+    ] {
+        let mut p = Profile(settings);
+        p.0["Server"] = server.as_str().into();
+        p.0["RustXService"] = host.name().into();
+        assert!(
+            host.send(
+                &Client::builder()
+                    .timeout(std::time::Duration::from_secs(2))
+                    .build()
+                    .unwrap(),
+                &p,
+                Source::Text("sample", None)
+            )
+            .is_err()
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[test]
 fn protected_fields_and_invalid_server_paths() {
     let input = json!({"OwnCloudHost":"https://server.example.org","OwnCloudUsername":"demo","OwnCloudPassword":"$DPAPIEncrypted$abc",
         "OwnCloudAutoExpire":true,"OwnCloudExpiryTime":0,
         "SeafileAPIURL":"files.example.org","SeafileAuthToken":"$DPAPIEncrypted$def","SeafileSharePassword":"$DPAPIEncrypted$ghi",
         "SeafileIsLibraryEncrypted":true,"SeafileEncryptedLibraryPassword":"sensitive",
         "HastebinCustomDomain":"https://hastebin.com"});
-    let accounts = Hosted::accounts(&input, &Value::Null).collect::<Vec<_>>();
+    let accounts = Hosted::accounts(&input, false).collect::<Vec<_>>();
     assert_eq!(accounts.len(), 2);
     for (_, profile) in &accounts {
         assert!(!profile.json().contains("DPAPIEncrypted"));
@@ -472,7 +604,7 @@ fn plik_sends_metadata_before_content_and_uses_assigned_file_name() {
 #[test]
 fn plik_does_not_drop_link_protection_or_follow_untrusted_ids() {
     let settings = json!({"PlikSettings":{"URL":"https://test.invalid","APIKey":"token","IsSecured":true,"Login":"demo","Password":"$DPAPIEncrypted$abc","TTLUnit":3},"ImmichURL":"https://media.invalid/api","ImmichAPIKey":"$DPAPIEncrypted$abc","ImmichAutoCreateShareableLink":true});
-    let accounts = Hosted::accounts(&settings, &Value::Null).collect::<Vec<_>>();
+    let accounts = Hosted::accounts(&settings, false).collect::<Vec<_>>();
     assert_eq!(accounts.len(), 2);
     for (provider, p) in accounts {
         assert!(!p.json().contains("DPAPIEncrypted"));

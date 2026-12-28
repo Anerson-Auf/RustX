@@ -13,6 +13,7 @@ use std::io::Read;
 
 mod media;
 mod public;
+mod settings;
 pub use public::PublicHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,38 +80,15 @@ impl Hosted {
     }
 
     pub fn label(self, p: &Profile) -> &'static str {
+        if let Some(reason) = self.missing_access(p) {
+            return reason;
+        }
         match self {
             Self::Public(host) => host.label(p),
             Self::Seafile if p.0["Encrypted"] == true => tr!(
                 "Encrypted library unsupported",
                 "Шифрованная библиотека не поддерживается"
             ),
-            Self::OwnCloud
-                if p.field("Username").is_empty() || credential(&p.0["Password"]).is_empty() =>
-            {
-                tr!("Enter credentials", "Нужны логин и пароль")
-            }
-            Self::Chevereto | Self::Plik | Self::Immich
-                if credential(&p.0["APIKey"]).is_empty() =>
-            {
-                tr!("Enter API key", "Нужен API-ключ")
-            }
-            Self::Seafile if credential(&p.0["Token"]).is_empty() => {
-                tr!("Enter access token", "Нужен токен доступа")
-            }
-            Self::Seafile
-                if p.0["Share"] == true
-                    && p.0["RequirePassword"] == true
-                    && p.field("SharePassword").is_empty() =>
-            {
-                tr!("Enter share password", "Нужен пароль ссылки")
-            }
-            Self::Plik
-                if p.0["IsSecured"] == true
-                    && (p.field("Login").is_empty() || credential(&p.0["Password"]).is_empty()) =>
-            {
-                tr!("Enter link credentials", "Задайте логин и пароль ссылки")
-            }
             Self::Plik if p.0["IsSecured"] == true => tr!("Password link", "Ссылка с паролем"),
             Self::Plik if p.0["OneShot"] == true => tr!("One download", "Одно скачивание"),
             Self::Immich if p.0["Share"] == true && p.0["ShowMetadata"] == true => tr!(
@@ -147,13 +125,13 @@ impl Hosted {
             || v.get("ImgFishSettings").is_some()
     }
 
-    pub fn accounts(v: &Value, defaults: &Value) -> impl Iterator<Item = (Self, Profile)> {
+    pub fn accounts(v: &Value, uses_hastebin: bool) -> impl Iterator<Item = (Self, Profile)> {
         PROVIDERS.into_iter().filter_map(move |kind| {
             let server=kind.server(v);
             if server.is_empty(){return None;}
             // ShareX writes the factory Hastebin domain to every backup.
             if kind==Self::Hastebin && server.trim_end_matches('/')=="https://hastebin.com"
-                && defaults["TextDestination"]!="Hastebin" {return None;}
+                && !uses_hastebin {return None;}
             let mut profile=match kind {
                 Self::Public(_) => return None,
                 Self::OwnCloud=>json!({
@@ -196,7 +174,18 @@ impl Hosted {
                 media::plik_ttl(&p.0)?;
                 &["IsSecured", "OneShot", "Removable"]
             }
-            _ => &[],
+            Self::OwnCloud => &[
+                "Share",
+                "Direct",
+                "Preview",
+                "LegacyWebDAV",
+                "LegacyDownload",
+                "AppendFilename",
+            ],
+            Self::Seafile => &["Share", "Direct", "RequirePassword", "Encrypted"],
+            Self::Pomf => &["RequireQuery", "AppendResultQuery"],
+            Self::Chevereto => &["Direct", "RequireQuery"],
+            Self::Hastebin => &["UseExtension", "RequireToken"],
         };
         for &flag in flags {
             ensure!(
@@ -223,6 +212,10 @@ impl Hosted {
 
     pub fn send(self, client: &Client, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         let base = self.endpoint(p)?;
+        if let Some(reason) = self.missing_access(p) {
+            anyhow::bail!(reason);
+        }
+        self.check_settings(p)?;
         let file = Content::new(source)?;
         let mut related = Related::default();
         let link = match self {
@@ -271,8 +264,16 @@ impl Hosted {
                         .map_err(|_| anyhow::anyhow!(bad_url()))?
                         .pop_if_empty()
                         .push("");
-                    let joined = prefix.join(url.trim_start_matches('/'))?;
+                    let mut joined = prefix.join(url.trim_start_matches('/'))?;
                     ensure!(joined.origin() == prefix.origin(), bad_reply());
+                    // Keep the host's signed links intact. A query on the
+                    // upload endpoint never belongs on a public result.
+                    if p.0["AppendResultQuery"] == true
+                        && joined.query().is_none()
+                        && joined.path().starts_with(prefix.path())
+                    {
+                        joined.set_query(prefix.query());
+                    }
                     joined
                 }
             }
