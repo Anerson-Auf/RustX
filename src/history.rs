@@ -82,7 +82,16 @@ impl Item {
         {
             return None;
         }
-        let valid = |s: &String| s.len() <= 4096 && crate::upload::check_url(s).is_ok();
+        let hidden = self
+            .url
+            .as_deref()
+            .is_some_and(crate::hosted::PasteHost::private_link);
+        let valid = |s: &String| {
+            !hidden
+                && s.len() <= 4096
+                && crate::upload::check_url(s).is_ok()
+                && !crate::hosted::PasteHost::private_link(s)
+        };
         let url = self.url.filter(valid);
         let when = self
             .date
@@ -190,6 +199,19 @@ mod tests {
         assert_eq!(merge(&mut current, rows), 1);
         assert_eq!(current[0].url.as_deref(), Some("https://example.org/a"));
     }
+    #[test]
+    fn keeps_local_paths_but_never_imports_secret_links_or_their_aliases() {
+        let input=br#"[{"FilePath":"D:/x.png","URL":"https://paste.ee/p/id#sample","ShortenedURL":"https://s.example.org/x","ThumbnailURL":"https://a.example.org/t"},{"FilePath":"D:/y.png","URL":"https://example.org/y","ShortenedURL":"https://onetimesecret.com/secret/test","ThumbnailURL":"https://pastee.dev/p/id#sample"}]"#;
+        let rows = parse(input.as_slice()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].url.as_deref(), Some("https://example.org/y"));
+        assert!(rows[1].url.is_none());
+        assert!(
+            rows.iter()
+                .all(|row| row.related.short.is_none() && row.related.thumbnail.is_none())
+        );
+    }
+
     #[test]
     fn keeps_only_shareable_history_links() {
         let input=br#"[{"FilePath":"D:/x.png","URL":"https://img.example.org/image","ShortenedURL":"https://s.example.org/x","ThumbnailURL":"https://a:b@host/t","DeletionURL":"https://example.org/delete"}]"#;

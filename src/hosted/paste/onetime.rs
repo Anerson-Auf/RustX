@@ -11,8 +11,17 @@ pub(super) fn size_error() -> &'static str {
 
 impl PasteHost {
     pub fn contains_private_link(text: &str) -> bool {
-        text.split_whitespace()
-            .any(|word| word.len() <= 8192 && word.contains("://") && Self::private_link(word))
+        use std::sync::LazyLock;
+        static URL: LazyLock<regex::Regex> = LazyLock::new(|| {
+            regex::Regex::new(r#"(?i-u:https?)://[^\s<>"'`{}|\[\](),;]+"#).unwrap()
+        });
+        text.contains("://")
+            && URL.find_iter(text).any(|hit| {
+                let raw = hit
+                    .as_str()
+                    .trim_end_matches(['.', '!', '?', ':', '*', '_', '~', '»', '”', '。']);
+                raw.len() <= 8192 && Self::private_link(raw)
+            })
     }
 
     pub fn private_link(raw: &str) -> bool {
@@ -20,7 +29,11 @@ impl PasteHost {
             privatebin::recipient(&url)
                 || url.host_str().is_some_and(|host| {
                     let name = host.trim_end_matches('.');
-                    name == "onetimesecret.com" || name.ends_with(".onetimesecret.com")
+                    name == "onetimesecret.com"
+                        || name.ends_with(".onetimesecret.com")
+                        || (matches!(name, "paste.ee" | "pastee.dev")
+                            && url.path().starts_with("/p/")
+                            && url.fragment().is_some_and(|key| !key.is_empty()))
                 })
         })
     }

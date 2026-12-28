@@ -136,9 +136,11 @@ fn paste_id(id: &str) -> bool {
 }
 pub(super) fn recipient(url: &Url) -> bool {
     url.query().is_some_and(paste_id)
-        && url
-            .fragment()
-            .is_some_and(|f| (32..=44).contains(&f.len()) && f.bytes().all(|b| BASE58.contains(&b)))
+        && url.fragment().is_some_and(|f| {
+            let token = f.split('&').next().unwrap_or_default();
+            let key = token.strip_prefix('-').unwrap_or(token);
+            (32..=44).contains(&key.len()) && key.bytes().all(|b| BASE58.contains(&b))
+        })
 }
 fn error() -> &'static str {
     tr!(
@@ -196,14 +198,21 @@ fn encrypt(
         .map_err(|_| anyhow::anyhow!(error()))?;
     Ok(json!({"v":2,"meta":{"expire":TTL[ttl]},"adata":adata,"ct":STANDARD.encode(data)}))
 }
-fn result(mut base: Url, reply: &Value, seed: &[u8; 32]) -> Result<Url> {
+fn result(mut base: Url, reply: &Value, seed: &[u8; 32], burn: bool) -> Result<Url> {
     ensure!(reply["status"] == 0, bad_reply());
-    let id = reply["id"]
-        .as_str()
-        .filter(|s| paste_id(s))
-        .context(bad_reply())?;
+    let id = crate::upload::after_upload(|| {
+        reply["id"]
+            .as_str()
+            .filter(|s| paste_id(s))
+            .context(bad_reply())
+    })?;
     base.set_query(Some(id));
-    base.set_fragment(Some(&fragment(seed)));
+    let mut key = fragment(seed);
+    // PrivateBin asks for confirmation before reading a link with this prefix.
+    if burn {
+        key.insert(0, '-');
+    }
+    base.set_fragment(Some(&key));
     Ok(base)
 }
 pub(super) fn send(client: &Client, p: &Profile, base: Url, text: &str) -> Result<Url> {
@@ -224,7 +233,7 @@ pub(super) fn send(client: &Client, p: &Profile, base: Url, text: &str) -> Resul
         req = req.basic_auth(secret(p, "Username")?, Some(secret(p, "Password")?));
     }
     let reply = json_response(req)?;
-    result(base, &reply, &seed)
+    result(base, &reply, &seed, p.0["BurnAfterReading"] == true)
 }
 
 #[cfg(test)]
@@ -248,12 +257,28 @@ mod tests {
         );
         assert_eq!(packet["meta"]["expire"], "1week");
         let answer = json!({"status":0,"id":"ab34567890123456","url":"https://other.invalid/?anything","deletetoken":"secret"});
-        let link = result(endpoint(&profile).unwrap(), &answer, &seed).unwrap();
+        let link = result(endpoint(&profile).unwrap(), &answer, &seed, false).unwrap();
         assert_eq!(
             link.as_str(),
             "https://example.org/paste/?ab34567890123456#1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE"
         );
         assert!(PasteHost::private_link(link.as_str()));
+        let burn = result(endpoint(&profile).unwrap(), &answer, &seed, true).unwrap();
+        assert_eq!(burn.as_str(), link.as_str().replace('#', "#-"));
+        assert!(PasteHost::private_link(burn.as_str()));
+        assert!(PasteHost::contains_private_link(&format!(
+            "See [note]({burn})."
+        )));
+        assert!(
+            result(
+                endpoint(&profile).unwrap(),
+                &json!({"status":0}),
+                &seed,
+                false
+            )
+            .unwrap_err()
+            .is::<crate::upload::MissingLink>()
+        );
         assert!(!packet.to_string().contains(link.fragment().unwrap()));
         assert!(!template(&profile).json().contains("Test 😀"));
         assert!(missing(&template(&profile)).is_some());
@@ -281,7 +306,7 @@ mod tests {
             json!({"status":1,"id":"0123456789abcdef"}),
             json!({"status":0,"id":"abc#other"}),
         ] {
-            assert!(result(endpoint(&p).unwrap(), &bad, &[1; 32]).is_err());
+            assert!(result(endpoint(&p).unwrap(), &bad, &[1; 32], false).is_err());
         }
         assert!(!configured(
             &json!({"Expiration":4,"CustomUrl":DEFAULT,"Format":0,"BurnAfterReading":false})

@@ -621,7 +621,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn one_time_results_keep_the_original_and_never_resolve_an_external_target() {
+    fn private_results_keep_the_original_and_never_resolve_an_external_target() {
         let cfg = Config {
             sharer: Some(ShareVia::Service(crate::sharing::Service::Reddit)),
             after: Policy {
@@ -631,9 +631,15 @@ mod tests {
             },
             ..Config::default()
         };
-        for domain in ["onetimesecret.com", "eu.onetimesecret.com"] {
+        for url in [
+            "https://onetimesecret.com/secret/sample",
+            "https://eu.onetimesecret.com/secret/sample",
+            "https://paste.ee/p/id#key",
+            "https://pastee.dev/p/test#key",
+            "https://paste.example.org/?0123456789abcdef#1thX6LZfHDZZKUs92febYZhYRcXddmzfzF2NvTkPNE",
+        ] {
             let link = Arc::new(Link {
-                url: format!("https://{domain}/secret/sample"),
+                url: url.into(),
                 ..Link::default()
             });
             let sheet = Sheet::for_plan(link.clone(), &cfg);
@@ -641,6 +647,15 @@ mod tests {
             assert_eq!(link.clipboard(&cfg.after), link.url);
             assert_eq!(sheet.template, "$url");
             assert!(sheet.share_target(&cfg).is_none());
+            for text in [
+                format!("[link]({url})"),
+                format!("Ссылка: «{url}»."),
+                format!("<a href=\"{url}\">"),
+                format!("<{url}>"),
+                format!("\n{url}..."),
+            ] {
+                assert!(crate::hosted::PasteHost::contains_private_link(&text));
+            }
             assert!(crate::hosted::PasteHost::contains_private_link(&format!(
                 "https://example.org\r\n{}",
                 link.url
@@ -651,6 +666,14 @@ mod tests {
             ..Link::default()
         };
         assert!(other.can_shorten());
+        for public in [
+            "https://paste.ee/p/id",
+            "https://pastee.dev/p/id#",
+            "https://paste.ee.example.org/p/id#key",
+            "https://example.org/#title",
+        ] {
+            assert!(!crate::hosted::PasteHost::contains_private_link(public));
+        }
     }
 
     #[test]
