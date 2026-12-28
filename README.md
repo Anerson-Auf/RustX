@@ -205,9 +205,13 @@ Use **Settings → Pinned images** to adjust how new pins open. To dismiss all p
 
 **Combine regions.** Draw a selection, hold Ctrl and drag to include another area. The space between selections is transparent. Use **U** for rounded corners or **Shift + L** for a polygon. Click each vertex and press Enter to close the shape. Press Enter again to save. With quick capture enabled, hold Ctrl for the first selection too.
 
-**Choose a window or display.** Click the ellipsis next to **Display**. To reuse a fixed area, capture it once and choose **Settings → Saved region → Use last selection**. RustX stores the coordinates and whether you need to review the next capture.
+**Choose a window or display.** Click the ellipsis next to **Display**. An imported ShareX custom window shortcut looks for one visible window with the exact title. If two windows share that title, use the list to pick one.
 
-If you marked up the original or used a shaped or combined selection, RustX opens the new bounding rectangle for review before saving or uploading. Redact it again or press Esc to cancel. A plain rectangle still captures immediately.
+**Reuse an outline.** Capture a region once, then choose **Settings → Saved region → Use last selection**. RustX remembers ellipses, rounded rectangles, polygons, freehand outlines and the gaps between multiple selections. You can also save a different selection on each custom region shortcut.
+
+The next capture uses fresh pixels. Check the preview and cover sensitive details again before saving or uploading. RustX stores the outline without annotations, pasted images or redactions. Plain rectangles without edits still capture immediately.
+
+**Pin and copy.** Under **Settings → After capture**, choose **Pin and copy** to keep a floating image and paste the same screenshot into another app. This action writes no file.
 
 **Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab on your PATH. The default MP4 encoder is libx264. Select an unmarked rectangle and press <kbd>G</kbd> or <kbd>V</kbd>. Audio is off by default.
 
@@ -325,6 +329,16 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 **Move from ShareX.** Use **Servers → From ShareX** to import configurations from Documents, or **Import file** for a single `.sxcu` profile or backup. RustX reads custom HTTP uploaders, shared folders, FTP, FTPS, SFTP and Amazon S3 settings. It can reuse valid access tokens for Dropbox, Google Drive, OneDrive, Box, Google Cloud Storage, Imgur and GitHub Gist. Re-enter protected or expired tokens. Review image, file and text destinations before enabling automatic uploads. [See supported settings, requirements and limits](docs/sharex.md).
 
 **Set up a server.** Open **Servers → New**, choose a template and save the profile. Select a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
+
+**Use your own storage.** Enter the host and a destination folder for SFTP, FTPS or FTP. For Amazon S3, choose a bucket, region and prefix. A prefix such as `screens/%y/%mo` groups uploads by year and month. [Storage settings and requirements](docs/sharex.md#storage-accounts)
+
+<details><summary>Configure an S3 bucket</summary>
+
+<img src="docs/readme/s3.png" width="100%" alt="Amazon S3 settings with masked access keys, a monthly prefix and public read disabled">
+
+Leave **Public read** off for private uploads. To share the configuration without the keys, choose **Export options → Without credentials**.
+
+</details>
 
 **Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, open **Servers → New → Plik**, enable **One download** and set a lifetime. Turn on **Password link** to add a login and password.
 
@@ -539,5 +553,7 @@ cargo test --locked --release -p rustx --bin rustx -j 2
 ```
 
 [Windows release guide](docs/release.md)
+
+**Check pin memory usage.** Build with `--features visual-tests` and run the test executable with `--measure --pin-cycles` from the project directory. The hidden GPUI preview creates 50 synthetic 3840 × 2160 frames, moves a patch, renders each 960 × 540 pin and checks that closing it releases the image. Compare the process working set at the log markers for cycles 10, 30 and 50. Add `--fresh-pins` for a run that creates a new window on every cycle. This measures the preview process including graphics resources. It does not measure screen capture or FFmpeg.
 
 </details>

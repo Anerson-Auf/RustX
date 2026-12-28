@@ -44,6 +44,10 @@ RustX reads the named destination fields and the numeric values in ShareX 14–2
 
 The shortcut importer recognizes all 85 non-empty action names in the [ShareX HotkeyType list used for testing](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX/Enums.cs). Some actions share a RustX tool. Import tests check the binding for each action. They do not execute the commands or validate every task option.
 
+**Custom windows.** For a [CustomWindow shortcut](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX/CaptureHelpers/CaptureCustomWindow.cs), RustX reads `CaptureSettings.CaptureCustomWindow` from the default task or the shortcut override. Only a single visible, non-minimized window with the exact title qualifies. If the title changes during the delay or capture, RustX cancels the shot. Use **Ask each time** in the shortcut settings to restore the window list. A missing title also opens the list.
+
+**Timing.** RustX reads `ScreenshotDelay` in seconds, rounds to milliseconds and caps the delay at 60 seconds. A value of `0.75` adds 750 ms to a screenshot. Recordings use a separate countdown.
+
 ## Photo editor
 
 `PhotoEditor` opens a separate window. Press Ctrl + O for an image or [ShareX .sxpe project](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.PhotoEditor/Core/ProjectSerializer.cs). Press Ctrl + S to write a new layered project. Reusing an existing file name fails without changing the file. Nothing uploads automatically.
@@ -135,6 +139,8 @@ The first 64 entries are considered. RustX keeps the first occurrence of each su
 **ShareX pixel format** uses your imported template or the default three-line layout. Try `$x, $y$n#$HEX $name` in ShareX for coordinates, a line break, the color code and the closest named color. RustX reads RGB channels (`$r`, `$r255`, `$r1{3}`, `$rhex`, `$rHEX` and their green and blue equivalents), `$hex`, `$HEX` and CMYK percentages (`$c100`, `$m100`, `$y100`, `$k100`). Decimal values use a period. While a redaction is rendering, unavailable colors display as a dash.
 
 **Mouse** accepts ShareX action names or ordinals 0–8. Assign a button to cancel, remove the shape under the pointer, remove or cancel, switch between selection and annotation, or capture the full screen, current monitor, last region or current selection. The last region must fit inside the frozen desktop. A previously annotated or shaped region reopens for review so you can restore redactions. Recordings still wait for Enter. Live region, file editing, color picking and measuring keep their own button controls.
+
+**Repeat a selection.** Last region, saved region and individual custom region shortcuts reuse the outlines and spacing of up to 256 shapes with 65,536 points in total. The bounding area can be up to 16,384 pixels per side. Invalid or oversized outlines require a new selection. ShareX rectangles and older RustX settings without outlines still use their original coordinates. For recording, save a plain rectangle.
 
 `PinToScreen` opens a source menu. `PinToScreenFromScreen`, `PinToScreenFromClipboard` and `PinToScreenFromFile` go directly to that source. `PinToScreenCloseAll` closes every pinned image.
 
@@ -351,7 +357,9 @@ RustX streams to a temporary file in the destination directory and keeps existin
 
 Import the settings folder or backup to preserve destination types and FTP or custom uploader overrides on shortcuts. Secrets marked `$DPAPIEncrypted$` in FTP and S3 accounts are cleared. Enter the password or secret key in the editor. RustX protects its own saved configuration with Windows DPAPI.
 
-**FTP and FTPS** use Windows curl. Both explicit and implicit TLS are supported. Plain FTP requires setting `AllowPlainFTP` to `true` after import because it exposes passwords. The protocol is shown next to each host. To create a profile, replace the contents of **New** with an account like this one.
+Open **Servers → New** and choose SFTP, FTPS, FTP or Amazon S3. Changing the endpoint clears stored access credentials for the new destination. Template export omits credentials, SSH fingerprints, link parameters and the permissions for plain FTP and public S3 access. A full export can include plaintext secrets.
+
+**FTP and FTPS** use Windows curl. Both explicit and implicit TLS are supported. Plain FTP exposes passwords and requires explicit approval after import. A ShareX FTPS account looks like this.
 
 ```json
 {
@@ -504,6 +512,12 @@ Use HTTPS for hosted shorteners. HTTP is accepted for local loopback testing. Re
 For a custom shortener, set `DestinationType` to `URLShortener`. Place `{input}` in a parameter or body field. In **Servers**, select **Links** and click **Shorten clipboard URL**. Check the URL and confirm with **Shorten**. See [After upload](#after-upload) for automatic shortening.
 
 Import profiles from trusted sources only. Check the server address and prefer HTTPS. RustX does not follow upload redirects. Import and validation do not send a request.
+
+## After-capture and after-upload flags
+
+RustX reads action names and numeric flags in `AfterCaptureJob` and `AfterUploadJob`. For integer values and decimal strings it uses the source file's `ApplicationVersion` or `Version` from 14.0 through 22.5. For example, the clipboard bit moved between [22.1](https://github.com/ShareX/ShareX/blob/v22.1.0/ShareX/Enums.cs) and [22.2](https://github.com/ShareX/ShareX/blob/v22.2.0/ShareX/Enums.cs). If the version or bits are unknown, RustX asks what to do with the capture or skips the affected after-upload actions.
+
+Combining `PinToScreen` with `CopyImageToClipboard` without a file action selects **Pin and copy**. Both outputs use the same rendered pixels, including transparent edges.
 
 ## Limits
 
