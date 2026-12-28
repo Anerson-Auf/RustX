@@ -22,24 +22,107 @@ fn recording_canvas_keeps_square_pixels_and_avoids_redundant_scaling() {
         ..START
     };
     assert_eq!(
-        Recording::canvas(wide, wide, false),
+        Recording::canvas(wide, wide, None),
         "pad=1922:1082:(ow-iw)/2:(oh-ih)/2,setsar=1"
     );
     assert_eq!(
-        Recording::canvas(wide, wide, true),
+        Recording::canvas(wide, wide, Some(Default::default())),
         "scale=960:540:flags=bilinear,setsar=1"
     );
     let moved = Rect { x: -842, ..START };
-    assert_eq!(Recording::canvas(START, moved, false), "setsar=1");
+    assert_eq!(Recording::canvas(START, moved, None), "setsar=1");
     let narrow = Rect {
         w: 5,
         h: 2160,
         ..START
     };
     assert_eq!(
-        Recording::canvas(START, narrow, true),
+        Recording::canvas(START, narrow, Some(Default::default())),
         "scale=1:72:flags=bilinear,pad=128:72:(ow-iw)/2:(oh-ih)/2,setsar=1"
     );
+}
+
+#[test]
+fn gif_width_preserves_original_small_regions_and_limits_large_canvases() {
+    use encoding::GifWidth::*;
+    assert_eq!(Px640.fit(1920, 1080), (640, 360));
+    assert_eq!(Px1280.fit(1920, 1080), (1280, 720));
+    assert_eq!(Original.fit(1921, 937), (1921, 937));
+    assert_eq!(Original.fit(3840, 2160), (1920, 1080));
+    assert_eq!(Original.fit(2160, 3840), (1080, 1920));
+    for size in [Px640, Px960, Px1280, Original] {
+        assert_eq!(size.fit(321, 181), (321, 181));
+        for (w, h) in [
+            (7, 8192),
+            (8192, 7),
+            (3841, 2161),
+            (1024, 4096),
+            (9999, 9999),
+        ] {
+            let (x, y) = size.fit(w, h);
+            assert!((1..=w.min(4096)).contains(&x));
+            assert!((1..=h.min(4096)).contains(&y));
+            assert!(x * y <= 1920 * 1080);
+            assert!((x * h - y * w).abs() <= w.max(h));
+        }
+    }
+    let wide = Rect {
+        w: 1920,
+        h: 1080,
+        ..START
+    };
+    assert_eq!(
+        Recording::canvas(wide, NEXT, Some(Px640)),
+        "scale=360:360:flags=bilinear,pad=640:360:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    );
+    assert_eq!(Recording::canvas(wide, wide, Some(Original)), "setsar=1");
+}
+
+#[test]
+fn gif_width_shortcut_inherits_or_overrides_global_setting() {
+    use encoding::GifWidth::*;
+    let mut cfg: Config = serde_json::from_str(r#"{"encoding":{}}"#).unwrap();
+    assert_eq!(cfg.encoding.gif_width(), Px960);
+    cfg.encoding.gif_width = Some(Px1280);
+    let mut binding = crate::config::Binding {
+        workflow: Default::default(),
+        job: "ScreenRecorderGIF".into(),
+        keys: "Control, F6".into(),
+        profile: None,
+    };
+    assert_eq!(cfg.snapshot(Some(&binding)).encoding.gif_width(), Px1280);
+    binding.workflow.encoding.gif_width = Some(Original);
+    let restored = serde_json::from_slice(&serde_json::to_vec(&binding).unwrap()).unwrap();
+    assert_eq!(cfg.snapshot(Some(&restored)).encoding.gif_width(), Original);
+    assert_eq!(cfg.snapshot(None).encoding.gif_width(), Px1280);
+}
+
+#[test]
+fn gif_width_applies_to_synthetic_recordings() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    use encoding::GifWidth::*;
+    for (width, dimensions) in [(Px640, (640, 360)), (Original, (1280, 720))] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut parts = parts_for(dir.path(), true);
+        parts.first = Rect {
+            w: 1280,
+            h: 720,
+            ..START
+        };
+        parts.encoding.gif_width = Some(width);
+        let (_tx, rx) = mpsc::sync_channel(1);
+        let (events, _stream) = async_channel::bounded(4);
+        let output = parts
+            .run(&rx, &events, 300, false, |area| {
+                Ok(input("blue", false, area))
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(image::image_dimensions(output).unwrap(), dimensions);
+        assert!(!parts.dir.exists());
+    }
 }
 
 fn parts_for(folder: &Path, gif: bool) -> Parts {
@@ -274,7 +357,7 @@ fn hevc_parts_keep_sample_entry_size_and_colors_after_reframe() {
         let mut part = Recording::encode(
             cmd,
             parts.dir.join(parts.name(parts.count)),
-            Recording::canvas(START, area, false),
+            Recording::canvas(START, area, None),
             parts.encoding,
             false,
             false,
@@ -395,7 +478,7 @@ fn adaptive_gif_keeps_frames_across_takes_and_cleans_scratch_files() {
             let mut video = Recording::encode(
                 cmd,
                 path,
-                Recording::canvas(START, area, true),
+                Recording::canvas(START, area, Some(parts.encoding.gif_width())),
                 parts.encoding,
                 true,
                 false,
@@ -477,7 +560,7 @@ fn bayer_scale_changes_gradient_pixels_without_resizing_odd_regions() {
     let mut take = Recording::encode(
         cmd,
         parts.dir.join(parts.name(0)),
-        Recording::canvas(parts.first, parts.first, true),
+        Recording::canvas(parts.first, parts.first, Some(parts.encoding.gif_width())),
         parts.encoding,
         true,
         false,

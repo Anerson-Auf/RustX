@@ -280,12 +280,15 @@ impl Recording {
     }
     // All parts must decode to one canvas, even when the user changes the
     // selection between takes. Scale the chosen pixels, never the input area.
-    pub fn canvas(first: Rect, area: Rect, gif: bool) -> String {
+    pub fn canvas(
+        first: Rect,
+        area: Rect,
+        gif: Option<crate::recording::encoding::GifWidth>,
+    ) -> String {
         let rounded = |n: i64, d: i64| ((n + d / 2) / d).max(1);
         let (mut width, mut height) = (i64::from(first.w), i64::from(first.h));
-        if gif && width > 960 {
-            height = rounded(height * 960, width);
-            width = 960;
+        if let Some(size) = gif {
+            (width, height) = size.fit(width, height);
         }
         let (iw, ih) = (i64::from(area.w), i64::from(area.h));
         let (w, h) = if iw * height > ih * width {
@@ -293,7 +296,7 @@ impl Recording {
         } else {
             (rounded(iw * height, ih), height)
         };
-        if !gif {
+        if gif.is_none() {
             width += width % 2;
             height += height % 2;
         }
@@ -610,7 +613,7 @@ mod tests {
             let mut rec = Recording::encode(
                 cmd,
                 path,
-                Recording::canvas(first, first, gif),
+                Recording::canvas(first, first, gif.then_some(Default::default())),
                 Default::default(),
                 gif,
                 audio,

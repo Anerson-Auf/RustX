@@ -63,21 +63,23 @@ impl Controls {
         thread::Builder::new()
             .name("recording".into())
             .spawn(move || {
-                let result = Parts::new(&cfg, gif, rect).and_then(|mut parts| {
-                    parts
-                        .run(
-                            &rx,
-                            &events,
-                            cfg.record_ms,
-                            !gif && cfg.audio.is_some(),
-                            |rect| {
-                                rect.validate()?;
-                                thread::sleep(Duration::from_millis(220));
-                                Ok(Recording::input(rect, &cfg, gif))
-                            },
-                        )
-                        .map_err(|error| parts.recovery(error))
-                });
+                let result = crate::clips::process::check_recorder()
+                    .and_then(|()| Parts::new(&cfg, gif, rect))
+                    .and_then(|mut parts| {
+                        parts
+                            .run(
+                                &rx,
+                                &events,
+                                cfg.record_ms,
+                                !gif && cfg.audio.is_some(),
+                                |rect| {
+                                    rect.validate()?;
+                                    thread::sleep(Duration::from_millis(220));
+                                    Ok(Recording::input(rect, &cfg, gif))
+                                },
+                            )
+                            .map_err(|error| parts.recovery(error))
+                    });
                 let _ = events.send_blocking(Event::Done(result));
             })?;
         Ok((
@@ -203,7 +205,11 @@ impl Parts {
             let mut part = Recording::encode(
                 input(area)?,
                 path,
-                Recording::canvas(self.first, area, self.extension == "gif"),
+                Recording::canvas(
+                    self.first,
+                    area,
+                    (self.extension == "gif").then_some(self.encoding.gif_width()),
+                ),
                 self.encoding,
                 self.extension == "gif",
                 audio,

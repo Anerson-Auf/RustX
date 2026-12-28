@@ -1,7 +1,7 @@
 use super::*;
 use crate::recording::{
     Encoding, Rate,
-    encoding::{Engine, Palette},
+    encoding::{Engine, GifWidth, Palette},
 };
 
 pub(crate) struct EncoderProbe {
@@ -136,6 +136,24 @@ impl Shell {
         }
 
         if gif {
+            let width = applied.gif_width();
+            field!(
+                gif_width,
+                tr!("GIF width", "Ширина GIF"),
+                width,
+                [
+                    (GifWidth::Px640, "640"),
+                    (GifWidth::Px960, "960"),
+                    (GifWidth::Px1280, "1280"),
+                    (GifWidth::Original, tr!("Original", "Исходная")),
+                ]
+            );
+            if width == GifWidth::Original {
+                block = block.child(div().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                    "Up to 2,073,600 pixels per frame and 4,096 px per side.",
+                    "До 2 073 600 пикселей в кадре и 4 096 по каждой стороне."
+                )));
+            }
             let modes = [
                 (Palette::Fast, tr!("Fast", "Быстро")),
                 (Palette::Full, tr!("Full", "Весь ролик")),

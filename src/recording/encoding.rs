@@ -51,6 +51,42 @@ pub enum Palette {
     Single,
 }
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GifWidth {
+    Px640,
+    #[default]
+    Px960,
+    Px1280,
+    Original,
+}
+
+impl GifWidth {
+    pub fn fit(self, width: i64, height: i64) -> (i64, i64) {
+        // Bound both the palette working set and unusually long, thin regions.
+        const MAX_PIXELS: i64 = 1920 * 1080;
+        const MAX_EDGE: i64 = 4096;
+        let limit = match self {
+            Self::Px640 => 640,
+            Self::Px960 => 960,
+            Self::Px1280 => 1280,
+            Self::Original => MAX_EDGE,
+        };
+        let mut w = width.min(limit);
+        let mut h = ((height * w + width / 2) / width).max(1);
+        if h > MAX_EDGE {
+            w = ((width * MAX_EDGE + height / 2) / height).max(1);
+            h = MAX_EDGE;
+        }
+        if w * h > MAX_PIXELS {
+            let scale = (MAX_PIXELS as f64 / (width * height) as f64).sqrt();
+            w = (width as f64 * scale) as i64;
+            h = (height as f64 * scale) as i64;
+        }
+        (w, h)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Rate {
@@ -146,6 +182,7 @@ pub(crate) fn normalize_nvenc(task: &mut Value, major: u8) {
 #[derive(Default, Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Encoding {
+    pub gif_width: Option<GifWidth>,
     pub palette: Option<Palette>,
     pub dither: Option<u8>,
     pub bayer_scale: Option<u8>,
@@ -233,6 +270,7 @@ impl Encoding {
     pub fn apply(self, target: &mut Self) {
         macro_rules! overlay {($($key:ident),*)=>{$(target.$key=self.$key.or(target.$key);)*};}
         overlay!(
+            gif_width,
             palette,
             dither,
             bayer_scale,
@@ -257,6 +295,9 @@ impl Encoding {
     }
     pub fn palette(self) -> Palette {
         self.palette.unwrap_or_default()
+    }
+    pub fn gif_width(self) -> GifWidth {
+        self.gif_width.unwrap_or_default()
     }
     pub fn dither(self) -> u8 {
         self.dither
