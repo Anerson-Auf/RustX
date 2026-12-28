@@ -116,6 +116,7 @@ mod tests {
             })),
             crop: Mark {
                 picture: None,
+                style: Default::default(),
                 tool: Tool::Crop,
                 points: vec![(0, 0), (160, 110)],
                 width: 2,

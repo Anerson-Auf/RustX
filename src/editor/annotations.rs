@@ -153,22 +153,16 @@ pub(super) fn cursor(img: &mut RgbaImage, at: Pt, weight: i32) {
 pub(super) fn label_bounds(
     (x, y): Pt,
     text: &str,
-    weight: i32,
+    size: u8,
     font: Option<&fontdue::Font>,
     balloon: Option<(u32, u32)>,
 ) -> Rect {
-    let size = 14 + 3 * weight;
-    let length = |line: &str| {
-        line.chars()
-            .map(|c| {
-                font.map_or(size * 3 / 5, |f| {
-                    f.metrics(c, size as f32).advance_width.round() as i32
-                })
-            })
-            .sum::<i32>()
-    };
-    let w = text.lines().map(length).max().unwrap_or(0);
-    let h = (size + 6) * text.lines().count().max(1) as i32;
+    let w = text
+        .split('\n')
+        .map(|line| super::label::advance(line, size, font))
+        .max()
+        .unwrap_or(0);
+    let h = (i32::from(size) + 6) * text.split('\n').count() as i32;
     let Some((width, height)) = balloon else {
         return Rect {
             x,
@@ -193,7 +187,7 @@ pub(super) fn balloon(
     (x, y): Pt,
     text: &str,
     color: [u8; 3],
-    weight: i32,
+    size: u8,
     font: &fontdue::Font,
 ) {
     let Rect {
@@ -201,7 +195,7 @@ pub(super) fn balloon(
         y: top,
         w: width,
         h: height,
-    } = label_bounds((x, y), text, weight, Some(font), Some(img.dimensions()));
+    } = label_bounds((x, y), text, size, Some(font), Some(img.dimensions()));
     let bottom = top + height;
     let base = (x + 5).clamp(l + 10, l + width - 10);
     let mut path = PathBuilder::new();
@@ -241,10 +235,17 @@ pub(super) fn balloon(
         Transform::identity(),
         None,
     );
-    let fg = if 299 * red as u32 + 587 * green as u32 + 114 * blue as u32 > 128000 {
-        [14, 15, 18]
-    } else {
-        [255; 3]
-    };
-    draw_text(img, (l + 12, top + 6), text, fg, false, weight, font)
+    let fg = super::label::contrast(color);
+    draw_text(
+        img,
+        (l + 12, top + 6),
+        text,
+        fg,
+        false,
+        super::TextStyle {
+            size,
+            ..Default::default()
+        },
+        font,
+    )
 }

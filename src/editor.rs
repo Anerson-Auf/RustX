@@ -1,4 +1,6 @@
 mod annotations;
+mod label;
+pub use label::{TextBackdrop, TextStyle};
 mod patch;
 use crate::native::Rect;
 use gpui_kit::RenderImage;
@@ -49,6 +51,7 @@ impl Tool {
 }
 #[derive(Clone)]
 pub struct Mark {
+    pub style: TextStyle,
     pub picture: Option<Arc<RgbaImage>>,
     pub tool: Tool,
     pub points: Vec<Pt>,
@@ -201,7 +204,7 @@ impl Mark {
                         (r.x, r.y),
                         &self.text,
                         [red, green, blue],
-                        self.width,
+                        self.style.size,
                         font,
                     );
                 }
@@ -349,7 +352,7 @@ impl Mark {
                 [red, green, blue]
             };
             if let Some(font) = font.get_or_init(load_font) {
-                draw_text(img, (r.x, r.y), &self.text, col, step, self.width, font)
+                draw_text(img, (r.x, r.y), &self.text, col, step, self.style, font)
             }
         }
     }
@@ -360,34 +363,60 @@ fn load_font() -> Option<fontdue::Font> {
 }
 fn draw_text(
     image: &mut RgbaImage,
-    (mut x, mut y): Pt,
+    (x, y): Pt,
     text: &str,
     color: [u8; 3],
     step: bool,
-    weight: i32,
+    style: TextStyle,
     font: &fontdue::Font,
 ) {
-    let size = if step { 17. } else { 14. + 3. * weight as f32 };
-    if step {
-        x -= (text.len() as i32) * 5
-    }
-    let start = x;
-    for c in text.chars() {
-        if c == '\n' {
-            x = start;
-            y += size as i32 + 6;
-            continue;
-        }
-        let (m, alpha) = font.rasterize(c, size);
-        for (i, a) in alpha.iter().enumerate() {
-            let px = x + m.xmin + (i % m.width) as i32;
-            let py = y + if step { 6 } else { size as i32 } - m.ymin - m.height as i32
-                + (i / m.width) as i32;
-            if let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) {
-                p.blend(&image::Rgba([color[0], color[1], color[2], *a]));
+    let size = if step { 17. } else { f32::from(style.size) };
+    let start = if step { x - (text.len() as i32) * 5 } else { x };
+    let pad = style.padding();
+    let contrast = label::contrast(color);
+    if !step && style.backdrop == TextBackdrop::Panel {
+        let r = annotations::label_bounds((x, y), text, style.size, Some(font), None);
+        let pixel = image::Rgba([contrast[0], contrast[1], contrast[2], 232]);
+        for row in (r.y - pad).max(0)..(r.y + r.h + pad).min(image.height() as i32) {
+            for col in (r.x - pad).max(0)..(r.x + r.w + pad).min(image.width() as i32) {
+                image[(col as u32, row as u32)].blend(&pixel);
             }
         }
-        x += m.advance_width.round() as i32;
+    }
+    // Outline first so adjacent glyphs never cover the preceding letter.
+    let outline = !step && style.backdrop == TextBackdrop::Outline;
+    for pass in (0..=u8::from(outline)).rev() {
+        let (mut x, mut y) = (start, y);
+        for c in text.chars() {
+            if c == '\n' {
+                x = start;
+                y += size as i32 + 6;
+                continue;
+            }
+            let (m, alpha) = font.rasterize(c, size);
+            for (i, a) in alpha.iter().enumerate() {
+                let px = x + m.xmin + (i % m.width) as i32;
+                let py = y + if step { 6 } else { size as i32 } - m.ymin - m.height as i32
+                    + (i / m.width) as i32;
+                if *a == 0 {
+                    continue;
+                }
+                if pass == 1 {
+                    for dy in [-pad, 0, pad] {
+                        for dx in [-pad, 0, pad] {
+                            if let Some(p) =
+                                image.get_pixel_mut_checked((px + dx) as u32, (py + dy) as u32)
+                            {
+                                p.blend(&image::Rgba([contrast[0], contrast[1], contrast[2], *a]));
+                            }
+                        }
+                    }
+                } else if let Some(p) = image.get_pixel_mut_checked(px as u32, py as u32) {
+                    p.blend(&image::Rgba([color[0], color[1], color[2], *a]));
+                }
+            }
+            x += m.advance_width.round() as i32;
+        }
     }
 }
 pub fn clear_transparent(img: &mut RgbaImage) {
@@ -420,18 +449,7 @@ impl Scene {
         let mut r = m.bounds();
         match m.tool {
             Tool::Balloon | Tool::Text => {
-                let area = self.bounds();
-                let balloon = (m.tool == Tool::Balloon).then_some((area.w as u32, area.h as u32));
-                let font = self.font.get().and_then(Option::as_ref);
-                let mut label = annotations::label_bounds(
-                    (r.x - area.x, r.y - area.y),
-                    &m.text,
-                    m.width,
-                    font,
-                    balloon,
-                );
-                label.x += area.x;
-                label.y += area.y;
+                let mut label = self.label_layout(m).bounds;
                 let bottom = r.y.max(label.y + label.h);
                 label.y = label.y.min(r.y);
                 label.h = bottom - label.y;
@@ -536,8 +554,21 @@ impl Scene {
         };
         for mark in &self.marks {
             let pad = match mark.tool {
-                // These tools depend on the crop boundary or font metrics.
-                Tool::Spot | Tool::Balloon | Tool::Text | Tool::Step => return area,
+                Tool::Spot | Tool::Balloon | Tool::Step => return area,
+                Tool::Text => {
+                    // A plain label is independent of the crop boundary. Leave one em
+                    // around the advance box for overhanging glyphs and combining marks.
+                    let origin = mark.bounds();
+                    let label = annotations::label_bounds(
+                        (origin.x, origin.y),
+                        &mark.text,
+                        mark.style.size,
+                        self.font.get_or_init(load_font).as_ref(),
+                        None,
+                    );
+                    include(label, i32::from(mark.style.size) + mark.style.padding());
+                    continue;
+                }
                 Tool::Lift(Some(source)) | Tool::Clone(Some(source)) => {
                     include(source, 1);
                     1
@@ -646,6 +677,7 @@ mod tests {
             )),
             crop: Mark {
                 picture: None,
+                style: Default::default(),
                 tool,
                 points: vec![(10, 10), (80, 70)],
                 color: 0,
@@ -717,6 +749,52 @@ mod tests {
         assert_eq!(s.preview_rect(), s.bounds());
     }
     #[test]
+    fn label_preview_matches_the_full_export_with_clipping_and_overhangs() {
+        let mut s = scene(Tool::Crop);
+        s.frame = render(RgbaImage::from_fn(720, 460, |x, y| {
+            image::Rgba([x as u8, y as u8, 66, 255])
+        }));
+        s.crop.points = vec![(20, 20), (700, 430)];
+        let original = s.flatten();
+        for backdrop in [
+            TextBackdrop::Plain,
+            TextBackdrop::Panel,
+            TextBackdrop::Outline,
+        ] {
+            for point in [(210, 105), (21, 21), (644, 390)] {
+                s.marks = vec![Mark {
+                    tool: Tool::Text,
+                    points: vec![point; 2],
+                    text: "jÁg\nЙу".into(),
+                    style: TextStyle { size: 36, backdrop },
+                    color: 0xffffff,
+                    ..s.crop.clone()
+                }];
+                let (area, tile) = s.preview();
+                assert!(area.w * area.h < 50_000);
+                let mut expected = original.clone();
+                let mut pixels = RgbaImage::from_raw(
+                    area.w as u32,
+                    area.h as u32,
+                    tile.as_bytes(0).unwrap().to_vec(),
+                )
+                .unwrap();
+                for pixel in pixels.pixels_mut() {
+                    pixel.0.swap(0, 2);
+                }
+                image::imageops::replace(
+                    &mut expected,
+                    &pixels,
+                    i64::from(area.x - 20),
+                    i64::from(area.y - 20),
+                );
+                assert!(expected == s.flatten());
+                assert_eq!(s.sample((50, 350), Some(&tile)), Some(0x325e42));
+            }
+        }
+    }
+
+    #[test]
     fn small_annotation_does_not_allocate_another_4k_frame() {
         let mut s = scene(Tool::Crop);
         s.crop.points = vec![(0, 0), (3840, 2160)];
@@ -771,6 +849,34 @@ mod tests {
             assert_eq!(result[(0, 0)].0, [0; 4]);
         }
     }
+    #[test]
+    fn label_backdrops_and_font_size_do_not_depend_on_line_width() {
+        let mut s = scene(Tool::Crop);
+        s.marks.push(Mark {
+            tool: Tool::Text,
+            points: vec![(20, 18); 2],
+            text: "Aa".into(),
+            color: 0xffffff,
+            ..s.crop.clone()
+        });
+        let plain = s.flatten();
+        let bounds = s.object_bounds(&s.marks[0]);
+        s.marks[0].width = 10;
+        assert_eq!(s.flatten(), plain);
+        s.marks[0].style.backdrop = TextBackdrop::Panel;
+        let panel = s.flatten();
+        assert_ne!(panel[(6, 4)], plain[(6, 4)]);
+        s.marks[0].style.backdrop = TextBackdrop::Outline;
+        let outline = s.flatten();
+        assert_ne!(outline, plain);
+        assert_ne!(outline, panel);
+        s.marks[0].style = TextStyle {
+            size: 36,
+            ..Default::default()
+        };
+        assert!(s.object_bounds(&s.marks[0]).h > bounds.h);
+    }
+
     #[test]
     fn labels_and_numbered_steps_draw_on_cleared_pixels() {
         let mut s = scene(Tool::Crop);

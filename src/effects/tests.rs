@@ -150,6 +150,7 @@ fn editor_masks_before_effects_and_exports_the_preview() {
             color: 0x000000,
             text: String::new(),
             picture: None,
+            style: Default::default(),
         };
         Scene {
             effects: Some(q.clone()),

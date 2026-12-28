@@ -266,7 +266,7 @@ impl Selection {
         true
     }
     pub(super) fn show_guides(&self) -> bool {
-        !self.typing
+        self.typing.is_none()
             && !self.asking
             && !self.loading
             && (self.tool == Tool::Pick

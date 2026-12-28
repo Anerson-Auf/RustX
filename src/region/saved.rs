@@ -143,6 +143,7 @@ impl Remembered {
                 color: 0xff8222,
                 text: String::new(),
                 picture: None,
+                style: Default::default(),
             };
             let b = mark.bounds();
             if b.w < 2 || b.h < 2 {

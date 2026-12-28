@@ -121,8 +121,9 @@ pub(super) fn translate(m: &mut Mark, dx: i32, dy: i32, frame: Rect) {
 
 impl Selection {
     pub(super) fn selection_index(&self) -> Option<usize> {
-        self.selected
-            .filter(|&i| self.tool == Tool::Move && !self.typing && i < self.scene.marks.len())
+        self.selected.filter(|&i| {
+            self.tool == Tool::Move && self.typing.is_none() && i < self.scene.marks.len()
+        })
     }
     pub(super) fn select_object(
         &mut self,
@@ -160,52 +161,18 @@ impl Selection {
         let Some(i) = index else { return false };
         let m = &self.scene.marks[i];
         self.color = m.color;
-        self.width = m.width;
-        if e.click_count >= 2 && matches!(m.tool, Tool::Text | Tool::Balloon) {
-            self.edit_label(i)
+        let label = matches!(m.tool, Tool::Text | Tool::Balloon);
+        if label {
+            self.text_style = m.style;
+        } else {
+            self.width = m.width;
+        }
+        if e.click_count >= 2 && label {
+            self.start_text(i, false, Some(p));
         } else {
             self.drag = Some(Drag::Move(p, m.clone(), Some(i)))
         }
         true
-    }
-    fn edit_label(&mut self, i: usize) {
-        self.typing = true;
-        self.editing_text = Some((i, self.scene.marks[i].text.clone()));
-        self.hint = tr!(
-            "Edit text · Ctrl+A to replace · Enter to apply · Esc to cancel",
-            "Текст · Ctrl+A заменить · Enter применить · Esc отменить"
-        )
-        .into();
-    }
-    pub(super) fn end_text(&mut self, cancel: bool, cx: &mut Cx) {
-        if !self.typing {
-            return;
-        }
-        self.typing = false;
-        self.replace_text = false;
-        self.tool = Tool::Move;
-        self.hint.clear();
-        if let Some((i, old)) = self.editing_text.take() {
-            let mark = &mut self.scene.marks[i];
-            if cancel || mark.text.is_empty() {
-                mark.text = old;
-            } else if old != mark.text {
-                self.history.record(Change::Replace(
-                    i,
-                    Mark {
-                        text: old,
-                        ..mark.clone()
-                    },
-                ));
-            }
-            self.selected = Some(i);
-        } else if cancel || self.scene.marks.last().is_some_and(|m| m.text.is_empty()) {
-            self.history.cancel_add(&mut self.scene.marks);
-            self.selected = None;
-        } else {
-            self.selected = self.scene.marks.len().checked_sub(1);
-        }
-        self.refresh(cx);
     }
     pub(super) fn restyle(&mut self, cx: &mut Cx) {
         let Some(i) = self.selection_index() else {
@@ -234,8 +201,6 @@ impl Selection {
                 | Tool::Pen
                 | Tool::Line
                 | Tool::Arrow
-                | Tool::Text
-                | Tool::Balloon
                 | Tool::Pointer
                 | Tool::Pixel
                 | Tool::Blur
@@ -283,6 +248,10 @@ impl Selection {
             self.desktop,
         );
         self.selected = Some(self.scene.marks.len());
+        if matches!(m.tool, Tool::Text | Tool::Balloon) {
+            self.color = m.color;
+            self.text_style = m.style;
+        }
         self.history.add(&mut self.scene.marks, m);
     }
     pub(super) fn layer_key(&mut self, key: &str, ctrl: bool, shift: bool, cx: &mut Cx) -> bool {
@@ -319,7 +288,7 @@ impl Selection {
                 return true;
             }
             "f2" if matches!(self.scene.marks[i].tool, Tool::Text | Tool::Balloon) => {
-                self.edit_label(i)
+                self.start_text(i, false, None)
             }
             "home" | "end" | "pageup" | "pagedown" | "up" | "down"
                 if ctrl || !matches!(key, "up" | "down") =>
@@ -450,6 +419,7 @@ mod tests {
             tool,
             points: vec![(10, 10), (80, 70)],
             picture: None,
+            style: Default::default(),
             width: 4,
             color: 0xffe491,
             text: String::new(),

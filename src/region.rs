@@ -7,6 +7,7 @@ mod guides;
 pub use guides::Guides;
 mod interaction;
 mod pictures;
+mod text;
 use pictures::Placement;
 mod mouse;
 mod pixel_info;
@@ -20,6 +21,7 @@ mod toolbar;
 pub use toolbar::ToolLayout;
 #[derive(Default)]
 pub struct EditorOptions {
+    pub auto_scroll: bool,
     pub last: Option<Remembered>,
     pub guides: Guides,
     pub pixel_template: Option<Arc<str>>,
@@ -125,6 +127,7 @@ struct Selection {
     toolbar_screen: Option<Rect>,
     cleared: bool,
     auto_panel: bool,
+    auto_scroll: bool,
     preset: Vec<crate::effects::Effect>,
     panel: Option<effects_panel::Panel>,
     emoji: Option<emoji::Picker>,
@@ -158,9 +161,8 @@ struct Selection {
     picture_dirty: bool,
     preview_bounds: Option<Rect>,
     bottom: bool,
-    typing: bool,
-    editing_text: Option<(usize, String)>,
-    replace_text: bool,
+    typing: Option<text::Edit>,
+    text_style: editor::TextStyle,
     selected: Option<usize>,
     ctrl_anchor: Option<Pt>,
     layer_clipboard: Option<(u32, Mark)>,
@@ -398,6 +400,7 @@ pub fn select(
                         .detach();
                         let mut crop = Mark {
                             picture: None,
+                            style: Default::default(),
                             tool: Tool::Crop,
                             points: vec![(0, 0), (pixels.w, pixels.h)],
                             width: 2,
@@ -417,6 +420,7 @@ pub fn select(
                             pixel_template:options.pixel_template,
                             tool_layout:options.tool_layout,all_tools:false,
                             auto_panel:options.effects,
+                            auto_scroll:options.auto_scroll,
                             preset:options.preset,
                             panel:None,emoji:None,panel_version:0,panel_rendering:false,
                             targets,hovered,
@@ -467,8 +471,7 @@ pub fn select(
                             picture_dirty: false,
                             preview_bounds: None,
                             bottom: false,
-                            typing: false,
-                            editing_text:None,replace_text:false,selected:None,ctrl_anchor:None,
+                            typing: None, text_style:Default::default(),selected:None,ctrl_anchor:None,
                             layer_clipboard:None,clear_pending:false,
                             asking:file && default==Finish::Choose && effects.is_none() && !options.effects,
                         };
@@ -746,6 +749,66 @@ pub fn select(
                     .unwrap()
                     .save("target/editor.png")
                     .unwrap();
+                _selection.update(cx,|s,cx|{
+                    let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+                    let original=tr!("Copy a link","Скопируйте 1 ссылку");
+                    let replacement=tr!("this","эту");
+                    let i=s.scene.marks.len();
+                    s.history.add(&mut s.scene.marks,Mark{
+                        tool:Tool::Text,
+                        points:vec![(if crate::i18n::russian(){185}else{330},296);2],
+                        text:original.into(),
+                        color:0x15161a,
+                        ..s.scene.crop.clone()
+                    });
+                    s.start_text(i,true,None);
+                    s.key(&press("ctrl-home"),w,cx);
+                    s.key(&press("ctrl-right"),w,cx);
+                    s.key(&press("shift-right"),w,cx);
+                    let mut input=press("t");
+                    input.keystroke.key_char=Some(replacement.into());
+                    s.key(&input,w,cx);
+                    assert_eq!(s.scene.marks[i].text,tr!("Copy this link","Скопируйте эту ссылку"));
+                    s.key(&press("ctrl-z"),w,cx);
+                    assert_eq!(s.scene.marks[i].text,original);
+                    s.key(&press("ctrl-y"),w,cx);
+                    let weight=s.width;
+                    s.adjust_text(2,cx);
+                    s.adjust_text(0,cx);
+                    assert_eq!(s.width,weight);
+                    let layout=s.scene.label_layout(&s.scene.marks[i]);
+                    let end=s.typing.as_ref().unwrap().head();
+                    let start=layout.caret(end-replacement.len());
+                    let last=layout.caret(end);
+                    assert!(s.text_down(start,&MouseDownEvent::default(),cx));
+                    assert!(s.text_drag(last,true,cx));
+                    assert_eq!(&s.scene.marks[i].text[s.typing.as_ref().unwrap().range()],replacement);
+                });
+            })?;
+            for _ in 0..120 {
+                if !_selection.update(cx,|s,_|s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx,|_,w,cx|{
+                _selection.update(cx,|s,_|{
+                    assert!(!s.repainting);
+                    let (_,preview)=s.scene.preview();
+                    assert!(s.preview.as_ref().unwrap().as_bytes(0)==preview.as_bytes(0));
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/text-edit.png").unwrap();
+                _selection.update(cx,|s,cx|{
+                    s.end_text(false,cx);
+                    let edited=s.scene.flatten();
+                    s.undo(false,cx);
+                    assert_eq!(s.scene.marks.len(),3);
+                    s.undo(true,cx);
+                    assert_eq!(s.scene.flatten(),edited);
+                    s.undo(false,cx);
+                    s.history=History::default();
+                    s.text_style=Default::default();
+                    s.color=0xff512d;
+                });
             })?;
             _selection.update(cx, |s,cx| s.open_panel(true,cx));
             for _ in 0..80 {
@@ -898,7 +961,7 @@ pub fn select(
                     assert!(s.layer_key("f2",false,false,cx));
                     s.scene.marks[1].text="Edited".into();
                     s.mouse_action(MouseButton::Right,w,cx);
-                    assert!(!s.typing && s.scene.marks[1].text=="Edited");
+                    assert!(s.typing.is_none() && s.scene.marks[1].text=="Edited");
                     s.undo(false,cx);
                     assert!(s.select_object((210,143),4,&MouseDownEvent::default(),cx));
                     s.move_to((270,201),Modifiers::default(),cx);
@@ -1270,9 +1333,8 @@ impl Selection {
         .detach()
     }
     fn undo(&mut self, redo: bool, cx: &mut Cx) {
-        if self.typing {
-            self.end_text(true, cx);
-            return;
+        if self.typing.is_some() {
+            return self.undo_text(redo, cx);
         }
         self.selected = None;
         self.hint.clear();
@@ -1289,10 +1351,13 @@ impl Selection {
             self.start_pan(cx);
             return;
         }
+        let p = self.point();
+        if self.text_down(p, e, cx) {
+            return;
+        }
         self.end_text(false, cx);
         self.remember_tool();
         self.ctrl_anchor = None;
-        let p = self.point();
         if let Some(Drag::Draw(m)) = &mut self.drag
             && m.tool == Tool::Polygon
         {
@@ -1367,6 +1432,7 @@ impl Selection {
         self.selected = None;
         let mut m = Mark {
             picture: None,
+            style: self.text_style,
             tool: if self.patching() {
                 self.patch_shape
             } else {
@@ -1385,16 +1451,12 @@ impl Selection {
                 m.text = layers::next_step(&self.scene.marks)
             } else if m.tool == Tool::Pointer {
                 self.tool = Tool::Move;
-            } else {
-                self.typing = true;
-                self.hint = tr!(
-                    "Type or paste · Shift+Enter for a line break · Enter to finish",
-                    "Введите или вставьте текст · Shift+Enter для переноса · Enter — готово"
-                )
-                .into()
             }
+            let label = matches!(m.tool, Tool::Text | Tool::Balloon);
             self.history.add(&mut self.scene.marks, m);
-            if self.tool == Tool::Move {
+            if label {
+                self.start_text(self.scene.marks.len() - 1, true, None);
+            } else if self.tool == Tool::Move {
                 self.selected = Some(self.scene.marks.len() - 1);
             }
             self.refresh(cx);
@@ -1421,7 +1483,10 @@ impl Selection {
             cx.notify();
             return;
         }
-        self.move_to(self.point(), mods, cx);
+        let p = self.point();
+        if !self.text_drag(p, false, cx) {
+            self.move_to(p, mods, cx);
+        }
     }
     fn move_to(&mut self, p: Pt, mods: Modifiers, cx: &mut Cx) {
         let Some(drag) = &mut self.drag else {
@@ -1590,6 +1655,9 @@ impl Selection {
         }
     }
     fn end(&mut self, w: &mut Window, cx: &mut Cx) {
+        if self.typing.is_some() && self.text_drag(self.point(), true, cx) {
+            return;
+        }
         if matches!(&self.drag,Some(Drag::Draw(m)) if m.tool==Tool::Polygon) {
             return;
         }
@@ -1683,8 +1751,10 @@ impl Selection {
         }
         let key = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control;
-        let clear =
-            key == "delete" && e.keystroke.modifiers.shift && !self.typing && self.drag.is_none();
+        let clear = key == "delete"
+            && e.keystroke.modifiers.shift
+            && self.typing.is_none()
+            && self.drag.is_none();
         if self.clear_pending && !clear {
             self.clear_pending = false;
             self.hint.clear();
@@ -1714,54 +1784,8 @@ impl Selection {
             self.undo(key == "y" || e.keystroke.modifiers.shift, cx);
             return;
         }
-        if self.typing {
-            let i = self
-                .editing_text
-                .as_ref()
-                .map_or_else(|| self.scene.marks.len() - 1, |e| e.0);
-            if matches!(key, "enter" | "escape") && !(key == "enter" && e.keystroke.modifiers.shift)
-            {
-                self.end_text(key == "escape", cx);
-                return;
-            }
-            if ctrl && key == "a" {
-                self.replace_text = true;
-                self.hint = tr!(
-                    "All text selected · Type to replace",
-                    "Весь текст выделен · Введите новый текст"
-                )
-                .into();
-                cx.notify();
-                return;
-            }
-            if let Some(m) = self.scene.marks.get_mut(i) {
-                if self.replace_text
-                    && (matches!(key, "enter" | "backspace" | "space" | "delete")
-                        || ctrl && key == "v"
-                        || !ctrl && e.keystroke.key_char.is_some())
-                {
-                    self.replace_text = false;
-                    self.hint.clear();
-                    m.text.clear();
-                }
-                if key == "enter" {
-                    interaction::insert_text(&mut m.text, "\n")
-                } else if key == "backspace" {
-                    m.text.pop();
-                } else if ctrl && key == "v" {
-                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                        interaction::insert_text(&mut m.text, &text)
-                    }
-                } else if key == "space" {
-                    interaction::insert_text(&mut m.text, " ")
-                } else if let Some(s) = &e.keystroke.key_char
-                    && !ctrl
-                {
-                    interaction::insert_text(&mut m.text, s)
-                }
-            }
-            self.refresh(cx);
-            return;
+        if self.typing.is_some() {
+            return self.text_key(e, cx);
         }
         if self.move_pointer(key, e.keystroke.modifiers, cx) {
             return;
@@ -1972,6 +1996,7 @@ fn sized_button(
     side: f32,
     cb: impl Fn(&mut Selection, &mut Window, &mut Cx) + 'static,
 ) -> Stateful<Div> {
+    let history = matches!(i, I::Undo2 | I::Redo2);
     div()
         .id(name.clone())
         .aria_label(name.clone())
@@ -1991,9 +2016,11 @@ fn sized_button(
             if s.loading {
                 return;
             }
-            s.end_text(false, cx);
-            s.clear_pending = false;
-            s.hint.clear();
+            if !history || s.typing.is_none() {
+                s.end_text(false, cx);
+                s.clear_pending = false;
+                s.hint.clear();
+            }
             cb(s, w, cx);
             cx.notify()
         }))
@@ -2061,9 +2088,12 @@ impl Selection {
                     .border_color(rgb(if self.color == c { 0xbbbdcd } else { 0x34363e }))
                     .hover(|b| b.opacity(0.7))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        s.end_text(false, cx);
                         s.color = c;
-                        s.restyle(cx);
+                        if s.text_tool().is_some() {
+                            s.style_label(cx)
+                        } else {
+                            s.restyle(cx);
+                        }
                         cx.notify()
                     })),
             );
@@ -2088,8 +2118,11 @@ impl Selection {
                 I::Clipboard,
                 false,
                 |s, _, cx| s.paste(cx),
-            ))
-            .child(button(
+            ));
+        if let Some(tool) = self.text_tool() {
+            actions = actions.child(self.text_controls(cx, tool));
+        } else {
+            actions = actions.child(button(
                 cx,
                 tr!("Stroke width", "Толщина"),
                 I::Settings,
@@ -2099,7 +2132,9 @@ impl Selection {
                     s.restyle(cx);
                     s.hint = tr_format!("Stroke width {} px", "Толщина {} px", s.width)
                 },
-            ))
+            ));
+        }
+        actions = actions
             .child(button(
                 cx,
                 tr!("Undo · Ctrl+Z", "Отменить · Ctrl+Z"),
@@ -2147,10 +2182,14 @@ impl Selection {
             ),
             (
                 Finish::Scroll,
-                tr!(
-                    "Scroll down, then pause for 3 seconds · S",
-                    "Листайте вниз, затем остановитесь на 3 с · S"
-                ),
+                if self.auto_scroll {
+                    tr!("Start auto-scroll · S", "Начать автопрокрутку · S")
+                } else {
+                    tr!(
+                        "Scroll down, then pause for 3 seconds · S",
+                        "Листайте вниз, затем остановитесь на 3 с · S"
+                    )
+                },
                 I::ArrowDown,
             ),
             (
@@ -2257,6 +2296,12 @@ impl Selection {
             .into()
         } else if !self.hint.is_empty() {
             self.hint.clone()
+        } else if self.default == Finish::Scroll && self.auto_scroll {
+            tr!(
+                "Enter to auto-scroll · repeat shortcut to save · Esc to cancel",
+                "Enter — автопрокрутка · повторное сочетание — сохранить · Esc — отменить"
+            )
+            .into()
         } else if self.default == Finish::Scroll {
             tr!(
                 "Enter to start · scroll down · pause for 3 seconds to finish · Esc to cancel",
@@ -2516,7 +2561,24 @@ impl Render for Selection {
                 .size_full(),
             );
         }
-        if let Some(i) = self.selection_index() {
+        if let Some(edit) = &self.typing {
+            let layout = self.scene.label_layout(&self.scene.marks[edit.index]);
+            for b in layout.selection(edit.range()) {
+                layer = layer.child(rect(b.x, b.y, b.w, b.h).bg(rgba(0x329dff78)));
+            }
+            let (x, y) = layout.caret(edit.head());
+            layer = layer.child(
+                div()
+                    .absolute()
+                    .left(to_px(x) - px(1.))
+                    .top(to_px(y))
+                    .w(px(3.))
+                    .h(to_px(layout.line_height).max(px(4.)))
+                    .bg(rgb(0xffffff))
+                    .border_1()
+                    .border_color(rgb(0x161619)),
+            );
+        } else if let Some(i) = self.selection_index() {
             let mark = &self.scene.marks[i];
             let r = self.scene.object_bounds(mark);
             if !mark.shaped_patch() {
@@ -2662,6 +2724,7 @@ mod tests {
             )),
             crop: Mark {
                 picture: None,
+                style: Default::default(),
                 tool: Tool::Crop,
                 points: vec![(70, 60), (20, 10)],
                 text: String::new(),

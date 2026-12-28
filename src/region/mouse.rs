@@ -195,7 +195,7 @@ impl Selection {
             if self.drag.is_some() {
                 return self.cancel_drag(cx);
             }
-            if self.typing {
+            if self.typing.is_some() {
                 return self.end_text(false, cx);
             }
             if self.patching() {
@@ -389,6 +389,7 @@ mod tests {
     fn remove_shape_ignores_transparent_corners() {
         let mut mark = Mark {
             picture: None,
+            style: Default::default(),
             tool: Tool::Oval,
             points: vec![(0, 0), (80, 80)],
             width: 2,

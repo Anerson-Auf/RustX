@@ -979,6 +979,7 @@ pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
                             color: 0,
                             text: String::new(),
                             picture: None,
+                            style: Default::default(),
                         };
                         let patch = Mark {
                             tool: Tool::Lift(Some(Rect {

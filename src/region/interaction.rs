@@ -43,23 +43,44 @@ fn set_area(mark: &mut Mark, r: Rect) {
     mark.points = vec![(r.x, r.y), (r.x + r.w, r.y + r.h)];
 }
 
-pub(super) fn insert_text(label: &mut String, text: &str) {
-    let mut lines = label.lines().count().max(1) + usize::from(label.ends_with('\n'));
-    for ch in text.chars() {
-        if label.len() + ch.len_utf8() > 1024 {
+pub(super) fn insert_text(
+    label: &mut String,
+    range: std::ops::Range<usize>,
+    text: &str,
+) -> Option<usize> {
+    use unicode_segmentation::UnicodeSegmentation;
+    let remaining = 1024usize.saturating_sub(label.len() - range.len());
+    let mut lines =
+        1 + label[..range.start].matches('\n').count() + label[range.end..].matches('\n').count();
+    let mut inserted = String::new();
+    for cluster in text.graphemes(true) {
+        let value = match cluster {
+            "\r\n" | "\n" | "\r" if lines < 16 => {
+                lines += 1;
+                "\n"
+            }
+            "\r\n" | "\n" | "\r" => break,
+            "\t" => " ",
+            _ if cluster.chars().any(char::is_control) => continue,
+            _ => cluster,
+        };
+        if inserted.len() + value.len() > remaining {
             break;
         }
-        match ch {
-            '\n' if lines < 16 => {
-                lines += 1;
-                label.push(ch)
-            }
-            '\n' => break,
-            '\t' => label.push(' '),
-            _ if !ch.is_control() => label.push(ch),
-            _ => {}
-        }
+        inserted.push_str(value);
     }
+    if inserted.is_empty() && (!text.is_empty() || range.is_empty()) {
+        return None;
+    }
+    let end = range.start + inserted.len();
+    label.replace_range(range, &inserted);
+    // Inserting a joiner or removing a separator can merge adjacent clusters.
+    Some(
+        label
+            .grapheme_indices(true)
+            .find(|(i, _)| *i >= end)
+            .map_or(label.len(), |(i, _)| i),
+    )
 }
 
 impl Selection {
@@ -107,7 +128,7 @@ impl Selection {
             return;
         }
         let factor = if delta > px(0.) { 1.15 } else { 1. / 1.15 };
-        if e.modifiers.shift && !self.typing {
+        if e.modifiers.shift && self.typing.is_none() {
             let p = self.point();
             let limit = self.scene.bounds();
             let Some((index, pic)) =
@@ -184,9 +205,9 @@ mod tests {
     #[test]
     fn paste_limits_are_unicode_safe() {
         let mut text = String::new();
-        insert_text(&mut text, "Захват\r\n✅\0");
+        let end = insert_text(&mut text, 0..0, "Захват\r\n✅\0").unwrap();
         assert_eq!(text, "Захват\n✅");
-        insert_text(&mut text, &"😀".repeat(1500));
+        insert_text(&mut text, end..end, &"😀".repeat(1500)).unwrap();
         assert!(text.len() <= 1024);
     }
 }

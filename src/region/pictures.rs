@@ -115,6 +115,7 @@ fn insert(
     let mark = Mark {
         tool: Tool::Picture,
         picture: Some(Arc::new(pic)),
+        style: Default::default(),
         points: vec![(r.x, r.y), (r.x + r.w, r.y + r.h)],
         width: scene.crop.width,
         color: scene.crop.color,
@@ -138,7 +139,7 @@ impl Selection {
             && self.drag.is_none()
             && !self.asking
             && self.panel.is_none()
-            && !self.typing
+            && self.typing.is_none()
             && self.emoji.is_none()
     }
 
