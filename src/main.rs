@@ -258,6 +258,8 @@ impl Shell {
                 provider.template(&profile)
             } else if let Some(provider) = hosted::Hosted::of(&profile) {
                 provider.template(&profile)
+            } else if let Some(kind) = hosted::storage::kind(&profile) {
+                hosted::storage::template(kind, &profile)
             } else {
                 return;
             }
@@ -360,6 +362,7 @@ impl Shell {
                 && !profile.shared_folder()
                 && cloud::Service::of(&profile).is_none()
                 && hosted::Hosted::of(&profile).is_none()
+                && hosted::storage::kind(&profile).is_none()
             {
                 if profile.supports("img") {
                     cfg.image.get_or_insert(cfg.profiles.len());

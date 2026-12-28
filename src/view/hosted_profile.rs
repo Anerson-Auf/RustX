@@ -4,8 +4,31 @@ use anyhow::{Context, ensure};
 use component::input::{Input, InputState};
 use serde_json::Value;
 
+mod storage;
+use crate::storage::Storage;
+
+#[derive(Clone, Copy)]
+enum Provider {
+    Web(Hosted),
+    Storage(Storage),
+}
+
+impl Provider {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Web(host) => host.name(),
+            Self::Storage(Storage::S3) => "Amazon S3",
+            Self::Storage(Storage::Sftp) => "SFTP",
+            Self::Storage(Storage::Ftp) => "FTP",
+            Self::Storage(Storage::ImplicitTls | Storage::ExplicitTls) => "FTPS",
+            Self::Storage(Storage::SharedFolder) => unreachable!(),
+        }
+    }
+}
+
 pub(crate) struct HostedForm {
-    host: Hosted,
+    provider: Provider,
+    bound: Option<reqwest::Url>,
     options: Profile,
     fields: Vec<(&'static str, Entity<InputState>)>,
     exporting: bool,
@@ -14,7 +37,15 @@ pub(crate) struct HostedForm {
 fn private(key: &str) -> bool {
     matches!(
         key,
-        "APIKey" | "Password" | "SharePassword" | "Token" | "Query" | "ResultQuery"
+        "APIKey"
+            | "Password"
+            | "SharePassword"
+            | "Token"
+            | "Query"
+            | "ResultQuery"
+            | "AccessKeyID"
+            | "SecretAccessKey"
+            | "LinkQuery"
     )
 }
 
@@ -84,17 +115,47 @@ impl HostedForm {
                 }
             }
         }
-        let fields = ["Name", "Server"]
-            .into_iter()
-            .chain(keys.iter().copied())
+        Self::inputs(
+            Provider::Web(host),
+            p,
+            ["Name", "Server"].into_iter().chain(keys.iter().copied()),
+            w,
+            cx,
+        )
+    }
+
+    fn inputs(
+        provider: Provider,
+        mut p: Profile,
+        keys: impl Iterator<Item = &'static str>,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) -> Self {
+        let bound = if matches!(provider, Provider::Storage(_)) {
+            p.endpoint().ok()
+        } else {
+            None
+        };
+        let obj = p.0.as_object_mut().unwrap();
+        let fields = keys
             .map(|key| {
-                let value = match obj.remove(key) {
+                let stored = matches!(provider, Provider::Storage(_)) && storage::access(key);
+                let value = match (!stored).then(|| obj.remove(key)).flatten() {
                     Some(Value::String(s)) if !s.starts_with("$DPAPIEncrypted$") => s,
                     Some(Value::Number(n)) => n.to_string(),
                     _ => String::new(),
                 };
                 let hint = match key {
-                    "Name" => host.name(),
+                    "Name" => provider.name(),
+                    "Host" => "files.example.org",
+                    "Endpoint" => "s3.amazonaws.com",
+                    "Bucket" => "example-bucket",
+                    "Region" => "us-east-1",
+                    "StorageClass" => "STANDARD",
+                    "ObjectPrefix" | "SubFolderPath" => "screens/%y/%mo",
+                    "HostKeySHA256" => "SHA256:…",
+                    "CustomDomain" | "HttpHomePath" => "cdn.example.org",
+                    "LinkQuery" => "path=",
                     "Server" => "https://",
                     "Folder" => "/",
                     "ExpireDays" => tr!("0 for no expiry", "0 — бессрочно"),
@@ -126,7 +187,8 @@ impl HostedForm {
             })
             .collect();
         Self {
-            host,
+            provider,
+            bound,
             options: p,
             fields,
             exporting: false,
@@ -138,6 +200,10 @@ impl HostedForm {
     }
 
     pub(super) fn read(&self, cx: &App) -> anyhow::Result<Profile> {
+        let host = match self.provider {
+            Provider::Storage(store) => return self.read_storage(store, cx),
+            Provider::Web(host) => host,
+        };
         let mut p = self.options.clone();
         for (key, field) in &self.fields {
             let input = field.read(cx).value();
@@ -208,14 +274,14 @@ impl HostedForm {
                     );
                     p.0[*key] = n.into();
                 }
-                "Token" if self.host == Hosted::Hastebin && !self.on("RequireToken") => (),
+                "Token" if host == Hosted::Hastebin && !self.on("RequireToken") => (),
                 "SharePassword" if !self.on("RequirePassword") => (),
-                "Login" | "Password" if self.host == Hosted::Plik && !self.on("IsSecured") => (),
+                "Login" | "Password" if host == Hosted::Plik && !self.on("IsSecured") => (),
                 _ => p.0[*key] = raw.into(),
             }
         }
         p.validate()?;
-        self.host.check_settings(&p)?;
+        host.check_settings(&p)?;
         Ok(p)
     }
 
@@ -282,11 +348,11 @@ impl HostedForm {
             )
     }
 
-    fn sharing(&self, cx: &Cx) -> Div {
+    fn sharing(&self, host: Hosted, cx: &Cx) -> Div {
         let mut options = row().flex_wrap().gap_1();
         options = options.child(self.switch(cx, "Share", tr!("Public link", "Публичная ссылка")));
         if self.on("Share") {
-            if self.host == Hosted::Immich {
+            if host == Hosted::Immich {
                 options = options
                     .child(self.switch(
                         cx,
@@ -297,7 +363,7 @@ impl HostedForm {
             } else {
                 options =
                     options.child(self.switch(cx, "Direct", tr!("Direct link", "Прямая ссылка")));
-                if self.host == Hosted::OwnCloud {
+                if host == Hosted::OwnCloud {
                     options = options
                         .child(self.switch(cx, "Preview", tr!("Image preview", "Превью картинки")))
                         .child(self.switch(
@@ -325,10 +391,9 @@ impl HostedForm {
     }
 
     fn header(&self, cx: &Cx) -> Div {
-        let name = match self.host {
-            Hosted::OwnCloud if self.on("LegacyWebDAV") => "ownCloud",
-            Hosted::OwnCloud => "Nextcloud",
-            _ => self.host.name(),
+        let name = match self.provider {
+            Provider::Web(Hosted::OwnCloud) if !self.on("LegacyWebDAV") => "Nextcloud",
+            other => other.name(),
         };
         row()
             .flex_wrap()
@@ -392,6 +457,10 @@ impl HostedForm {
 
     pub(super) fn panel(&self, cx: &Cx) -> Div {
         use Hosted::*;
+        let host = match self.provider {
+            Provider::Storage(store) => return self.storage_panel(store, cx),
+            Provider::Web(host) => host,
+        };
         let field = |key, label| self.field(key, label);
         let option = |key, label| self.switch(cx, key, label);
         let mut fields = col().flex_shrink_0().gap_3().child(
@@ -402,9 +471,9 @@ impl HostedForm {
         let api = tr!("API key", "API-ключ");
         let token = tr!("Access token", "Токен доступа");
         let folder = tr!("Folder", "Папка");
-        match self.host {
+        match host {
             OwnCloud | Seafile => {
-                if self.host == OwnCloud {
+                if host == OwnCloud {
                     fields = fields.child(
                         row()
                             .child(field("Username", tr!("Username", "Логин")).flex_1())
@@ -430,8 +499,8 @@ impl HostedForm {
                         .w(px(165.)),
                     );
                 }
-                fields = fields.child(location).child(self.sharing(cx));
-                if self.host == OwnCloud {
+                fields = fields.child(location).child(self.sharing(host, cx));
+                if host == OwnCloud {
                     fields = fields.child(
                         row()
                             .flex_wrap()
@@ -452,7 +521,11 @@ impl HostedForm {
                     ));
                 }
             }
-            Immich => fields = fields.child(field("APIKey", api)).child(self.sharing(cx)),
+            Immich => {
+                fields = fields
+                    .child(field("APIKey", api))
+                    .child(self.sharing(host, cx))
+            }
             Plik => {
                 fields = fields
                     .child(
@@ -490,7 +563,7 @@ impl HostedForm {
                     "RequireQuery",
                     tr!("Use URL parameters", "Параметры URL"),
                 ));
-                if self.host == Pomf {
+                if host == Pomf {
                     opts = opts.child(option(
                         "AppendResultQuery",
                         tr!("Publish result parameters", "Включить параметры в ссылку"),
@@ -552,17 +625,37 @@ impl HostedForm {
             }
             Public(_) => unreachable!(),
         }
+        self.with_status(fields, cx)
+    }
+
+    fn with_status(&self, mut fields: Div, cx: &Cx) -> Div {
         let status = match self.read(cx) {
             Ok(p) => {
                 let url = p.host();
-                let warning = self.host.missing_access(&p).is_some()
+                let missing = match self.provider {
+                    Provider::Storage(store) => crate::hosted::storage::warning(store, &p),
+                    Provider::Web(host) => host.missing_access(&p),
+                };
+                let warning = missing.is_some()
+                    || self.on("SetPublicACL")
+                    || self.on("AllowPlainFTP")
                     || self.on("Encrypted")
                     || self.on("ShowMetadata") && self.on("Share");
                 row()
                     .flex_wrap()
                     .child(icon(I::CloudUpload))
                     .child(div().truncate().min_w_0().flex_1().child(url))
-                    .child(muted(p.label()).text_color(rgb(if warning { ORANGE } else { MUTED })))
+                    .child(
+                        muted(match missing {
+                            Some(reason) => reason,
+                            None => p.label(),
+                        })
+                        .text_color(rgb(if warning {
+                            ORANGE
+                        } else {
+                            MUTED
+                        })),
+                    )
             }
             Err(error) => div()
                 .text_color(rgb(ORANGE))
@@ -590,10 +683,14 @@ impl HostedForm {
     #[cfg(feature = "visual-tests")]
     pub(crate) fn exercise(&mut self, w: &mut Window, cx: &mut Cx) {
         use Hosted::*;
+        let host = match self.provider {
+            Provider::Storage(store) => return self.exercise_storage(store, w, cx),
+            Provider::Web(host) => host,
+        };
         for (key, field) in &self.fields {
             let v = match *key {
                 "Name" => continue,
-                "Server" => match self.host {
+                "Server" => match host {
                     Chevereto => "https://images.example.org/api/1/upload",
                     Pomf => "https://files.example.org/upload.php",
                     Plik => "https://send.example.org",
@@ -616,7 +713,7 @@ impl HostedForm {
             field.update(cx, |field, cx| field.set_value(v, w, cx));
         }
         let options = &mut self.options.0;
-        match self.host {
+        match host {
             OwnCloud => {
                 options["Share"] = true.into();
                 options["Direct"] = true.into();
@@ -636,7 +733,7 @@ impl HostedForm {
             }
             Chevereto | Pomf => {
                 options["RequireQuery"] = true.into();
-                if self.host == Pomf {
+                if host == Pomf {
                     options["AppendResultQuery"] = true.into();
                 }
             }
@@ -644,14 +741,14 @@ impl HostedForm {
             Public(_) => unreachable!(),
         }
         let p = self.read(cx).unwrap();
-        assert_eq!(self.host.missing_access(&p), None);
-        let fresh = Self::new(self.host, p.clone(), w, cx);
+        assert_eq!(host.missing_access(&p), None);
+        let fresh = Self::new(host, p.clone(), w, cx);
         assert_eq!(fresh.read(cx).unwrap().0, p.0);
-        let template = self.host.template(&p);
+        let template = host.template(&p);
         assert!(!template.json().contains("demo-secret") && !template.json().contains("=demo"));
-        assert!(self.host.missing_access(&template).is_some());
+        assert!(host.missing_access(&template).is_some());
         template.validate().unwrap();
-        if self.host == Plik {
+        if host == Plik {
             assert_eq!(p.0["TTL"], 1.5);
             assert!(self.on("IsSecured"));
         }

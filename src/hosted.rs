@@ -14,6 +14,7 @@ use std::io::Read;
 mod media;
 mod public;
 mod settings;
+pub(crate) mod storage;
 pub use public::PublicHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

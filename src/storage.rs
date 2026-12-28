@@ -24,6 +24,17 @@ pub enum Storage {
     S3,
 }
 impl Storage {
+    pub(crate) fn check_profile(self, p: &Profile) -> Result<()> {
+        Transfer::plan(self, p, "sample.png", &Local::now())?;
+        if self == Self::Sftp && !p.field("HostKeySHA256").is_empty() {
+            host_key(p)?;
+        }
+        if self == Self::S3 {
+            validate_s3_options(p.field("Region"), p.field("StorageClass"))?;
+        }
+        Ok(())
+    }
+
     pub fn from(p: &Profile) -> Result<Option<Self>> {
         if p.0.get("RequestURL").is_some()
             || crate::shorteners::Shortener::of(p).is_some()
@@ -344,22 +355,13 @@ impl Transfer {
                     .unwrap_or("us-east-1"),
                 r => r,
             };
-            ensure!(
-                region
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
-                tr!("Invalid S3 region", "Неверный регион S3")
-            );
+            let class = p.field("StorageClass");
+            validate_s3_options(region, class)?;
             self.set("aws-sigv4", &format!("aws:amz:{region}:s3"))?;
             if p.0["SetPublicACL"] == true {
                 self.set("header", "x-amz-acl: public-read")?
             }
-            let class = p.field("StorageClass");
             if !class.is_empty() && class != "STANDARD" {
-                ensure!(
-                    class.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'),
-                    tr!("Invalid storage class", "Неверный класс хранения")
-                );
                 self.set("header", &format!("x-amz-storage-class: {class}"))?
             }
             if p.0["SignedPayload"] == true {
@@ -389,20 +391,7 @@ impl Transfer {
         } else {
             self.options.push_str("ftp-create-dirs\n");
             if kind == Storage::Sftp {
-                let key = p.field("HostKeySHA256");
-                let pin = key
-                    .strip_prefix("SHA256:")
-                    .unwrap_or(key)
-                    .trim_end_matches('=');
-                let bytes = STANDARD_NO_PAD
-                    .decode(pin)
-                    .ok()
-                    .filter(|b| b.len() == 32)
-                    .context(tr!(
-                        "Set HostKeySHA256 to the server's verified SSH fingerprint",
-                        "Укажите проверенный SSH-отпечаток в HostKeySHA256"
-                    ))?;
-                self.set("hostpubsha256", &STANDARD.encode(bytes))?;
+                self.set("hostpubsha256", &host_key(p)?)?;
             } else {
                 if kind == Storage::Ftp {
                     ensure!(
@@ -497,6 +486,37 @@ impl Transfer {
         Ok(self.link.into())
     }
 }
+fn validate_s3_options(region: &str, class: &str) -> Result<()> {
+    ensure!(
+        region
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+        tr!("Invalid S3 region", "Неверный регион S3")
+    );
+    ensure!(
+        class.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'),
+        tr!("Invalid storage class", "Неверный класс хранения")
+    );
+    Ok(())
+}
+
+fn host_key(p: &Profile) -> Result<String> {
+    let key = p.field("HostKeySHA256");
+    let pin = key
+        .strip_prefix("SHA256:")
+        .unwrap_or(key)
+        .trim_end_matches('=');
+    let bytes = STANDARD_NO_PAD
+        .decode(pin)
+        .ok()
+        .filter(|b| b.len() == 32)
+        .context(tr!(
+            "Set HostKeySHA256 to the server's verified SSH fingerprint",
+            "Укажите проверенный SSH-отпечаток в HostKeySHA256"
+        ))?;
+    Ok(STANDARD.encode(bytes))
+}
+
 pub fn send(kind: Storage, p: &Profile, source: Source<'_>) -> Result<String> {
     if kind == Storage::SharedFolder {
         return folder::send(p, source);

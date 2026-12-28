@@ -27,6 +27,10 @@ impl ProfileFields {
             Self::Cloud(super::cloud_profile::CloudForm::new(
                 service, profile, w, cx,
             ))
+        } else if let Some(kind) = crate::hosted::storage::kind(&profile) {
+            Self::Hosted(super::hosted_profile::HostedForm::storage(
+                kind, profile, w, cx,
+            ))
         } else {
             let json = profile.json();
             Self::Json(cx.new(|cx| TextareaState::new(w, cx).rows(10).default_value(json)))
