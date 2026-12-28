@@ -90,7 +90,7 @@ struct Shell {
     error: bool,
     busy: bool,
     last: Option<region::Remembered>,
-    sources: Option<Vec<native::CaptureSource>>,
+    sources: Option<(Vec<native::CaptureSource>, Arc<Config>)>,
     recording: Option<recording::Controls>,
     countdown: Option<async_channel::Sender<bool>>,
     series: Option<Arc<std::sync::atomic::AtomicBool>>,
@@ -106,7 +106,6 @@ struct Shell {
     editing: Option<usize>,
     new_binding: Option<&'static str>,
     job_group: Option<usize>,
-    source_plan: Option<Arc<Config>>,
     workflow_key: Option<usize>,
     edit_route: Option<usize>,
     history_filter: history::Filter,
@@ -775,7 +774,20 @@ impl Shell {
         .detach()
     }
     fn finish_frame(&mut self, out: post::FrameResult, plan: Arc<Config>, cx: &mut Cx) {
+        self.finish_frame_at(out, plan, None, cx)
+    }
+    fn finish_frame_at(
+        &mut self,
+        out: post::FrameResult,
+        plan: Arc<Config>,
+        location: Option<native::Rect>,
+        cx: &mut Cx,
+    ) {
         use post::FrameResult;
+        let pin = |image, cx: &mut Cx| match location {
+            Some(rect) => region::pin(image, rect, plan.pin_options, cx),
+            None => region::center_pin(image, plan.pin_options, cx),
+        };
         match out {
             FrameResult::Saved(path) => self.add(path, plan, false, false, cx),
             FrameResult::SaveAs(frame) => self.save_as(
@@ -794,8 +806,13 @@ impl Shell {
                     cx,
                 )
             }
+            FrameResult::PinAndCopy(image, item) => {
+                cx.write_to_clipboard(item);
+                pin(image, cx);
+                self.message(tr!("Pinned and copied", "Закреплено и скопировано"), cx)
+            }
             FrameResult::Pin(image) => {
-                region::center_pin(image, plan.pin_options, cx);
+                pin(image, cx);
                 self.message(
                     tr!(
                         "Pinned without saving a file",
@@ -806,8 +823,8 @@ impl Shell {
             }
         }
     }
-    fn choose_source(&mut self, cx: &mut Cx) {
-        self.sources = Some(native::sources(self.window));
+    fn choose_source(&mut self, plan: Arc<Config>, cx: &mut Cx) {
+        self.sources = Some((native::sources(self.window), plan));
         self.page = Page::Capture;
         self.message(
             tr!(
@@ -821,13 +838,22 @@ impl Shell {
         if self.busy {
             return;
         }
-        self.sources = None;
+        let plan = self
+            .sources
+            .take()
+            .map(|(_, plan)| plan)
+            .unwrap_or_else(|| self.config.snapshot(None));
+        self.capture_target(source, plan, false, cx)
+    }
+    fn capture_target(
+        &mut self,
+        source: native::CaptureSource,
+        plan: Arc<Config>,
+        require_title: bool,
+        cx: &mut Cx,
+    ) {
         let id = self.window;
         let restore = native::hide(id);
-        let plan = self
-            .source_plan
-            .take()
-            .unwrap_or_else(|| self.config.snapshot(None));
         let cfg = plan.clone();
         let initial = source.activate();
         self.run(
@@ -836,9 +862,15 @@ impl Shell {
             move || {
                 let result = (|| {
                     initial?;
-                    std::thread::sleep(Duration::from_millis(170 + cfg.delay as u64 * 1000));
+                    media::wait_for_capture(cfg.delay.millis());
                     let r = source.current()?;
+                    if require_title {
+                        source.check_title()?;
+                    }
                     let frame = native::grab(r, cfg.cursor)?;
+                    if require_title {
+                        source.check_title()?;
+                    }
                     anyhow::ensure!(
                         source.current()? == r,
                         tr!(
@@ -1222,9 +1254,15 @@ impl Shell {
                 return;
             }
             "WindowMenu" => {
-                self.source_plan = Some(plan);
+                if let Some(title) = binding.and_then(|b| b.workflow.window_title.as_deref()) {
+                    self.sources = None;
+                    return match native::CaptureSource::named(native::sources(self.window), title) {
+                        Ok(source) => self.capture_target(source, plan, true, cx),
+                        Err(error) => self.fail(error, cx),
+                    };
+                }
                 native::show(self.window);
-                return self.choose_source(cx);
+                return self.choose_source(plan, cx);
             }
             "RectangleTransparent" => return self.live_capture(plan, cx),
             "QRCode" => return self.qr(cx),
@@ -1261,7 +1299,17 @@ impl Shell {
                         return;
                     }
                 },
-                jobs::Area::Fixed => match plan.region {
+                jobs::Area::Fixed => match &plan.region {
+                    Some(area) if area.shaped() => {
+                        self.fail(
+                            tr!(
+                                "Save a rectangular region for recording",
+                                "Для записи сохраните прямоугольную область"
+                            ),
+                            cx,
+                        );
+                        return;
+                    }
                     Some(area) => review = Some(region::Input::Preset(area.rect)),
                     None => {
                         self.fail(
@@ -1278,12 +1326,12 @@ impl Shell {
         }
         let target = match job {
             "LastRegion" | "CustomRegion" => match if job == "LastRegion" {
-                self.last
+                &self.last
             } else {
-                plan.region
+                &plan.region
             } {
                 Some(saved) => {
-                    review = saved.review_input(plan.cursor, plan.delay);
+                    review = saved.review_input(plan.cursor, plan.delay.millis());
                     Some(saved.rect)
                 }
                 None => {
@@ -1320,10 +1368,10 @@ impl Shell {
                 action,
                 plan.quick && !plan.review && review.is_none(),
                 plan.cursor,
-                if video { 0 } else { plan.delay },
+                if video { 0 } else { plan.delay.millis() },
                 review,
                 region::EditorOptions {
-                    last: self.last,
+                    last: self.last.clone(),
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
                     guides: plan.guides,
@@ -1367,7 +1415,7 @@ impl Shell {
             tr!("Capturing screen…", "Снимаю экран…"),
             cx,
             move || {
-                let result = media::capture_frame(target, cfg.cursor, cfg.delay)
+                let result = media::capture_frame(target, cfg.cursor, cfg.delay.millis())
                     .and_then(|frame| post::finish_frame(frame, &cfg));
                 if restore {
                     native::show(id)
@@ -1385,7 +1433,7 @@ impl Shell {
         cx: &mut Cx,
     ) {
         use region::Finish::*;
-        let remembered = choice.remembered();
+        let remembered = region::Remembered::live(choice.rect);
         let region::Choice {
             scene,
             rect,
@@ -1477,17 +1525,8 @@ impl Shell {
             Pin => self.run(
                 tr!("Pinning…", "Закрепляю фрагмент…"),
                 cx,
-                move || Ok(editor::render(scene.flatten())),
-                move |s, img, cx| {
-                    region::pin(img, rect, plan.pin_options, cx);
-                    s.message(
-                        tr!(
-                            "Pinned · right-click to close",
-                            "Фрагмент закреплён · ПКМ закрывает"
-                        ),
-                        cx,
-                    )
-                },
+                move || post::pin_frame(scene.flatten(), &cfg),
+                move |s, result, cx| s.finish_frame_at(result, plan, Some(rect), cx),
             ),
             Copy => self.run(
                 tr!("Copying…", "Копирую…"),
@@ -1946,7 +1985,6 @@ fn main() {
                         editing: None,
                         new_binding: None,
                         job_group: None,
-                        source_plan: None,
                         workflow_key: None,
                         edit_route: None,
                         history_filter: history::Filter::All,

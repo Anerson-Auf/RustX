@@ -1,4 +1,6 @@
 mod choices;
+mod saved;
+pub use saved::Remembered;
 mod effects_panel;
 mod emoji;
 mod guides;
@@ -72,39 +74,6 @@ pub struct Choice {
     pub scene: Scene,
     pub rect: Rect,
     pub action: Finish,
-}
-#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
-pub struct Remembered {
-    #[serde(flatten)]
-    pub rect: Rect,
-    #[serde(default)]
-    review: bool,
-}
-impl Choice {
-    pub fn remembered(&self) -> Remembered {
-        Remembered {
-            rect: self.rect,
-            review: !self.scene.plain(),
-        }
-    }
-}
-impl Remembered {
-    pub(crate) fn live(rect: Rect) -> Self {
-        Self {
-            rect,
-            review: false,
-        }
-    }
-    pub fn imported(rect: Rect) -> Self {
-        Self { rect, review: true }
-    }
-    pub fn review_input(self, cursor: bool, delay: u32) -> Option<Input> {
-        self.review.then_some(Input::Review {
-            rect: self.rect,
-            cursor,
-            delay,
-        })
-    }
 }
 enum Drag {
     Pan(Pt, Pt),
@@ -236,9 +205,9 @@ pub enum Input {
     Effects(std::path::PathBuf, bool),
     Clipboard(Vec<u8>),
     Review {
-        rect: Rect,
+        saved: Remembered,
         cursor: bool,
-        delay: u32,
+        delay_ms: u32,
     },
 }
 impl Input {
@@ -270,11 +239,11 @@ impl Input {
             Self::Frame(frame) => image::DynamicImage::ImageRgb8(frame),
             Self::Viewed(frame) => return crate::inspector::rgba(&frame),
             Self::Review {
-                rect,
+                saved,
                 cursor,
-                delay,
+                delay_ms,
             } => {
-                let frame = crate::media::capture_frame(Some(rect), cursor, delay)?;
+                let frame = crate::media::capture_frame(Some(saved.rect), cursor, delay_ms)?;
                 image::DynamicImage::ImageRgb8(frame)
             }
             Self::File(path) | Self::Effects(path, _) => {
@@ -329,7 +298,7 @@ pub fn select(
     default: Finish,
     quick: bool,
     cursor: bool,
-    delay: u32,
+    delay_ms: u32,
     input: Option<Input>,
     options: EditorOptions,
 ) -> Task<anyhow::Result<Option<Choice>>> {
@@ -350,23 +319,28 @@ pub fn select(
         None
     };
     let review = match &input {
-        Some(Input::Review { rect, .. }) => Some(*rect),
+        Some(Input::Review { saved, .. }) => Some(saved.rect),
         _ => None,
     };
     let capture = cx.background_spawn(async move {
+        let layout = match &input {
+            Some(Input::Review { saved, .. }) => saved.layout((0, 0))?,
+            _ => None,
+        };
         if let Some(rect) = preset {
             rect.validate()?
         }
         if let Some(Input::Viewed(frame)) = input {
-            return Ok((frame, targets::Targets::default()));
+            return Ok((frame, targets::Targets::default(), None));
         }
         if let Some(input) = input {
             return Ok::<_, anyhow::Error>((
                 editor::render(input.decode()?),
                 targets::Targets::default(),
+                layout,
             ));
         }
-        std::thread::sleep(std::time::Duration::from_millis(170 + delay as u64 * 1000));
+        crate::media::wait_for_capture(delay_ms);
         let targets = if options.windows
             && preset.is_none()
             && !matches!(default, Finish::Measure | Finish::Pick)
@@ -379,10 +353,15 @@ pub fn select(
         Ok((
             editor::render(image::DynamicImage::ImageRgb8(frame).into_rgba8()),
             targets,
+            None,
         ))
     });
     cx.spawn(async move |cx| {
-        let (frame,targets) = capture.await?;
+        let (frame,targets,layout) = capture.await?;
+        if let Some(rect) = review {
+            anyhow::ensure!(rect.w == frame.size(0).width.0 && rect.h == frame.size(0).height.0,
+                tr!("Screen size changed. Select the region again.", "Размер экрана изменился. Выделите область заново."));
+        }
         let d = if file { m } else { d };
         let pixels = Rect {
             w: frame.size(0).width.0,
@@ -483,6 +462,10 @@ pub fn select(
                             layer_clipboard:None,clear_pending:false,
                             asking:file && default==Finish::Choose && effects.is_none() && !options.effects,
                         };
+                        if let Some(layout)=layout{
+                            layout.apply(&mut selection.scene);
+                            selection.refresh(cx);
+                        }
                         if let Some(decorate)=effects{selection.open_panel(decorate,cx)}
                         else if options.effects && file && review.is_none(){selection.open_panel(false,cx)}
                         selection
@@ -657,6 +640,15 @@ pub fn select(
                     }
                     assert_eq!(s.scene.regions().count(),1);
                     assert_eq!(s.scene.bounds(),Rect{x:20,y:30,w:100,h:30});
+                    s.scene.crop.tool=Tool::Oval;
+                    let choice=Choice{scene:s.scene.clone(),rect:s.scene.bounds(),action:Finish::Copy};
+                    let saved=choice.remembered();
+                    s.last=Some(serde_json::from_value(serde_json::to_value(saved).unwrap()).unwrap());
+                    s.set_area(highlighted,true,cx);
+                    s.mouse_action(back,w,cx);
+                    assert!(s.active && s.done.is_empty() && s.scene.crop.tool==Tool::Oval);
+                    assert_eq!(s.scene.flatten(),choice.scene.flatten());
+                    s.last=None;
                     assert!(s.remove_shape((22,40),cx));
                     assert_eq!(s.scene.bounds(),Rect{x:80,y:30,w:40,h:30});
                     assert!(!s.remove_shape((22,40),cx));
@@ -1205,7 +1197,6 @@ impl Selection {
         }
         let r = self.scene.crop.bounds();
         let radius = (9. / self.layout().0).round().max(1.) as i32;
-        let inside = |r: Rect| p.0 >= r.x && p.1 >= r.y && p.0 <= r.x + r.w && p.1 <= r.y + r.h;
         if self.tool == Tool::Pick {
             let Some(value) = self.sample(p) else { return };
             self.color = value;
@@ -1226,7 +1217,8 @@ impl Selection {
             if self.select_object(p, radius, e, cx) {
                 return;
             }
-            if e.click_count == 2 && inside(r) {
+            let inside_crop = mouse::inside(&self.scene.crop, p);
+            if e.click_count == 2 && inside_crop {
                 if self.auto_panel {
                     self.open_panel(false, cx)
                 } else {
@@ -1248,7 +1240,7 @@ impl Selection {
                     return;
                 }
             }
-            if inside(r) {
+            if inside_crop {
                 self.drag = Some(Drag::Move(p, self.scene.crop.clone(), None));
                 return;
             }
@@ -2719,13 +2711,13 @@ mod tests {
         choice.scene.crop.tool = Tool::Oval;
         let mut last = None;
         crate::selection_finished(&mut last, Some(&choice), false, || panic!(), || panic!());
-        let previous = last.unwrap();
+        let previous = last.clone();
         let mut shown = false;
         crate::selection_finished(&mut last, None, true, || shown = true, || panic!());
         assert!(shown);
-        assert_eq!(last, Some(previous));
+        assert_eq!(last, previous);
         crate::selection_finished(&mut last, None, false, || panic!(), || panic!());
-        assert_eq!(last, Some(previous));
+        assert_eq!(last, previous);
 
         choice.scene.crop.tool = Tool::Crop;
         choice.rect.x = 0;
@@ -2740,7 +2732,7 @@ mod tests {
                 || minimized = true,
             );
             assert!(minimized);
-            assert_eq!(last, Some(previous));
+            assert_eq!(last, previous);
         }
     }
 
@@ -2758,7 +2750,7 @@ mod tests {
             action: Finish::Save,
         };
         let plain = choice.remembered();
-        assert!(plain.review_input(true, 3).is_none());
+        assert!(plain.review_input(true, 750).is_none());
         let old: Remembered = serde_json::from_value(serde_json::to_value(rect).unwrap()).unwrap();
         assert_eq!(plain, old);
 
@@ -2774,15 +2766,14 @@ mod tests {
                 });
             }
             let last = choice.remembered();
-            let json = serde_json::to_value(last).unwrap();
-            assert_eq!(
-                json,
-                serde_json::json!({"x":-180, "y":120, "w":50, "h":50, "review":true})
-            );
+            let json = serde_json::to_value(&last).unwrap();
+            assert_eq!(json.get("contours").is_some(), tool.selects());
+            assert!(!json.to_string().contains("do not persist"));
+            assert_eq!(json["review"], true);
             let saved = serde_json::from_value::<Remembered>(json).unwrap();
             for selection in [last, saved] {
-                assert!(matches!(selection.review_input(true, 3),
-                    Some(Input::Review { rect: r, cursor: true, delay: 3 }) if r == rect));
+                assert!(matches!(selection.review_input(true, 750),
+                    Some(Input::Review { saved, cursor: true, delay_ms: 750 }) if saved.rect == rect));
             }
         }
     }

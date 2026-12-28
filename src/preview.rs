@@ -142,7 +142,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     }
                 }
                 if name=="targets"{
-                    s.sources=Some(vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}]);
+                    s.sources=Some((vec![native::CaptureSource::Display(Rect{x:0,y:0,w:1920,h:1080}), native::CaptureSource::Window{handle:0,pid:0,title:"Example window · ".repeat(18)}],s.config.snapshot(None)));
                 }
                 s.new_server=name=="providers";
                 if matches!(name,"imgfish"|"transfer-sh"|"vgy"|"uguu") {

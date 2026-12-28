@@ -1,3 +1,4 @@
+mod actions;
 mod destinations;
 use crate::cloud::Service;
 use crate::hosted::{Hosted, PublicHost};
@@ -325,7 +326,7 @@ pub struct Config {
     pub region: Option<crate::region::Remembered>,
     pub format: String,
     pub quality: u8,
-    pub delay: u32,
+    pub delay: crate::workflow::CaptureDelay,
     pub cursor: bool,
     pub record_cursor: Option<bool>,
     pub record_highlight: bool,
@@ -389,7 +390,7 @@ impl Default for Config {
             folder: dirs::picture_dir().unwrap_or_else(root).join("RustX"),
             format: "PNG".into(),
             quality: 90,
-            delay: 0,
+            delay: Default::default(),
             cursor: false,
             record_cursor: None,
             record_highlight: false,
@@ -693,10 +694,11 @@ impl Config {
             !docs.is_empty(),
             tr!("No ShareX files found", "Файлы ShareX не найдены")
         );
+        let mut skipped = 0;
         for doc in &mut docs {
             destinations::normalize(doc);
+            actions::normalize(doc, &mut skipped);
         }
-        let mut skipped = 0;
         let mut unavailable = 0;
         let mut blank_urls = 0;
         let mut invalid_profiles = 0;
@@ -1043,6 +1045,21 @@ impl Config {
                             routes
                         });
                     let mut workflow = Workflow::import(t, false, &mut skipped);
+                    if t["Job"] == "CustomWindow" {
+                        let source = if t["UseDefaultCaptureSettings"] == false {
+                            t
+                        } else {
+                            defaults
+                        };
+                        workflow.window_title = source["CaptureSettings"]["CaptureCustomWindow"]
+                            .as_str()
+                            .filter(|s| {
+                                !s.trim().is_empty()
+                                    && s.encode_utf16().count() < 511
+                                    && !s.chars().any(char::is_control)
+                            })
+                            .map(str::to_owned);
+                    }
                     if t["WatchFolderList"].is_array() {
                         let single =
                             routes.and_then(|[a, b, c]| if a == b && b == c { a } else { None });
@@ -1329,6 +1346,23 @@ mod tests {
                 "{action}"
             );
         }
+    }
+    #[test]
+    fn custom_window_import_resolves_title_for_each_binding() {
+        let prefs =
+            json!({"DefaultTaskSettings":{"CaptureSettings":{"CaptureCustomWindow":"Default"}}});
+        let hot = json!({"Hotkeys":[
+            {"HotkeyInfo":{"Hotkey":"F4"},"TaskSettings":{"Job":"CustomWindow"}},
+            {"HotkeyInfo":{"Hotkey":"F5"},"TaskSettings":{"Job":"CustomWindow","UseDefaultCaptureSettings":false,"CaptureSettings":{"CaptureCustomWindow":"Урок"}}},
+            {"HotkeyInfo":{"Hotkey":"F6"},"TaskSettings":{"Job":"CustomWindow","UseDefaultCaptureSettings":false}}
+        ]});
+        let (cfg, _) = Config::default().merge(vec![hot, prefs]).unwrap();
+        let titles: Vec<_> = cfg
+            .keys
+            .iter()
+            .map(|k| k.workflow.window_title.as_deref())
+            .collect();
+        assert_eq!(titles, [Some("Default"), Some("Урок"), None]);
     }
     #[test]
     fn photo_editor_imports_as_a_standalone_tool() {
@@ -1680,7 +1714,7 @@ mod tests {
             assert_eq!(key.workflow.upload, Some(false));
         }
         let cfg = cfg.snapshot(Some(&cfg.keys[3]));
-        assert_eq!(cfg.region.unwrap().rect.w, 200);
+        assert_eq!(cfg.region.as_ref().unwrap().rect.w, 200);
         assert_eq!(cfg.gif_fps, 17);
     }
     #[test]
@@ -1833,7 +1867,7 @@ mod tests {
         assert_eq!(cfg.keys[0].job, "RectangleTransparent");
         let plan = cfg.snapshot(Some(&cfg.keys[0]));
         assert!(plan.cursor && !cfg.cursor);
-        assert_eq!(plan.delay, 2);
+        assert_eq!(plan.delay.millis(), 2000);
         assert!(plan.guides.lines() && plan.guides.monitor_only == Some(true));
         assert!(plan.output == Output::Copy);
     }
@@ -2109,7 +2143,7 @@ mod tests {
             .merge(vec![defaults, json!({"Hotkeys":hotkeys})])
             .unwrap();
         let cfg: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
-        assert_eq!((cfg.delay, cfg.record_delay_ms), (8, 2375));
+        assert_eq!((cfg.delay.millis(), cfg.record_delay_ms), (8000, 2375));
         for (i, expected) in [2375, 0, 500, 60_000].into_iter().enumerate() {
             let plan = cfg.snapshot(Some(&cfg.keys[i]));
             assert_eq!(plan.record_delay_ms, expected);

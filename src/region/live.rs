@@ -558,11 +558,18 @@ impl Shell {
                         let result = (|| {
                             // Wait until Windows has removed the transparent selection surface.
                             std::thread::sleep(Duration::from_millis(50));
-                            for _ in 0..cfg.delay.min(60) * 20 {
+                            let deadline = std::time::Instant::now()
+                                + Duration::from_millis(cfg.delay.millis().into());
+                            loop {
+                                let remaining =
+                                    deadline.saturating_duration_since(std::time::Instant::now());
+                                if remaining.is_zero() {
+                                    break;
+                                }
                                 if native::escape() {
                                     return Ok(None);
                                 }
-                                std::thread::sleep(Duration::from_millis(50));
+                                std::thread::sleep(remaining.min(Duration::from_millis(50)));
                             }
                             rect.validate()?;
                             let image = native::grab(rect, cfg.cursor)?;
@@ -576,12 +583,7 @@ impl Shell {
                     move |s, result, cx| {
                         if let Some(frame) = result {
                             s.last = Some(last);
-                            if let post::FrameResult::Pin(image) = frame {
-                                super::pin(image, rect, plan.pin_options, cx);
-                                s.message(tr!("Pinned", "Закреплено"), cx)
-                            } else {
-                                s.finish_frame(frame, plan, cx)
-                            }
+                            s.finish_frame_at(frame, plan, Some(rect), cx)
                         } else {
                             s.message(tr!("Capture cancelled", "Снимок отменён"), cx)
                         }

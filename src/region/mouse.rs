@@ -215,6 +215,7 @@ impl Selection {
             Click::CaptureLastRegion => {
                 let Some((saved, area)) = self
                     .last
+                    .as_ref()
                     .and_then(|r| last_area(self.desktop, r.rect).map(|area| (r, area)))
                 else {
                     self.hint = tr!(
@@ -225,9 +226,22 @@ impl Selection {
                     cx.notify();
                     return;
                 };
+                let review = saved.needs_review();
+                let layout = match saved.layout((area.x, area.y)) {
+                    Ok(layout) => layout,
+                    Err(error) => {
+                        self.hint = error.to_string();
+                        cx.notify();
+                        return;
+                    }
+                };
                 self.set_area(area, true, cx);
+                if let Some(layout) = layout {
+                    layout.apply(&mut self.scene);
+                    self.refresh(cx);
+                }
                 self.viewport = None;
-                if saved.review {
+                if review {
                     self.hint = tr!(
                         "Check the region and reapply masks · Enter to continue",
                         "Проверьте область и восстановите маски · Enter для продолжения"

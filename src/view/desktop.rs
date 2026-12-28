@@ -295,7 +295,7 @@ impl WindowPanel {
                                     return;
                                 }
                                 if let Some(info) = s.window_panel.take().and_then(|p| p.detail) {
-                                    s.source_plan = None;
+                                    s.sources = None;
                                     s.capture_source(info.id.source(info.title), cx);
                                 }
                             },

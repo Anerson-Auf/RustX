@@ -81,6 +81,27 @@ impl Shell {
             )
             .child(muted(key.keys.replace(", ", " + ")).max_w(px(155.)));
         let mut body = col().gap_1();
+        if key.job == "WindowMenu"
+            && let Some(title) = flow.window_title.as_ref()
+        {
+            body = body.child(
+                line()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .truncate()
+                            .child(tr_format!("Window · {title}", "Окно · {title}")),
+                    )
+                    .child(btn(
+                        cx,
+                        "clear-target-title",
+                        tr!("Ask each time", "Выбирать вручную"),
+                        I::List,
+                        move |s, cx| s.change_flow(i, cx, |f| f.window_title = None),
+                    )),
+            );
+        }
         if !flow.name.is_empty() {
             body = body.child(
                 div()
@@ -193,6 +214,7 @@ impl Shell {
                     Some(Output::Choose),
                     Some(Output::Copy),
                     Some(Output::Pin),
+                    Some(Output::PinAndCopy),
                     Some(Output::Ocr),
                     Some(Output::Qr),
                 ]
@@ -261,13 +283,26 @@ impl Shell {
                     tr!("Click highlights", "Подсветка кликов")
                 );
             } else {
-                numbers!(
-                    delay,
-                    tr!("Delay", "Задержка"),
-                    [0, 2, 5, 10],
-                    1,
-                    tr!(" s", " с")
-                );
+                let presets = crate::workflow::CaptureDelay::presets();
+                let imported = flow.delay.filter(|d| !presets.contains(d));
+                let mut delays = row().gap_1().flex_wrap();
+                for (id, value) in std::iter::once(None)
+                    .chain(presets.into_iter().chain(imported).map(Some))
+                    .enumerate()
+                {
+                    let label = value.map_or_else(
+                        || common.to_owned(),
+                        |d| tr_format!("{} s", "{} с", d.seconds()),
+                    );
+                    delays = delays.child(chip(
+                        cx,
+                        ("flow-delay", id),
+                        label,
+                        flow.delay == value,
+                        move |s, cx| s.change_flow(i, cx, |f| f.delay = value),
+                    ));
+                }
+                body = body.child(choices(tr!("Delay", "Задержка"), delays));
                 toggle_flow!(cursor, tr!("Show cursor", "Показывать курсор"));
             }
             if key.job == "RectangleTransparent" {
@@ -315,7 +350,7 @@ impl Shell {
         }
         if key.job == "CustomRegion" || recorder.is_some_and(|r| r.area == crate::jobs::Area::Fixed)
         {
-            if let Some(saved) = applied.region {
+            if let Some(saved) = &applied.region {
                 let r = saved.rect;
                 body = body.child(muted(format!("{} × {} px  ·  {}, {}", r.w, r.h, r.x, r.y)));
             }
@@ -326,13 +361,17 @@ impl Shell {
                 flow.region.is_none(),
                 move |s, cx| s.change_flow(i, cx, |f| f.region = None),
             ));
-            if let Some(last) = self.last {
+            if let Some(last) = self
+                .last
+                .clone()
+                .filter(|last| key.job == "CustomRegion" || !last.shaped())
+            {
                 areas = areas.child(btn(
                     cx,
                     "assign-area",
                     tr!("Last selection", "Из выделения"),
                     I::Crop,
-                    move |s, cx| s.change_flow(i, cx, |f| f.region = Some(last)),
+                    move |s, cx| s.change_flow(i, cx, |f| f.region = Some(last.clone())),
                 ));
             }
             body = body.child(choices(tr!("Area", "Область"), areas))

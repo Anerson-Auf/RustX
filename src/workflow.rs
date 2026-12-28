@@ -17,6 +17,7 @@ pub enum Output {
     Choose,
     Copy,
     Pin,
+    PinAndCopy,
     Ocr,
     Qr,
 }
@@ -30,7 +31,7 @@ impl Output {
             Self::SaveAs => Finish::SaveAs,
             Self::Choose => Finish::Choose,
             Self::Copy => Finish::Copy,
-            Self::Pin => Finish::Pin,
+            Self::Pin | Self::PinAndCopy => Finish::Pin,
             Self::Ocr => Finish::Ocr,
             Self::Qr => Finish::ScanQr,
         }
@@ -42,8 +43,45 @@ impl Output {
             Self::Choose => tr!("Ask each time", "Спрашивать"),
             Self::Copy => tr!("Copy only", "Только в буфер"),
             Self::Pin => tr!("Pin only", "Закрепить"),
+            Self::PinAndCopy => tr!("Pin and copy", "Закрепить и скопировать"),
             Self::Ocr => tr!("Copy text", "Распознать текст"),
             Self::Qr => tr!("Read QR", "Прочитать QR"),
+        }
+    }
+}
+
+// RustX profiles and ShareX imports store seconds. Keep integer milliseconds
+// internally so fractional settings survive every capture path.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(from = "f64")]
+pub struct CaptureDelay(u32);
+
+impl From<f64> for CaptureDelay {
+    fn from(seconds: f64) -> Self {
+        Self((seconds.clamp(0., 60.) * 1000.).round() as u32)
+    }
+}
+
+impl CaptureDelay {
+    pub fn millis(self) -> u32 {
+        self.0
+    }
+
+    pub fn seconds(self) -> f64 {
+        f64::from(self.0) / 1000.
+    }
+
+    pub fn presets() -> [Self; 4] {
+        [Self(0), Self(2000), Self(5000), Self(10_000)]
+    }
+}
+
+impl Serialize for CaptureDelay {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.is_multiple_of(1000) {
+            serializer.serialize_u32(self.0 / 1000)
+        } else {
+            serializer.serialize_f64(self.seconds())
         }
     }
 }
@@ -52,13 +90,15 @@ impl Output {
 #[serde(default)]
 pub struct Workflow {
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
     pub work_area: Option<bool>,
     pub close_after_frame: Option<bool>,
     pub folder: Option<PathBuf>,
     pub image_format: Option<String>,
     pub quality: Option<u8>,
     pub region: Option<Remembered>,
-    pub delay: Option<u32>,
+    pub delay: Option<CaptureDelay>,
     pub cursor: Option<bool>,
     pub record_cursor: Option<bool>,
     pub record_highlight: Option<bool>,
@@ -229,9 +269,7 @@ impl Workflow {
                     *skipped += 1;
                 }
             }
-            flow.delay = c["ScreenshotDelay"]
-                .as_f64()
-                .map(|n| n.clamp(0., 60.) as u32);
+            flow.delay = c["ScreenshotDelay"].as_f64().map(CaptureDelay::from);
             flow.video_fps = c["ScreenRecordFPS"].as_u64().map(|v| v.clamp(1, 60) as u8);
             flow.encoding = crate::recording::Encoding::from_sharex(&c["FFmpegOptions"]);
             flow.record_delay_ms = c["ScreenRecordStartDelayEnabled"].as_bool().map(|enabled| {
@@ -310,6 +348,8 @@ impl Workflow {
                     Output::SaveAs
                 } else if save {
                     Output::Save
+                } else if tasks.pin && copy && tasks.clipboard == Clipboard::Image {
+                    Output::PinAndCopy
                 } else if tasks.pin {
                     Output::Pin
                 } else if copy {
@@ -437,7 +477,7 @@ impl Workflow {
             cfg.format.clone_from(format)
         }
         if self.region.is_some() {
-            cfg.region = self.region
+            cfg.region = self.region.clone()
         }
         cfg.auto &= self.upload.unwrap_or(true);
         if let Some(v) = self.clipboard {
@@ -536,7 +576,7 @@ impl Config {
             folder: self.folder.clone(),
             format: self.format.clone(),
             quality: self.quality,
-            region: self.region,
+            region: self.region.clone(),
             cursor: self.cursor,
             record_cursor: self.record_cursor,
             record_highlight: self.record_highlight,
@@ -626,6 +666,46 @@ mod tests {
     use crate::config::{Entry, Profile};
     use serde_json::json;
     #[test]
+    fn screenshot_delay_preserves_legacy_seconds_and_fractional_shortcuts() {
+        let mut cfg: Config = serde_json::from_value(json!({"delay": 2})).unwrap();
+        assert_eq!(cfg.delay.millis(), 2000);
+        assert_eq!(serde_json::to_value(cfg.delay).unwrap(), json!(2));
+        let mut skipped = 0;
+        let mut task = json!({
+            "UseDefaultCaptureSettings": true,
+            "CaptureSettings": {"ScreenshotDelay": 0.75}
+        });
+        Workflow::import(&task, false, &mut skipped).apply(&mut cfg);
+        assert_eq!(cfg.delay.millis(), 2000);
+        task["UseDefaultCaptureSettings"] = false.into();
+        let flow = Workflow::import(&task, false, &mut skipped);
+        let restored: Workflow =
+            serde_json::from_value(serde_json::to_value(flow).unwrap()).unwrap();
+        restored.apply(&mut cfg);
+        assert_eq!(cfg.delay.millis(), 750);
+        assert_eq!(serde_json::to_value(cfg.delay).unwrap(), json!(0.75));
+        assert_eq!(skipped, 0);
+    }
+
+    #[test]
+    fn screenshot_delay_rounds_once_to_milliseconds_and_stays_bounded() {
+        for (seconds, ms) in [
+            (-1., 0),
+            (0., 0),
+            (0.001, 1),
+            (2.3756, 2376),
+            (60., 60_000),
+            (61., 60_000),
+        ] {
+            let delay = CaptureDelay::from(seconds);
+            assert_eq!(delay.millis(), ms);
+            let restored: CaptureDelay =
+                serde_json::from_value(serde_json::to_value(delay).unwrap()).unwrap();
+            assert_eq!(restored, delay);
+        }
+    }
+
+    #[test]
     fn old_bindings_inherit_changes_and_do_not_copy_secrets() {
         let mut cfg:Config=serde_json::from_value(json!({"keys":[{"keys":"Alt, F6","job":"PrintScreen","profile":null}],"format":"JPEG","profiles":[{"RequestURL":"https://example.org/"}],"image":0})).unwrap();
         cfg.history.push(Entry {
@@ -664,9 +744,18 @@ mod tests {
         assert!(!cfg.auto && !cfg.cursor && cfg.review && cfg.tasks.link_qr && !cfg.copy_url);
         assert_eq!(cfg.format, "PNG");
         assert_eq!(cfg.folder, PathBuf::from("D:\\Local"));
-        assert_eq!((cfg.gif_fps, cfg.record_ms, cfg.delay), (17, 2200, 3));
+        assert_eq!(
+            (cfg.gif_fps, cfg.record_ms, cfg.delay.millis()),
+            (17, 2200, 3000)
+        );
         assert!(cfg.tasks.clipboard == Clipboard::File);
-        assert!(cfg.region.unwrap().review_input(false, 0).is_some());
+        assert!(
+            cfg.region
+                .as_ref()
+                .unwrap()
+                .review_input(false, 0)
+                .is_some()
+        );
         assert_eq!(cfg.region.unwrap().rect.x, -420);
         assert!(rectangle(&json!({"X":1,"Y":0,"Width":8,"Height":9})).is_some());
         assert!(rectangle(&json!("0,0,42,-1")).is_none());
@@ -694,6 +783,12 @@ mod tests {
                 Output::SaveAs,
             ),
             ("DoOCR", Output::Ocr),
+            ("PinToScreen", Output::Pin),
+            ("PinToScreen, CopyImageToClipboard", Output::PinAndCopy),
+            (
+                "CopyImageToClipboard, PinToScreen, SaveImageToFile",
+                Output::Save,
+            ),
         ] {
             let flow = Workflow::import(
                 &serde_json::json!({"AfterCaptureJob":actions}),

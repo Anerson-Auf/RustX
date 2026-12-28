@@ -554,7 +554,7 @@ impl Shell {
                                 rec.paused = false;
                                 rec.pending = false;
                                 s.last = Some(if area.rect == rec.area {
-                                    area
+                                    area.clone()
                                 } else {
                                     Remembered::live(rec.area)
                                 });

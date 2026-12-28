@@ -33,6 +33,9 @@ pub(super) fn handles(m: &Mark) -> Vec<Pt> {
 }
 
 pub(super) fn hit(m: &Mark, r: Rect, p: Pt, radius: i32) -> bool {
+    if m.tool.selects() {
+        return mouse::inside(m, p);
+    }
     let pad = radius + m.width / 2;
     if !(r.x - pad..=r.x + r.w + pad).contains(&p.0)
         || !(r.y - pad..=r.y + r.h + pad).contains(&p.1)

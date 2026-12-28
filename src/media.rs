@@ -26,8 +26,13 @@ pub fn output(cfg: &Config, ext: &str, dimensions: Option<(u32, u32)>) -> Result
     }
     Ok(path)
 }
-pub fn capture_frame(area: Option<Rect>, cursor: bool, delay: u32) -> Result<image::RgbImage> {
-    thread::sleep(Duration::from_millis(170 + delay as u64 * 1000));
+pub fn wait_for_capture(delay_ms: u32) {
+    // Let Windows finish hiding the RustX window before reading the desktop.
+    thread::sleep(Duration::from_millis(170 + u64::from(delay_ms)));
+}
+
+pub fn capture_frame(area: Option<Rect>, cursor: bool, delay_ms: u32) -> Result<image::RgbImage> {
+    wait_for_capture(delay_ms);
     let rect = match area {
         Some(r) => {
             r.validate()?;

@@ -9,7 +9,23 @@ pub enum FrameResult {
     SaveAs(image::RgbImage),
     Clipboard(ClipboardItem),
     Pin(Arc<RenderImage>),
+    PinAndCopy(Arc<RenderImage>, ClipboardItem),
     Review(image::RgbImage),
+}
+
+pub fn pin_frame(mut frame: image::RgbaImage, cfg: &Config) -> Result<FrameResult> {
+    if cfg.output != crate::workflow::Output::PinAndCopy {
+        return Ok(FrameResult::Pin(editor::render(frame)));
+    }
+    // Encode before render converts the same pixel buffer to BGRA for GPUI.
+    editor::clear_transparent(&mut frame);
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    frame.write_to(&mut buffer, image::ImageFormat::Png)?;
+    let item = ClipboardItem::new_image(&gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        buffer.into_inner(),
+    ));
+    Ok(FrameResult::PinAndCopy(editor::render(frame), item))
 }
 
 pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult> {
@@ -19,7 +35,7 @@ pub fn finish_frame(frame: image::RgbImage, cfg: &Config) -> Result<FrameResult>
     }
     let rgba = |img| image::DynamicImage::ImageRgb8(img).into_rgba8();
     Ok(match cfg.output {
-        Output::Pin => FrameResult::Pin(editor::render(rgba(frame))),
+        Output::Pin | Output::PinAndCopy => pin_frame(rgba(frame), cfg)?,
         Output::Ocr => {
             FrameResult::Clipboard(ClipboardItem::new_string(recognize::text(rgba(frame))?))
         }
@@ -132,6 +148,48 @@ pub fn process(path: &Path, cfg: &Config, video: bool) -> Result<LocalResult> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::{Output, Workflow};
+
+    #[test]
+    fn pin_and_copy_preserves_alpha_without_saving_or_uploading() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = Config {
+            folder: dir.path().into(),
+            auto: true,
+            ..Default::default()
+        };
+        let task = serde_json::json!({
+            "UseDefaultAfterCaptureJob":false,
+            "AfterCaptureJob":"CopyImageToClipboard, PinToScreen"
+        });
+        Workflow::import(&task, false, &mut 0).apply(&mut cfg);
+        assert!(cfg.output == Output::PinAndCopy && !cfg.auto);
+        assert!(cfg.output.finish() == crate::region::Finish::Pin);
+        let mut frame = image::RgbaImage::from_pixel(8, 8, image::Rgba([90, 2, 31, 127]));
+        frame[(0, 0)] = image::Rgba([1, 2, 3, 0]);
+        let FrameResult::PinAndCopy(pin, item) = pin_frame(frame, &cfg).unwrap() else {
+            panic!("expected both results");
+        };
+        let gpui_kit::ClipboardEntry::Image(img) = &item.entries[0] else {
+            panic!("expected PNG");
+        };
+        let png = image::load_from_memory(&img.bytes).unwrap().to_rgba8();
+        assert_eq!(png[(0, 0)].0, [0; 4]);
+        assert_eq!(png[(1, 0)].0, [90, 2, 31, 127]);
+        assert_eq!(
+            &pin.as_bytes(0).unwrap()[..8],
+            &[0, 0, 0, 0, 31, 2, 90, 127]
+        );
+        let capture = |cfg: &Config| finish_frame(image::RgbImage::new(8, 8), cfg).unwrap();
+        assert!(matches!(capture(&cfg), FrameResult::PinAndCopy(..)));
+        cfg.review = true;
+        assert!(matches!(capture(&cfg), FrameResult::Review(_)));
+        cfg.review = false;
+        cfg.output = Output::Pin;
+        assert!(matches!(capture(&cfg), FrameResult::Pin(_)));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn import_actions_and_keep_thumbnails_local() {
         let dir = tempfile::tempdir().unwrap();

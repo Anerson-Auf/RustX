@@ -217,6 +217,39 @@ pub enum CaptureSource {
     },
 }
 impl CaptureSource {
+    pub fn named(sources: Vec<Self>, expected: &str) -> Result<Self> {
+        let mut matches = sources
+            .into_iter()
+            .filter(|s| matches!(s,Self::Window{title,..} if title==expected));
+        let first = matches.next().ok_or_else(|| {
+            anyhow::anyhow!(tr!(
+                "No visible window with that title. Check the shortcut.",
+                "Окно с таким заголовком не найдено. Проверьте сочетание."
+            ))
+        })?;
+        ensure!(
+            matches.next().is_none(),
+            tr!(
+                "Several windows have that title. Choose one from the window list.",
+                "Несколько окон с этим заголовком. Выберите нужное из списка."
+            )
+        );
+        Ok(first)
+    }
+    pub fn check_title(&self) -> Result<()> {
+        if let Self::Window { handle, title, .. } = self {
+            let mut buf = [0u16; 512];
+            let n = unsafe { GetWindowTextW(*handle as HWND, buf.as_mut_ptr(), buf.len() as i32) };
+            ensure!(
+                n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == *title,
+                tr!(
+                    "The window title changed. Capture cancelled.",
+                    "Заголовок окна изменился. Снимок отменён."
+                )
+            );
+        }
+        Ok(())
+    }
     pub fn label(&self) -> String {
         match self {
             Self::Display(r) => tr_format!(
@@ -298,6 +331,22 @@ pub fn displays() -> Vec<Rect> {
         );
     }
     list
+}
+#[test]
+fn named_window_requires_one_exact_title() {
+    let window = |name: &str| CaptureSource::Window {
+        handle: 0,
+        pid: 0,
+        title: name.into(),
+    };
+    assert!(CaptureSource::named(vec![window("Test 2")], "Test").is_err());
+    assert!(CaptureSource::named(vec![window("Test"), window("Test")], "Test").is_err());
+    assert_eq!(
+        CaptureSource::named(vec![window("Title"), window("Урок")], "Урок")
+            .unwrap()
+            .label(),
+        "Урок"
+    );
 }
 pub fn sources(own: isize) -> Vec<CaptureSource> {
     unsafe extern "system" fn window(hwnd: HWND, data: LPARAM) -> i32 {

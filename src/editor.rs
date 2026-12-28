@@ -5,7 +5,7 @@ use image::{Frame, Pixel, RgbaImage};
 use std::sync::Arc;
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Stroke, Transform};
 pub type Pt = (i32, i32);
-#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tool {
     Crop,
     Oval,

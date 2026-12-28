@@ -319,7 +319,8 @@ impl Shell {
         if self.pin_menu.is_some() {
             return self.pin_menu_view(cx);
         }
-        if let Some(sources) = &self.sources {
+        if let Some((sources, plan)) = &self.sources {
+            let plan = plan.clone();
             let mut list = col().flex_1().id("targets").overflow_y_scroll();
             for (i, target) in sources.iter().enumerate() {
                 let name = target.label();
@@ -349,7 +350,7 @@ impl Shell {
                             "refresh-targets",
                             tr!("Refresh list", "Обновить список"),
                             I::RefreshCw,
-                            |s, cx| s.choose_source(cx),
+                            move |s, cx| s.choose_source(plan.clone(), cx),
                         ))
                         .child(tool(
                             cx,
@@ -358,7 +359,6 @@ impl Shell {
                             I::X,
                             |s, cx| {
                                 s.sources = None;
-                                s.source_plan = None;
                                 s.message("", cx)
                             },
                         )),
@@ -431,7 +431,7 @@ impl Shell {
                 "choose-target",
                 tr!("Choose a window or display", "Выбрать окно или монитор"),
                 I::Ellipsis,
-                |s, cx| s.choose_source(cx),
+                |s, cx| s.choose_source(s.config.snapshot(None), cx),
             ))
             .when(self.recording.is_none(), |row| {
                 row.child(btn(cx, "gif", "GIF", I::Video, |s, cx| {
@@ -1604,6 +1604,7 @@ impl Shell {
             Output::Choose,
             Output::Copy,
             Output::Pin,
+            Output::PinAndCopy,
             Output::Ocr,
             Output::Qr,
         ]
@@ -1777,11 +1778,11 @@ impl Shell {
             }))
         }
         let mut delays = row().gap_1().flex_wrap();
-        for d in [0, 2, 5, 10] {
+        for d in crate::workflow::CaptureDelay::presets() {
             delays = delays.child(chip(
                 cx,
-                ("delay", d as usize),
-                tr_format!("{d} s", "{d} с"),
+                ("delay", d.millis() as usize),
+                tr_format!("{} s", "{} с", d.seconds()),
                 d == c.delay,
                 move |s, cx| {
                     s.config.delay = d;
@@ -1837,7 +1838,7 @@ impl Shell {
                     .child(
                         row()
                             .gap_1()
-                            .when_some(self.config.region, |b, saved| {
+                            .when_some(self.config.region.as_ref(), |b, saved| {
                                 let r = saved.rect;
                                 b.child(btn(
                                     cx,
@@ -1853,10 +1854,10 @@ impl Shell {
                                 tr!("Use last selection", "Из последнего выделения"),
                                 I::Pin,
                                 |s, cx| {
-                                    if let Some(r) = s.last {
+                                    if let Some(r) = s.last.clone() {
                                         s.config.region = Some(r);
                                         s.save(cx);
-                                        s.message(tr!("Position saved", "Координаты сохранены"), cx)
+                                        s.message(tr!("Selection saved", "Выделение сохранено"), cx)
                                     } else {
                                         s.fail(
                                             tr!(
@@ -1987,7 +1988,11 @@ impl Shell {
             )
             .child(
                 line()
-                    .child(tr_format!("Delay · {} s", "Задержка · {} с", c.delay))
+                    .child(tr_format!(
+                        "Delay · {} s",
+                        "Задержка · {} с",
+                        c.delay.seconds()
+                    ))
                     .child(delays),
             )
             .child(toggle(
@@ -2467,7 +2472,6 @@ impl Render for Shell {
                         s.job_group = None;
                         s.workflow_key = None;
                         s.edit_route = None;
-                        s.source_plan = None;
                         if s.editing.take().is_some() {
                             s.listen(cx)
                         }
@@ -2639,7 +2643,7 @@ impl Render for Shell {
                 "{}   ·   {} s",
                 "{}   ·   {} с",
                 self.config.format,
-                self.config.delay
+                self.config.delay.seconds()
             )))
         }
         if self.keys.as_ref().is_some_and(|k| k.tray) {
@@ -3013,7 +3017,6 @@ impl Render for Shell {
                         s.job_group = None;
                         s.confirm = None;
                         s.workflow_key = None;
-                        s.source_plan = None;
                         s.sources = None;
                         s.inputs.clear();
                         s.message("", cx);
