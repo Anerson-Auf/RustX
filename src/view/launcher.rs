@@ -35,8 +35,14 @@ fn glyph(job: &str) -> I {
         "PhotoEditor" => I::Layers,
         "ActiveWindow" | "WindowMenu" | "InspectWindow" => I::AppWindow,
         "RectangleRegion" | "RectangleTransparent" | "LastRegion" | "CustomRegion" => I::Scan,
-        "ScreenRecorder" | "ScreenRecorderActiveWindow" | "StartScreenRecorder" => I::Video,
-        "ScreenRecorderGIF" | "ScreenRecorderGIFActiveWindow" | "StartScreenRecorderGIF" => I::Play,
+        "ScreenRecorder"
+        | "ScreenRecorderActiveWindow"
+        | "StartScreenRecorder"
+        | "ScreenRecorderFollowWindow" => I::Video,
+        "ScreenRecorderGIF"
+        | "ScreenRecorderGIFActiveWindow"
+        | "StartScreenRecorderGIF"
+        | "ScreenRecorderGIFFollowWindow" => I::Play,
         "StopScreenRecording" | "StopAutoCapture" | "StopUploads" => I::Square,
         "PauseScreenRecording" => I::Pause,
         "ReframeRecording" => I::Crop,
@@ -80,12 +86,12 @@ struct Popup {
 }
 fn menu(s: &Shell) -> Vec<String> {
     let mut list = vec!["OpenMainWindow", "None"];
-    if s.recording.is_some() {
-        list.extend([
-            "PauseScreenRecording",
-            "ReframeRecording",
-            "StopScreenRecording",
-        ]);
+    if let Some(recording) = &s.recording {
+        list.push("PauseScreenRecording");
+        if !recording.window_bound() {
+            list.push("ReframeRecording");
+        }
+        list.push("StopScreenRecording");
     } else {
         list.extend([
             "RectangleRegion",

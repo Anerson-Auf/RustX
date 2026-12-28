@@ -4,7 +4,7 @@ use crate::{
     Cx, Shell,
     config::Config,
     media::{self, Recording},
-    native::{self, Rect},
+    native::{self, RecordingWindow, Rect},
     region::Remembered,
 };
 use anyhow::{Context, Result, ensure};
@@ -42,6 +42,7 @@ pub enum Event {
 
 pub struct Controls {
     tx: SyncSender<Action>,
+    window_bound: bool,
     pub area: Rect,
     pub guides: crate::region::Guides,
     reframe: bool,
@@ -52,8 +53,13 @@ pub struct Controls {
 }
 
 impl Controls {
-    pub fn start(
+    pub fn window_bound(&self) -> bool {
+        self.window_bound
+    }
+
+    fn start(
         rect: Rect,
+        window: Option<RecordingWindow>,
         cfg: Arc<Config>,
         gif: bool,
     ) -> Result<(Self, async_channel::Receiver<Event>)> {
@@ -72,19 +78,33 @@ impl Controls {
                                 &events,
                                 cfg.record_ms,
                                 !gif && cfg.audio.is_some(),
+                                || window.is_none_or(RecordingWindow::available),
                                 |rect| {
-                                    rect.validate()?;
-                                    thread::sleep(Duration::from_millis(220));
-                                    Ok(Recording::input(rect, &cfg, gif))
+                                    if window.is_none() {
+                                        rect.validate()?;
+                                        thread::sleep(Duration::from_millis(220));
+                                    }
+                                    Ok(Recording::input(rect, &cfg, gif, window.map(|w| w.handle)))
                                 },
                             )
-                            .map_err(|error| parts.recovery(error))
+                            .map_err(|error| {
+                                let error = if parts.count == 0 && window.is_some_and(RecordingWindow::available) {
+                                    anyhow::anyhow!(tr_format!(
+                                        "Window recording requires FFmpeg 7.0+ with gdigrab. {error}",
+                                        "Для записи окна нужен FFmpeg 7.0+ с gdigrab. {error}"
+                                    ))
+                                } else {
+                                    error
+                                };
+                                parts.recovery(error)
+                            })
                     });
                 let _ = events.send_blocking(Event::Done(result));
             })?;
         Ok((
             Self {
                 tx,
+                window_bound: window.is_some(),
                 area: rect,
                 guides,
                 reframe: false,
@@ -100,7 +120,7 @@ impl Controls {
     pub fn send(&mut self, action: Action) -> bool {
         if self.pending
             || (action == Action::Discard && !(self.confirm && self.paused))
-            || (matches!(action, Action::Resume(_)) && (!self.paused || self.confirm))
+            || matches!(action, Action::Resume(rect) if !self.paused || self.confirm || (self.window_bound && rect != self.area))
         {
             return false;
         }
@@ -115,8 +135,13 @@ impl Controls {
 
     #[cfg(feature = "visual-tests")]
     pub fn preview(name: &str) -> Option<Self> {
-        matches!(name, "recording" | "paused" | "discard").then(|| Self {
+        matches!(
+            name,
+            "recording" | "paused" | "discard" | "follow-recording"
+        )
+        .then(|| Self {
             tx: mpsc::sync_channel(1).0,
+            window_bound: name == "follow-recording",
             guides: Default::default(),
             area: Rect {
                 x: 125,
@@ -126,7 +151,7 @@ impl Controls {
             },
             reframe: false,
             seconds: 83,
-            paused: name != "recording",
+            paused: matches!(name, "paused" | "discard"),
             pending: false,
             confirm: name == "discard",
         })
@@ -192,6 +217,7 @@ impl Parts {
         events: &async_channel::Sender<Event>,
         limit_ms: u32,
         audio: bool,
+        mut available: impl FnMut() -> bool,
         mut input: impl FnMut(Rect) -> Result<Command>,
     ) -> Result<Option<PathBuf>> {
         let limit = Duration::from_millis(limit_ms.min(3_600_000) as u64);
@@ -199,6 +225,11 @@ impl Parts {
         loop {
             let remaining = limit.saturating_sub(self.elapsed);
             if limit_ms > 0 && remaining < Duration::from_millis(1) {
+                break;
+            }
+            // Validate again after countdown and on every resume. A window
+            // lost during pause cannot invalidate already completed takes.
+            if !available() {
                 break;
             }
             let path = self.dir.join(self.name(self.count));
@@ -215,6 +246,13 @@ impl Parts {
                 audio,
                 remaining.as_millis() as u32,
             )?;
+            // FFmpeg opens the handle in another process. If its identity or
+            // bounds changed during startup, never publish this new take.
+            if !available() {
+                let _ = part.stop();
+                self.remove_part(self.count)?;
+                break;
+            }
             let _ = events.send_blocking(Event::Running);
             let mut seconds = self.elapsed.as_secs();
             let action = loop {
@@ -222,7 +260,7 @@ impl Parts {
                     Ok(action) => break action,
                     Err(RecvTimeoutError::Disconnected) => break Action::Save,
                     Err(RecvTimeoutError::Timeout) => {
-                        if part.finished() {
+                        if part.finished() || !available() {
                             break Action::Save;
                         }
                         let now = (self.elapsed + part.elapsed()).as_secs();
@@ -250,6 +288,13 @@ impl Parts {
                 _ => break,
             }
         }
+        ensure!(
+            self.count > 0,
+            tr!(
+                "Window closed, hidden or resized before recording started",
+                "До начала записи окно закрыли, скрыли или изменили его размер"
+            )
+        );
         if self.adaptive_gif() {
             let _ = events.send_blocking(Event::RenderingGif);
         }
@@ -269,14 +314,19 @@ impl Parts {
         Ok(self.output.clone())
     }
 
+    fn remove_part(&self, n: usize) -> Result<()> {
+        let file = self.dir.join(self.name(n));
+        if let Err(e) = fs::remove_file(file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
     fn clean(&self) -> Result<()> {
         for n in 0..self.count {
-            let file = self.dir.join(self.name(n));
-            if let Err(e) = fs::remove_file(file)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                return Err(e.into());
-            }
+            self.remove_part(n)?;
         }
         let _ = fs::remove_dir(&self.dir);
         Ok(())
@@ -424,6 +474,27 @@ impl Parts {
 #[cfg(test)]
 mod tests;
 
+enum Source {
+    Region(Remembered),
+    Window(RecordingWindow),
+}
+
+impl Source {
+    fn rect(&self) -> Rect {
+        match self {
+            Self::Region(r) => r.rect,
+            Self::Window(w) => w.client,
+        }
+    }
+
+    fn window(&self) -> Option<RecordingWindow> {
+        match self {
+            Self::Region(_) => None,
+            Self::Window(w) => Some(*w),
+        }
+    }
+}
+
 impl Shell {
     pub fn recording_action(&mut self, job: &str, cx: &mut Cx) {
         let Some(rec) = &mut self.recording else {
@@ -433,6 +504,13 @@ impl Shell {
             return;
         }
         let action = match job {
+            "ReframeRecording" if rec.window_bound() => return self.message(
+                tr!(
+                    "Recording follows the window. Start a region recording to change the area.",
+                    "Запись привязана к окну. Чтобы менять границы, выберите запись области."
+                ),
+                cx,
+            ),
             "ReframeRecording" if rec.confirm => return,
             "ReframeRecording" if rec.paused => return self.reframe_recording(cx),
             "ReframeRecording" => {
@@ -487,6 +565,31 @@ impl Shell {
         restore: bool,
         cx: &mut Cx,
     ) {
+        self.queue_recording(Source::Region(area), plan, gif, restore, cx);
+    }
+
+    pub fn begin_window_recording(&mut self, plan: Arc<Config>, gif: bool, cx: &mut Cx) {
+        // Resolve once, before minimizing RustX or presenting the countdown.
+        // Neither the foreground window nor its title is consulted again.
+        let window = match RecordingWindow::active() {
+            Ok(window) => window,
+            Err(error) => return self.fail(error, cx),
+        };
+        let restore = native::hide(self.window);
+        if restore {
+            native::minimize(self.window);
+        }
+        self.queue_recording(Source::Window(window), plan, gif, restore, cx);
+    }
+
+    fn queue_recording(
+        &mut self,
+        area: Source,
+        plan: Arc<Config>,
+        gif: bool,
+        restore: bool,
+        cx: &mut Cx,
+    ) {
         if plan.record_delay_ms == 0 {
             return self.start_recording(area, plan, gif, restore, cx);
         }
@@ -495,7 +598,7 @@ impl Shell {
         self.busy = true;
         self.message(tr!("Waiting to record…", "До начала записи…"), cx);
         let countdown =
-            crate::view::countdown::wait(cx, area.rect, gif, plan.record_delay_ms, tx, rx);
+            crate::view::countdown::wait(cx, area.rect(), gif, plan.record_delay_ms, tx, rx);
         cx.spawn(async move |weak, cx| {
             let result = countdown.await;
             let _ = weak.update(cx, move |s, cx| {
@@ -521,21 +624,22 @@ impl Shell {
 
     fn start_recording(
         &mut self,
-        area: Remembered,
+        area: Source,
         plan: Arc<Config>,
         gif: bool,
         restore: bool,
         cx: &mut Cx,
     ) {
-        let (controls, events) = match Controls::start(area.rect, plan.clone(), gif) {
-            Ok(session) => session,
-            Err(error) => {
-                if restore {
-                    native::show(self.window);
+        let (controls, events) =
+            match Controls::start(area.rect(), area.window(), plan.clone(), gif) {
+                Ok(session) => session,
+                Err(error) => {
+                    if restore {
+                        native::show(self.window);
+                    }
+                    return self.fail(error, cx);
                 }
-                return self.fail(error, cx);
-            }
-        };
+            };
         self.recording = Some(controls);
         self.message(tr!("Starting recording…", "Запускаю запись…"), cx);
         cx.spawn(async move |weak, cx| {
@@ -559,16 +663,26 @@ impl Shell {
                             Event::Running => {
                                 rec.paused = false;
                                 rec.pending = false;
-                                s.last = Some(if area.rect == rec.area {
-                                    area.clone()
+                                if let Source::Region(original) = &area {
+                                    s.last = Some(if original.rect == rec.area {
+                                        original.clone()
+                                    } else {
+                                        Remembered::live(rec.area)
+                                    });
+                                    s.recording_highlights(
+                                        plan.record_highlight.then_some(plan.highlighter),
+                                        cx,
+                                    );
+                                    s.message(tr!("Recording in progress", "Идёт запись"), cx)
                                 } else {
-                                    Remembered::live(rec.area)
-                                });
-                                s.recording_highlights(
-                                    plan.record_highlight.then_some(plan.highlighter),
-                                    cx,
-                                );
-                                s.message(tr!("Recording in progress", "Идёт запись"), cx)
+                                    s.message(
+                                        tr!(
+                                            "Recording window · keep it visible and at the same size",
+                                            "Идёт запись окна · не сворачивайте и не меняйте размер"
+                                        ),
+                                        cx,
+                                    )
+                                }
                             }
                             Event::Tick(seconds) => {
                                 rec.seconds = seconds;

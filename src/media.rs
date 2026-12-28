@@ -240,7 +240,12 @@ impl Recording {
     pub fn finished(&mut self) -> bool {
         !matches!(self.child.try_wait(), Ok(None))
     }
-    pub fn input(rect: Rect, cfg: &Config, gif: bool) -> Command {
+    pub fn input(
+        rect: Rect,
+        cfg: &Config,
+        gif: bool,
+        window: Option<std::num::NonZeroUsize>,
+    ) -> Command {
         let size = format!("{}x{}", rect.w, rect.h);
         let mut cmd = Command::new("ffmpeg.exe");
         cmd.creation_flags(0x08000000 | 0x4000).args([
@@ -263,15 +268,23 @@ impl Recording {
             } else {
                 "0"
             },
-            "-offset_x",
-            &rect.x.to_string(),
-            "-offset_y",
-            &rect.y.to_string(),
             "-video_size",
             &size,
-            "-i",
-            "desktop",
         ]);
+        if let Some(hwnd) = window {
+            // gdigrab's window coordinates start at the client origin. Never
+            // reinterpret a failed HWND input as a request for the desktop.
+            cmd.arg("-i").arg(format!("hwnd={hwnd}"));
+        } else {
+            cmd.args([
+                "-offset_x",
+                &rect.x.to_string(),
+                "-offset_y",
+                &rect.y.to_string(),
+                "-i",
+                "desktop",
+            ]);
+        }
         let audio = cfg.audio.as_ref().filter(|_| !gif);
         if let Some(device) = audio {
             cmd.args(["-f", "dshow", "-i", &format!("audio={device}")]);
@@ -557,14 +570,45 @@ mod tests {
         for gif in [false, true] {
             for audio in [None, Some("Synthetic microphone".into())] {
                 cfg.audio = audio;
-                let cmd = Recording::input(rect, &cfg, gif);
+                let cmd = Recording::input(rect, &cfg, gif, None);
                 let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
                 let flag = |name| args.windows(2).find(|a| a[0] == name).unwrap()[1];
                 assert_eq!(flag("-offset_x"), "-108");
                 assert_eq!(flag("-offset_y"), "29");
                 assert_eq!(flag("-video_size"), "321x181");
+                assert_eq!(flag("-i"), "desktop");
                 assert_eq!(args.contains(&"dshow"), !gif && cfg.audio.is_some());
             }
+        }
+    }
+
+    #[test]
+    fn window_input_never_uses_screen_offsets_or_window_titles() {
+        let rect = Rect {
+            x: -300,
+            y: 700,
+            w: 801,
+            h: 601,
+        };
+        let cfg = Config {
+            audio: Some("Synthetic microphone".into()),
+            record_cursor: Some(false),
+            ..Default::default()
+        };
+        for gif in [false, true] {
+            let cmd = Recording::input(rect, &cfg, gif, std::num::NonZeroUsize::new(0x1234));
+            let args: Vec<_> = cmd.get_args().map(|s| s.to_str().unwrap()).collect();
+            let flag = |name| args.windows(2).find(|a| a[0] == name).unwrap()[1];
+            assert_eq!(flag("-f"), "gdigrab");
+            assert_eq!(flag("-i"), "hwnd=4660");
+            assert_eq!(flag("-video_size"), "801x601");
+            assert_eq!(flag("-draw_mouse"), "0");
+            assert!(
+                !args.iter().any(|a| a.starts_with("-offset")
+                    || a.starts_with("title=")
+                    || *a == "desktop")
+            );
+            assert_eq!(args.contains(&"dshow"), !gif);
         }
     }
 

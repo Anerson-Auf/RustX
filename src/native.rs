@@ -1,6 +1,8 @@
 use crate::config::Binding;
+mod recording_window;
 use anyhow::{Result, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+pub(crate) use recording_window::RecordingWindow;
 use std::{
     mem::size_of,
     ptr::{null, null_mut},

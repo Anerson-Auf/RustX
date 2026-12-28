@@ -115,9 +115,14 @@ fn gif_width_applies_to_synthetic_recordings() {
         let (_tx, rx) = mpsc::sync_channel(1);
         let (events, _stream) = async_channel::bounded(4);
         let output = parts
-            .run(&rx, &events, 300, false, |area| {
-                Ok(input("blue", false, area))
-            })
+            .run(
+                &rx,
+                &events,
+                300,
+                false,
+                || true,
+                |area| Ok(input("blue", false, area)),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(image::image_dimensions(output).unwrap(), dimensions);
@@ -138,10 +143,117 @@ fn parts_for(folder: &Path, gif: bool) -> Parts {
 }
 
 #[test]
+fn window_pause_accepts_resume_but_not_reframing() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mut controls = Controls {
+        tx,
+        window_bound: true,
+        area: START,
+        guides: Default::default(),
+        reframe: false,
+        paused: true,
+        confirm: false,
+        pending: false,
+        seconds: 1,
+    };
+    assert!(controls.window_bound());
+    assert!(!controls.send(Action::Resume(NEXT)));
+    assert_eq!(controls.area, START);
+    assert!(rx.try_recv().is_err());
+    assert!(controls.send(Action::Resume(START)));
+    assert_eq!(rx.recv().unwrap(), Action::Resume(START));
+}
+
+#[test]
+fn losing_the_window_before_start_or_resume_never_opens_an_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), false);
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let (events, stream) = async_channel::bounded(4);
+    let run = |parts: &mut Parts| {
+        parts.run(
+            &rx,
+            &events,
+            0,
+            false,
+            || false,
+            |_| panic!("lost target must not open another source"),
+        )
+    };
+    assert!(run(&mut parts).is_err());
+    assert!(!parts.output.exists());
+    assert!(stream.is_empty());
+    let segment = b"previous complete take";
+    fs::write(parts.dir.join(parts.name(0)), segment).unwrap();
+    parts.count = 1;
+    let saved = run(&mut parts).unwrap().unwrap();
+    assert_eq!(fs::read(saved).unwrap(), segment);
+    assert!(!parts.dir.exists());
+    assert!(stream.is_empty());
+}
+
+#[test]
+fn target_change_while_opening_discards_unverified_synthetic_take() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), false);
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let (events, stream) = async_channel::bounded(4);
+    let mut checks = [true, false].into_iter();
+    let result = parts.run(
+        &rx,
+        &events,
+        3000,
+        false,
+        || checks.next().unwrap(),
+        |r| Ok(input("blue", false, r)),
+    );
+    assert!(result.is_err());
+    assert_eq!(checks.len(), 0);
+    assert!(stream.is_empty());
+    assert_eq!(parts.count, 0);
+    assert!(!parts.output.exists());
+    assert_eq!(parts.dir.read_dir().unwrap().count(), 0);
+}
+
+#[test]
+fn lost_window_finishes_active_synthetic_take() {
+    if std::env::var_os("RUSTX_TEST_FFMPEG").is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), false);
+    let (_tx, rx) = mpsc::sync_channel(1);
+    let (events, _stream) = async_channel::bounded(4);
+    let mut probes = 0;
+    let saved = parts
+        .run(
+            &rx,
+            &events,
+            3000,
+            false,
+            || {
+                probes += 1;
+                probes < 3
+            },
+            |r| Ok(input("blue", false, r)),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(probes, 3);
+    assert_eq!(parts.count, 1);
+    assert!(saved.metadata().unwrap().len() > 0);
+    assert!(!parts.dir.exists());
+}
+
+#[test]
 fn discard_is_explicit_and_never_queued_twice() {
     let (tx, rx) = mpsc::sync_channel(1);
     let mut controls = Controls {
         tx,
+        window_bound: false,
         area: START,
         guides: Default::default(),
         reframe: false,
@@ -638,14 +750,21 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
         });
         let mut regions = Vec::new();
         let saved = parts
-            .run(&rx, &events, 2000, audio, |area| {
-                regions.push(area);
-                Ok(input(
-                    if regions.len() == 1 { "red" } else { "blue" },
-                    audio,
-                    area,
-                ))
-            })
+            .run(
+                &rx,
+                &events,
+                2000,
+                audio,
+                || true,
+                |area| {
+                    regions.push(area);
+                    Ok(input(
+                        if regions.len() == 1 { "red" } else { "blue" },
+                        audio,
+                        area,
+                    ))
+                },
+            )
             .unwrap();
         drop(events);
         handle.join().unwrap();

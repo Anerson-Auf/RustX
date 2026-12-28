@@ -59,10 +59,10 @@ impl Strip {
             rows: img.as_raw().clone(),
         }
     }
-    fn append(&mut self, img: &RgbImage, skip: u32) -> Result<()> {
+    fn append(&mut self, img: &RgbImage, skip: u32, limit: usize) -> Result<()> {
         let tail = &img.as_raw()[self.width as usize * 3 * skip as usize..];
         ensure!(
-            self.rows.len() + tail.len() <= 96_000_000,
+            self.rows.len() + tail.len() <= limit,
             tr!(
                 "Scrolling capture reached its size limit",
                 "Достигнут лимит длинного снимка"
@@ -93,7 +93,35 @@ fn pause(ms: u64) -> Result<()> {
     );
     Ok(())
 }
-pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ScrollEnd {
+    Idle,
+    Size,
+    FrameLimit,
+    LostOverlap,
+}
+
+impl ScrollEnd {
+    pub fn warning(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Idle => return None,
+            Self::Size => tr!(
+                "Part saved · size limit. Retry with a narrower area using the ↓ button",
+                "Часть сохранена · лимит размера. Нажмите ↓ и выберите область поуже"
+            ),
+            Self::FrameLimit => tr!(
+                "Part saved · frame limit. Use the ↓ button to capture the rest",
+                "Часть сохранена · лимит кадров. Нажмите ↓, чтобы снять продолжение"
+            ),
+            Self::LostOverlap => tr!(
+                "Part saved · overlap lost. Retry with the ↓ button and scroll slower",
+                "Часть сохранена · строки не совпали. Нажмите ↓ и листайте медленнее"
+            ),
+        })
+    }
+}
+
+pub fn scroll(rect: Rect, cfg: &Config) -> Result<(PathBuf, ScrollEnd)> {
     ensure!(
         rect.h >= 64 && i64::from(rect.w) * i64::from(rect.h) < 10_000_000,
         tr!(
@@ -102,27 +130,47 @@ pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
         )
     );
     pause(450)?;
-    let mut prev = native::grab(rect, false)?;
-    let mut strip = Strip::new(&prev);
-    let mut moved = Instant::now();
-    let mut steps = 0;
-    for _ in 0..120 {
+    let first = native::grab(rect, false)?;
+    let start = Instant::now();
+    let (image, end) = stitch(first, 96_000_000, || {
         pause(280)?;
-        let frame = native::grab(rect, false)?;
-        if let Some(rows) = overlap(&prev, &frame)
+        Ok((native::grab(rect, false)?, start.elapsed()))
+    })?;
+    Ok((media::save(image, cfg)?, end))
+}
+
+fn stitch(
+    mut prev: RgbImage,
+    limit: usize,
+    mut next: impl FnMut() -> Result<(RgbImage, Duration)>,
+) -> Result<(RgbImage, ScrollEnd)> {
+    let mut strip = Strip::new(&prev);
+    let mut moved = Duration::ZERO;
+    let mut steps = 0;
+    let mut end = ScrollEnd::FrameLimit;
+    for _ in 0..120 {
+        let (frame, now) = next()?;
+        let matched = overlap(&prev, &frame);
+        if let Some(rows) = matched
             && rows < frame.height()
         {
-            if let Err(e) = strip.append(&frame, rows) {
+            if let Err(e) = strip.append(&frame, rows, limit) {
                 if steps == 0 {
                     return Err(e);
                 }
+                end = ScrollEnd::Size;
                 break;
             }
             steps += 1;
             prev = frame;
-            moved = Instant::now()
+            moved = now;
         }
-        if moved.elapsed() > Duration::from_secs(if steps == 0 { 7 } else { 3 }) {
+        if now.saturating_sub(moved) > Duration::from_secs(if steps == 0 { 7 } else { 3 }) {
+            end = if matched.is_some() {
+                ScrollEnd::Idle
+            } else {
+                ScrollEnd::LostOverlap
+            };
             break;
         }
     }
@@ -133,7 +181,7 @@ pub fn scroll(rect: Rect, cfg: &Config) -> Result<PathBuf> {
             "Не нашёл совпадений. Выделите только прокручиваемую часть и листайте медленнее"
         )
     );
-    media::save(strip.finish(), cfg)
+    Ok((strip.finish(), end))
 }
 pub fn interval(rect: Rect, cfg: &Config, stop: &AtomicBool) -> (Vec<PathBuf>, Result<()>) {
     series(
@@ -192,6 +240,32 @@ mod tests {
         assert!(paths.is_empty());
     }
     #[test]
+    fn scroll_reports_partial_results_and_retains_only_matched_rows() {
+        let frame = |start: u32| {
+            RgbImage::from_fn(40, 180, |x, y| {
+                let y = start + y;
+                image::Rgb([x as u8, y as u8, (y * 37 + x * 13) as u8])
+            })
+        };
+        for (limit, last, expected) in [
+            (100_000, frame(100), ScrollEnd::Idle),
+            (100_000, RgbImage::new(40, 180), ScrollEnd::LostOverlap),
+            (280 * 40 * 3, frame(200), ScrollEnd::Size),
+        ] {
+            let mut frames =
+                [(frame(100), Duration::ZERO), (last, Duration::from_secs(4))].into_iter();
+            let (image, end) = stitch(frame(0), limit, || Ok(frames.next().unwrap())).unwrap();
+            assert_eq!(image.dimensions(), (40, 280));
+            assert_eq!(end, expected);
+            assert_eq!(end.warning().is_some(), expected != ScrollEnd::Idle);
+        }
+        let (_, end) = stitch(frame(0), 100_000, || Ok((frame(100), Duration::ZERO))).unwrap();
+        assert_eq!(end, ScrollEnd::FrameLimit);
+        assert!(end.warning().is_some());
+        assert!(stitch(frame(0), 100_000, || Ok((frame(0), Duration::from_secs(8)))).is_err());
+    }
+
+    #[test]
     fn stitches_only_new_rows() {
         let src = RgbImage::from_fn(160, 280, |x, y| {
             image::Rgb([x as u8, y as u8, (y * 37 + x * 13) as u8])
@@ -201,7 +275,7 @@ mod tests {
         let mut strip = Strip::new(&first);
         assert_eq!(overlap(&first, &first), Some(180));
         assert_eq!(overlap(&first, &second), Some(80));
-        strip.append(&second, 80).unwrap();
+        strip.append(&second, 80, 96_000_000).unwrap();
         assert_eq!(strip.finish(), src);
         assert_eq!(overlap(&second, &RgbImage::new(160, 180)), None);
     }

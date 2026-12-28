@@ -21,6 +21,8 @@ pub const GROUPS: [&[&str]; 5] = [
         "ScreenRecorderGIF",
         "ScreenRecorderActiveWindow",
         "ScreenRecorderGIFActiveWindow",
+        "ScreenRecorderFollowWindow",
+        "ScreenRecorderGIFFollowWindow",
         "ScreenRecorderCustomRegion",
         "ScreenRecorderGIFCustomRegion",
         "StartScreenRecorder",
@@ -156,6 +158,7 @@ pub fn imported(name: &str) -> Option<&'static str> {
 pub enum Area {
     Choose,
     Window,
+    FollowWindow,
     Fixed,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -173,6 +176,8 @@ impl Recorder {
             "StartScreenRecorderGIF" => (true, Area::Choose, true),
             "ScreenRecorderActiveWindow" => (false, Area::Window, false),
             "ScreenRecorderGIFActiveWindow" => (true, Area::Window, false),
+            "ScreenRecorderFollowWindow" => (false, Area::FollowWindow, false),
+            "ScreenRecorderGIFFollowWindow" => (true, Area::FollowWindow, false),
             "ScreenRecorderCustomRegion" => (false, Area::Fixed, false),
             "ScreenRecorderGIFCustomRegion" => (true, Area::Fixed, false),
             _ => return None,
@@ -226,6 +231,11 @@ mod tests {
                 assert_eq!(rec.gif, name.contains("GIF"));
                 assert_eq!(rec.start_only, name.starts_with("Start"));
                 assert_eq!(rec.area == Area::Fixed, name.ends_with("CustomRegion"));
+                assert_eq!(
+                    rec.area == Area::FollowWindow,
+                    name.ends_with("FollowWindow")
+                );
+                assert_eq!(rec.area == Area::Window, name.ends_with("ActiveWindow"));
             }
         }
         for &name in GROUPS[3] {

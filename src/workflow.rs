@@ -86,6 +86,13 @@ impl Serialize for CaptureDelay {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioInput {
+    Off,
+    DirectShow(String),
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Workflow {
@@ -102,6 +109,8 @@ pub struct Workflow {
     pub cursor: Option<bool>,
     pub record_cursor: Option<bool>,
     pub record_highlight: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio: Option<AudioInput>,
     pub highlighter: Option<crate::highlight::Options>,
     pub quick: Option<bool>,
     pub sheet: Option<crate::clips::timeline::Sheet>,
@@ -269,6 +278,17 @@ impl Workflow {
             flow.delay = c["ScreenshotDelay"].as_f64().map(CaptureDelay::from);
             flow.video_fps = c["ScreenRecordFPS"].as_u64().map(|v| v.clamp(1, 60) as u8);
             flow.encoding = crate::recording::Encoding::from_sharex(&c["FFmpegOptions"]);
+            if let Some(source) = c["FFmpegOptions"].get("AudioSource") {
+                // A device name in a backup is not consent to record a local microphone.
+                // Explicit silence must also override an existing local default.
+                flow.audio = Some(AudioInput::Off);
+                if let Some(name) = source.as_str().map(str::trim)
+                    && !name.is_empty()
+                    && !name.eq_ignore_ascii_case("none")
+                {
+                    *skipped += 1;
+                }
+            }
             flow.record_delay_ms = c["ScreenRecordStartDelayEnabled"].as_bool().map(|enabled| {
                 if enabled {
                     (1000.
@@ -427,6 +447,11 @@ impl Workflow {
         }
         self.guides.apply(&mut cfg.guides);
         self.encoding.apply(&mut cfg.encoding);
+        match &self.audio {
+            None => {}
+            Some(AudioInput::Off) => cfg.audio = None,
+            Some(AudioInput::DirectShow(name)) => cfg.audio = Some(name.clone()),
+        }
         if self.tool_layout.is_some() {
             cfg.tool_layout.clone_from(&self.tool_layout);
         }
@@ -669,6 +694,40 @@ mod tests {
     use super::*;
     use crate::config::{Entry, Profile};
     use serde_json::json;
+    #[test]
+    fn mp4_audio_inherits_mutes_and_restores_a_local_device_per_shortcut() {
+        let mut cfg = Config {
+            audio: Some("Synthetic global".into()),
+            ..Default::default()
+        };
+        let mut binding: Binding = serde_json::from_value(json!({
+            "keys":"Control, F6","job":"ScreenRecorder","profile":null
+        }))
+        .unwrap();
+        for choice in [
+            None,
+            Some(AudioInput::Off),
+            Some(AudioInput::DirectShow("Synthetic local".into())),
+        ] {
+            binding.workflow.audio = choice.clone();
+            let saved = serde_json::to_value(&binding).unwrap();
+            assert_eq!(saved["workflow"].get("audio").is_some(), choice.is_some());
+            let restored: Binding = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.workflow.audio, choice);
+            for common in [Some("Synthetic global"), None] {
+                cfg.audio = common.map(str::to_owned);
+                let plan = cfg.snapshot(Some(&restored));
+                let expected = match &choice {
+                    None => common,
+                    Some(AudioInput::Off) => None,
+                    Some(AudioInput::DirectShow(_)) => Some("Synthetic local"),
+                };
+                assert_eq!(plan.audio.as_deref(), expected);
+                assert_eq!(cfg.audio.as_deref(), common);
+            }
+        }
+    }
+
     #[test]
     fn screenshot_delay_preserves_legacy_seconds_and_fractional_shortcuts() {
         let mut cfg: Config = serde_json::from_value(json!({"delay": 2})).unwrap();

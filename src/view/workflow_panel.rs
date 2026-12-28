@@ -1,5 +1,5 @@
 use super::*;
-use crate::workflow::{Output, Workflow};
+use crate::workflow::{AudioInput, Output, Workflow};
 
 fn upload_only(job: &str) -> bool {
     crate::jobs::file_upload(job)
@@ -37,6 +37,104 @@ impl Shell {
             self.save(cx)
         }
     }
+
+    fn shortcut_audio(&self, i: usize, effective: Option<&str>, cx: &Cx) -> Div {
+        let current = &self.config.keys[i].workflow.audio;
+        let mut options = line().flex_wrap().child(tr!("MP4 audio", "Звук MP4"));
+        for (index, (choice, label)) in [
+            (None, tr!("Default", "Общее")),
+            (Some(AudioInput::Off), tr!("Off", "Выкл.")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            options = options.child(chip(
+                cx,
+                ("shortcut-audio", index),
+                label,
+                *current == choice,
+                move |s, cx| {
+                    s.inputs.clear();
+                    s.change_flow(i, cx, |f| f.audio = choice.clone());
+                },
+            ));
+        }
+        options = options.child(btn(
+            cx,
+            "shortcut-inputs",
+            if self.inputs.is_empty() {
+                tr!("Choose input", "Выбрать вход")
+            } else {
+                tr!("Hide inputs", "Скрыть входы")
+            },
+            I::Settings,
+            move |s, cx| {
+                if !s.inputs.is_empty() {
+                    s.inputs.clear();
+                    cx.notify();
+                    return;
+                }
+                if cfg!(feature = "visual-tests") {
+                    return;
+                }
+                s.run(
+                    tr!("Finding audio inputs…", "Ищу аудиовходы…"),
+                    cx,
+                    media::devices,
+                    move |s, list, cx| {
+                        if s.workflow_key == Some(i) {
+                            s.inputs = list;
+                            s.message(
+                                tr!(
+                                    "Choose an input for this shortcut",
+                                    "Выберите вход для сочетания"
+                                ),
+                                cx,
+                            );
+                        } else {
+                            s.message("", cx);
+                        }
+                    },
+                )
+            },
+        ));
+        let mut panel = col().flex_shrink_0().gap_1().child(options);
+        if let Some(name) = effective {
+            let label = if current.is_none() {
+                tr_format!("Default · {name}", "Общее · {name}")
+            } else {
+                format!("DirectShow · {name}")
+            };
+            panel = panel.child(
+                muted(label.clone())
+                    .id("shortcut-audio-name")
+                    .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx)),
+            );
+        } else if current.is_none() {
+            panel = panel.child(muted(tr!("Default · Off", "Общее · Выкл.")));
+        }
+        for (index, name) in self.inputs.iter().enumerate() {
+            let device = name.clone();
+            let hint = name.clone();
+            panel = panel.child(
+                button(cx, ("shortcut-input", index), name.clone(), move |s, cx| {
+                    s.inputs.clear();
+                    s.change_flow(i, cx, |f| {
+                        f.audio = Some(AudioInput::DirectShow(device.clone()))
+                    });
+                })
+                .justify_start()
+                .when(
+                    matches!(current,Some(AudioInput::DirectShow(n)) if n == name),
+                    |b| b.child(icon(I::Check)).text_color(rgb(ORANGE)),
+                )
+                .child(div().min_w_0().truncate().child(name.clone()))
+                .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx)),
+            );
+        }
+        panel
+    }
+
     pub(super) fn workflow_panel(&self, i: usize, cx: &Cx) -> Div {
         let key = &self.config.keys[i];
         let flow = &key.workflow;
@@ -44,6 +142,7 @@ impl Shell {
         let common = tr!("Default", "Общее");
         let recorder = crate::jobs::Recorder::from_job(&key.job);
         let video = recorder.is_some();
+        let follow = recorder.is_some_and(|r| r.area == crate::jobs::Area::FollowWindow);
         let sequence = matches!(
             key.job.as_str(),
             "ScrollingCapture" | "AutoCapture" | "StartAutoCapture"
@@ -60,6 +159,7 @@ impl Shell {
                 I::ChevronUp,
                 |s, cx| {
                     s.workflow_key = None;
+                    s.inputs.clear();
                     cx.notify()
                 },
             ))
@@ -168,8 +268,15 @@ impl Shell {
             }};
         }
         if video {
+            if follow {
+                body = body.child(div().flex_shrink_0().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                    "Focus the window, then press this shortcut. Recording follows its contents as it moves. Resizing, minimizing or closing ends the recording.",
+                    "Перейдите в нужное окно и нажмите сочетание. Запись следит за содержимым окна при перемещении и завершается при изменении размера, сворачивании или закрытии."
+                )));
+            }
             if recorder.is_some_and(|r| !r.gif) {
                 numbers!(video_fps, "MP4 · FPS", [15, 24, 30, 60], 1, "");
+                body = body.child(self.shortcut_audio(i, applied.audio.as_deref(), cx));
                 body = body.child(self.encoder_settings(cx, Some(i), applied.encoding, false));
             } else {
                 numbers!(gif_fps, "GIF · FPS", [5, 10, 15, 20], 1, "");
@@ -278,10 +385,12 @@ impl Shell {
                     record_cursor,
                     tr!("Show pointer in recordings", "Курсор при записи")
                 );
-                toggle_flow!(
-                    record_highlight,
-                    tr!("Click highlights", "Подсветка кликов")
-                );
+                if !follow {
+                    toggle_flow!(
+                        record_highlight,
+                        tr!("Click highlights", "Подсветка кликов")
+                    );
+                }
             } else {
                 let presets = crate::workflow::CaptureDelay::presets();
                 let imported = flow.delay.filter(|d| !presets.contains(d));

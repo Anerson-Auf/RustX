@@ -1300,6 +1300,7 @@ impl Shell {
         if let Some(rec) = recording {
             match rec.area {
                 jobs::Area::Choose => {}
+                jobs::Area::FollowWindow => return self.begin_window_recording(plan, rec.gif, cx),
                 jobs::Area::Window => match native::active() {
                     Ok(r) => review = Some(region::Input::Preset(r)),
                     Err(e) => {
@@ -1497,15 +1498,22 @@ impl Shell {
                     tr!("Capturing · Esc to stop", "Идёт съёмка · Esc для остановки"),
                     cx,
                     move || {
-                        let res = sequence::scroll(rect, &cfg).map(|p| vec![p]);
+                        let res = sequence::scroll(rect, &cfg);
                         if restore {
                             native::show(id);
                         }
                         res
                     },
-                    move |s, paths, cx| {
+                    move |s, (path, end), cx| {
                         s.last = Some(remembered);
-                        s.local_files(paths, cx)
+                        s.local_files(vec![path], cx);
+                        if let Some(warning) = end.warning() {
+                            if s.error {
+                                s.fail(format!("{warning} · {}", s.status), cx)
+                            } else {
+                                s.fail(warning, cx)
+                            }
+                        }
                     },
                 )
             }

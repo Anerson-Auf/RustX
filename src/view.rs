@@ -200,6 +200,8 @@ fn label(job: &str) -> &'static str {
         "ScreenRecorder" => tr!("Record MP4", "Запись MP4"),
         "ScreenRecorderActiveWindow" => tr!("MP4 · active window", "MP4 · активное окно"),
         "ScreenRecorderGIFActiveWindow" => tr!("GIF · active window", "GIF · активное окно"),
+        "ScreenRecorderFollowWindow" => tr!("MP4 · follow window", "MP4 · следить за окном"),
+        "ScreenRecorderGIFFollowWindow" => tr!("GIF · follow window", "GIF · следить за окном"),
         "ScreenRecorderCustomRegion" => tr!("MP4 · saved region", "MP4 · сохранённая область"),
         "ScreenRecorderGIFCustomRegion" => tr!("GIF · saved region", "GIF · сохранённая область"),
         "StartScreenRecorder" => tr!("Start MP4", "Начать MP4"),
@@ -2603,13 +2605,18 @@ impl Render for Shell {
                         })
                         .when(recording.paused, |b| b.text_color(rgb(ORANGE))),
                     )
-                    .child(tool(
-                        cx,
-                        "change-area",
-                        label("ReframeRecording"),
-                        I::Crop,
-                        |s, cx| s.capture("ReframeRecording", None, cx),
-                    ))
+                    .when(recording.window_bound(), |bar| {
+                        bar.child(icon(I::AppWindow))
+                    })
+                    .when(!recording.window_bound(), |bar| {
+                        bar.child(tool(
+                            cx,
+                            "change-area",
+                            label("ReframeRecording"),
+                            I::Crop,
+                            |s, cx| s.capture("ReframeRecording", None, cx),
+                        ))
+                    })
                     .child(
                         btn(
                             cx,
