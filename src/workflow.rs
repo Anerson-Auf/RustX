@@ -138,24 +138,20 @@ pub struct Workflow {
     #[serde(rename = "clipboard_routes")]
     pub routes: Option<[Option<usize>; 3]>,
     pub shortener: LinkRoute,
-    pub sharer: LinkRoute,
+    pub sharer: LinkRoute<crate::links::ShareVia>,
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum LinkRoute {
+pub enum LinkRoute<T = usize> {
     #[default]
     Inherit,
-    Profile(usize),
+    Profile(T),
     Missing,
 }
-impl LinkRoute {
-    pub fn remove(&mut self, i: usize) {
+impl<T: Copy> LinkRoute<T> {
+    fn remap(&mut self, shift: impl FnOnce(T) -> Option<T>) {
         if let Self::Profile(n) = *self {
-            *self = if n == i {
-                Self::Missing
-            } else {
-                Self::Profile(n - usize::from(n > i))
-            };
+            *self = shift(n).map_or(Self::Missing, Self::Profile);
         }
     }
 }
@@ -554,8 +550,8 @@ impl Config {
             }
             let shift = |n: usize| (n != removed).then(|| n - usize::from(n > removed));
             key.profile = key.profile.and_then(shift);
-            key.workflow.shortener.remove(removed);
-            key.workflow.sharer.remove(removed);
+            key.workflow.shortener.remap(shift);
+            key.workflow.sharer.remap(|via| via.removed(removed));
             if let Some(routes) = &mut key.workflow.routes {
                 for slot in routes {
                     *slot = slot.and_then(shift);

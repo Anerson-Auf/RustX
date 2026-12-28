@@ -931,7 +931,7 @@ impl Shell {
                 (
                     "share",
                     tr!("Share URL", "Отправка URL"),
-                    self.config.sharer,
+                    self.config.sharer.and_then(crate::links::ShareVia::index),
                 ),
             ] {
                 if !p.supports(kind) {
@@ -943,11 +943,16 @@ impl Shell {
                     name,
                     active == Some(i),
                     move |s, cx| {
+                        if kind == "share" {
+                            let target = crate::links::ShareVia::Profile(i);
+                            s.config.sharer = (s.config.sharer != Some(target)).then_some(target);
+                            s.save(cx);
+                            return;
+                        }
                         let slot = match kind {
                             "img" => &mut s.config.image,
                             "file" => &mut s.config.file,
                             "shorten" => &mut s.config.shortener,
-                            "share" => &mut s.config.sharer,
                             _ => &mut s.config.text,
                         };
                         *slot = if *slot == Some(i) { None } else { Some(i) };
@@ -996,7 +1001,7 @@ impl Shell {
                         shift(&mut s.config.file);
                         shift(&mut s.config.text);
                         shift(&mut s.config.shortener);
-                        shift(&mut s.config.sharer);
+                        s.config.sharer = s.config.sharer.and_then(|via| via.removed(i));
                         for rule in &mut s.config.watches {
                             shift(&mut rule.server);
                             if let Some(routes) = &mut rule.routes {
@@ -2983,6 +2988,13 @@ impl Render for Shell {
                     }
                     _ if s.download.is_some() && e.keystroke.key != "tab" => {}
                     "escape" if s.sheet.is_some() => {
+                        if let Some(sheet) = &mut s.sheet
+                            && sheet.choose_service
+                        {
+                            sheet.choose_service = false;
+                            cx.notify();
+                            return;
+                        }
                         s.sheet = None;
                         w.focus(&s.focus, cx);
                         s.message("", cx)

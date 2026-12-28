@@ -206,7 +206,7 @@ impl Shell {
                                 time: chrono::Local::now(),
                                 ..Default::default()
                             };
-                            return s.show_link(Arc::new(link), cx);
+                            return s.show_link_with(Arc::new(link), &plan, cx);
                         }
                         ClipboardUrl::Shorten if upload::check_url(text.trim()).is_ok() => {
                             content = Content::Link(text.trim().to_owned())

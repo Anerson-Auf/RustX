@@ -289,11 +289,47 @@ impl Link {
     }
 }
 
+// Numeric profile indices keep the v0.1.49 representation on disk. A result
+// holds the reviewed profile itself until the user explicitly sends the URL.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ShareVia<P = usize> {
+    Profile(P),
+    Service(crate::sharing::Service),
+}
+impl ShareVia {
+    pub fn index(self) -> Option<usize> {
+        match self {
+            Self::Profile(i) => Some(i),
+            Self::Service(_) => None,
+        }
+    }
+    pub fn removed(self, i: usize) -> Option<Self> {
+        match self {
+            Self::Profile(n) if n == i => None,
+            Self::Profile(n) => Some(Self::Profile(n - usize::from(n > i))),
+            Self::Service(_) => Some(self),
+        }
+    }
+    fn resolve(self, cfg: &Config) -> Option<ShareVia<Arc<Profile>>> {
+        match self {
+            Self::Profile(n) => cfg
+                .profiles
+                .get(n)
+                .filter(|p| p.shares_urls())
+                .cloned()
+                .map(ShareVia::Profile),
+            Self::Service(app) => Some(ShareVia::Service(app)),
+        }
+    }
+}
+
 pub struct Sheet {
     pub link: Arc<Link>,
     pub template: String,
     pub close: bool,
-    pub sharer: Option<Arc<Profile>>,
+    pub sharer: Option<ShareVia<Arc<Profile>>>,
+    pub choose_service: bool,
 }
 impl Sheet {
     pub fn new(link: Arc<Link>, policy: &Policy) -> Self {
@@ -307,16 +343,18 @@ impl Sheet {
             template: template.to_owned(),
             close: policy.close.unwrap_or(false),
             sharer: None,
+            choose_service: false,
         }
     }
     fn for_plan(link: Arc<Link>, cfg: &Config) -> Self {
         let mut sheet = Self::new(link, &cfg.after);
-        sheet.sharer = cfg
-            .sharer
-            .and_then(|i| cfg.profiles.get(i))
-            .filter(|p| p.shares_urls())
-            .cloned();
+        sheet.choose(cfg.sharer, cfg);
         sheet
+    }
+
+    pub fn choose(&mut self, choice: Option<ShareVia>, cfg: &Config) {
+        self.sharer = choice.and_then(|via| via.resolve(cfg));
+        self.choose_service = false;
     }
 
     pub fn selected_url(&self) -> &str {
@@ -328,10 +366,15 @@ impl Sheet {
     }
 
     // Keep a shortcut override tied to the exact profile the user reviewed.
-    pub fn share_target(&self, current: &Config) -> Option<&Arc<Profile>> {
-        self.sharer
-            .as_ref()
-            .filter(|target| current.profiles.iter().any(|p| Arc::ptr_eq(p, target)))
+    pub fn share_target(&self, current: &Config) -> Option<ShareVia> {
+        match self.sharer.as_ref()? {
+            ShareVia::Profile(target) => current
+                .profiles
+                .iter()
+                .position(|p| Arc::ptr_eq(p, target))
+                .map(ShareVia::Profile),
+            ShareVia::Service(service) => Some(ShareVia::Service(*service)),
+        }
     }
 }
 
@@ -452,6 +495,10 @@ impl Shell {
         self.sheet = Some(Sheet::for_plan(link, &self.config));
         self.message(tr!("Choose a link format", "Выберите формат ссылки"), cx);
     }
+    pub(crate) fn show_link_with(&mut self, link: Arc<Link>, plan: &Config, cx: &mut Cx) {
+        self.sheet = Some(Sheet::for_plan(link, plan));
+        self.message(tr!("Choose a link format", "Выберите формат ссылки"), cx);
+    }
     pub(crate) fn copy_result(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.sheet else { return };
         if let Some(text) = sheet.link.format(&sheet.template) {
@@ -464,10 +511,18 @@ impl Shell {
     }
     pub(crate) fn share_result(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.sheet else { return };
-        let Some(profile) = sheet.share_target(&self.config).cloned() else {
-            return;
-        };
         let url = sheet.selected_url().to_owned();
+        let profile = match sheet.share_target(&self.config) {
+            Some(ShareVia::Profile(i)) => self.config.profiles[i].clone(),
+            Some(ShareVia::Service(service)) => {
+                match service.open_url(&url) {
+                    Ok(target) => cx.open_url(&target),
+                    Err(error) => self.fail(error, cx),
+                }
+                return;
+            }
+            None => return,
+        };
         let host = profile.host();
         let session = self.upload_session(&profile, cx);
         self.run(
@@ -538,11 +593,31 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn changing_a_result_service_leaves_the_default_and_clipboard_format_intact() {
+        let app = ShareVia::Service(crate::sharing::Service::Reddit);
+        let cfg = Config {
+            sharer: Some(app),
+            ..Default::default()
+        };
+        let mut sheet = Sheet::for_plan(Arc::new(Link::sample()), &cfg);
+        let template = sheet.template.clone();
+        assert_eq!(sheet.share_target(&cfg), Some(app));
+        sheet.choose_service = true;
+        let mail = ShareVia::Service(crate::sharing::Service::Email);
+        sheet.choose(Some(mail), &cfg);
+        assert!(!sheet.choose_service);
+        assert_eq!(sheet.share_target(&cfg), Some(mail));
+        sheet.choose(None, &cfg);
+        assert!(sheet.share_target(&cfg).is_none());
+        assert_eq!(cfg.sharer, Some(app));
+        assert_eq!(sheet.template, template);
+    }
+    #[test]
     fn sharing_requires_the_reviewed_profile_and_uses_the_selected_link() {
         let p = Profile(json!({"RequestURL":"https://hooks.invalid","DestinationType":16}));
         let mut cfg = Config {
             profiles: vec![Arc::new(p.clone())],
-            sharer: Some(0),
+            sharer: Some(ShareVia::Profile(0)),
             ..Default::default()
         };
         let link = Arc::new(Link::sample());

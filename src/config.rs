@@ -2,6 +2,7 @@ mod actions;
 mod destinations;
 use crate::cloud::Service;
 use crate::hosted::{Hosted, PasteHost, PublicHost};
+use crate::links::ShareVia;
 use crate::shorteners::{self, Shortener};
 use crate::storage::Storage;
 use crate::workflow::LinkRoute;
@@ -137,13 +138,15 @@ impl Profile {
             || self.0.get("RequestURL").is_some() && self.destination("URLShortener")
     }
     pub fn shares_urls(&self) -> bool {
-        self.0.get("RequestURL").is_some()
-            && self.destination("URLSharingService")
-            && !self.field("Body").eq_ignore_ascii_case("binary")
+        Service::of(self) == Some(Service::Pushbullet)
+            || self.0.get("RequestURL").is_some()
+                && self.destination("URLSharingService")
+                && !self.field("Body").eq_ignore_ascii_case("binary")
     }
     pub fn links_only(&self) -> bool {
         Shortener::of(self).is_some()
-            || ((self.shortens_urls() || self.destination("URLSharingService"))
+            || (self.0.get("RequestURL").is_some()
+                && (self.shortens_urls() || self.destination("URLSharingService"))
                 && !["ImageUploader", "TextUploader", "FileUploader"]
                     .iter()
                     .any(|k| self.destination(k)))
@@ -377,7 +380,7 @@ pub struct Config {
     pub text: Option<usize>,
     pub strict_routes: [bool; 3],
     pub shortener: Option<usize>,
-    pub sharer: Option<usize>,
+    pub sharer: Option<ShareVia>,
     pub folder: PathBuf,
     pub region: Option<crate::region::Remembered>,
     pub format: String,
@@ -555,12 +558,15 @@ impl Destinations {
         settings: &Value,
         task: &Value,
         profiles: &[std::sync::Arc<Profile>],
-    ) -> Option<usize> {
+    ) -> Option<ShareVia> {
         let selected = settings["URLSharingServiceDestination"]
             .as_str()
             .unwrap_or_default();
+        if selected == "Pushbullet" {
+            return self.cloud.get(selected).copied().map(ShareVia::Profile);
+        }
         if !matches!(selected, "" | "CustomURLSharingService") {
-            return None;
+            return crate::sharing::Service::from_key(selected).map(ShareVia::Service);
         }
         let index = if task["OverrideCustomUploader"] == true {
             &task["CustomUploaderIndex"]
@@ -571,7 +577,9 @@ impl Destinations {
         } else {
             &accounts["CustomURLSharingServiceSelected"]
         };
-        Self::override_index(&self.custom, index).filter(|&i| profiles[i].shares_urls())
+        Self::override_index(&self.custom, index)
+            .filter(|&i| profiles[i].shares_urls())
+            .map(ShareVia::Profile)
     }
     fn shortener(
         &self,
@@ -821,7 +829,7 @@ impl Config {
                     self.shortener = Some(i);
                 }
                 if self.profiles[i].shares_urls() {
-                    self.sharer = Some(i);
+                    self.sharer = Some(ShareVia::Profile(i));
                 }
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
@@ -1084,9 +1092,7 @@ impl Config {
         }
         if accounts.is_some() || defaults.get("URLSharingServiceDestination").is_some() {
             self.sharer = destinations.sharer(raw, defaults, defaults, &self.profiles);
-            if self.sharer.is_none()
-                && defaults["URLSharingServiceDestination"] == "CustomURLSharingService"
-            {
+            if self.sharer.is_none() && defaults.get("URLSharingServiceDestination").is_some() {
                 skipped += 1;
             }
         }

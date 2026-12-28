@@ -1,5 +1,6 @@
 use super::*;
-use crate::links::{self, Link, Sheet};
+use crate::links::{self, Link, ShareVia, Sheet};
+use crate::workflow::LinkRoute;
 
 #[derive(Clone, Copy)]
 pub(super) enum Target {
@@ -8,6 +9,117 @@ pub(super) enum Target {
     Shortcut(usize),
 }
 impl Shell {
+    fn select_sharing(&mut self, target: Target, choice: LinkRoute<ShareVia>, cx: &mut Cx) {
+        let value = match choice {
+            LinkRoute::Profile(via) => Some(via),
+            LinkRoute::Inherit => self.config.sharer,
+            LinkRoute::Missing => None,
+        };
+        match target {
+            Target::Result => {
+                if let Some(sheet) = &mut self.sheet {
+                    sheet.choose(value, &self.config);
+                    cx.notify();
+                }
+                return;
+            }
+            Target::Settings => self.config.sharer = value,
+            Target::Shortcut(i) => {
+                if let Some(binding) = self.config.keys.get_mut(i) {
+                    binding.workflow.sharer = choice;
+                }
+            }
+        }
+        self.save(cx);
+    }
+
+    pub(super) fn share_options(&self, cx: &Cx, target: Target) -> Div {
+        let selected = match target {
+            Target::Result => self
+                .sheet
+                .as_ref()
+                .and_then(|sh| sh.share_target(&self.config))
+                .map_or(LinkRoute::Missing, LinkRoute::Profile),
+            Target::Settings => self
+                .config
+                .sharer
+                .map_or(LinkRoute::Missing, LinkRoute::Profile),
+            Target::Shortcut(i) => self.config.keys[i].workflow.sharer,
+        };
+        let mut options = row().flex_wrap().gap_1().flex_shrink_0();
+        let add = |id: usize, label: String, choice: LinkRoute<ShareVia>, tip: String| {
+            chip(
+                cx,
+                ("share-choice", id),
+                label.clone(),
+                selected == choice,
+                move |s, cx| s.select_sharing(target, choice, cx),
+            )
+            .aria_label(label)
+            .h(px(28.))
+            .max_w(px(240.))
+            .overflow_hidden()
+            .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+        };
+        if matches!(target, Target::Shortcut(_)) {
+            options = options.child(add(
+                0,
+                tr!("Default", "Общее").into(),
+                LinkRoute::Inherit,
+                tr!(
+                    "Follow After upload settings",
+                    "Как в настройках после загрузки"
+                )
+                .into(),
+            ));
+        }
+        options = options.child(add(
+            1,
+            tr!("None", "Нет").into(),
+            LinkRoute::Missing,
+            tr!("No preset service", "Без выбранного сервиса").into(),
+        ));
+        for (n, service) in crate::sharing::ALL.into_iter().enumerate() {
+            options = options.child(add(
+                n + 2,
+                service.title().into(),
+                LinkRoute::Profile(ShareVia::Service(service)),
+                service.host().into(),
+            ));
+        }
+        for (i, p) in self
+            .config
+            .profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.shares_urls())
+        {
+            options = options.child(add(
+                2 + crate::sharing::ALL.len() + i,
+                p.name(),
+                LinkRoute::Profile(ShareVia::Profile(i)),
+                p.host(),
+            ));
+        }
+        let mut block = col().gap_1().flex_shrink_0();
+        if !matches!(target, Target::Result) {
+            block = block.child(title(tr!("Share URL", "Отправка ссылки")).mt_2());
+        }
+        block
+            .child(options)
+            .child(muted(if matches!(target, Target::Result) {
+                tr!(
+                    "Choose for this link only. Nothing is sent on selection.",
+                    "Только для этой ссылки. Выбор сервиса ничего не отправляет."
+                )
+            } else {
+                tr!(
+                    "The result screen asks before sharing the full URL.",
+                    "В окне результата вы сами подтверждаете отправку полного адреса."
+                )
+            }))
+    }
+
     pub(super) fn formats(&self, cx: &Cx, selected: Option<&str>, target: Target) -> Div {
         let cfg = &self.config;
         let mut list = links::presets().to_vec();
@@ -164,21 +276,62 @@ impl Shell {
                 "Ссылка не сокращена. Проверьте «Настройки → После загрузки»."
             )))
         }
-        if upload::check_url(url).is_ok()
-            && let Some(p) = sheet.share_target(&self.config)
-        {
-            body = body.child(
-                line()
-                    .flex_wrap()
-                    .child(muted(p.host()).min_w_0().flex_1().truncate())
-                    .child(btn(
-                        cx,
-                        "share-result",
-                        tr!("Send URL", "Отправить ссылку"),
-                        I::Link2,
-                        |s, cx| s.share_result(cx),
-                    )),
-            );
+        if upload::check_url(url).is_ok() {
+            let choice = sheet.share_target(&self.config);
+            let mut share = line().flex_wrap().child(btn(
+                cx,
+                "change-share",
+                tr!("Share URL", "Отправка ссылки"),
+                if sheet.choose_service {
+                    I::ChevronUp
+                } else {
+                    I::ChevronDown
+                },
+                |s, cx| {
+                    if let Some(sheet) = &mut s.sheet {
+                        sheet.choose_service = !sheet.choose_service;
+                        cx.notify();
+                    }
+                },
+            ));
+            if let Some(via) = choice {
+                let (host, action) = match via {
+                    ShareVia::Profile(i) => (
+                        self.config.profiles[i].host(),
+                        tr!("Send URL", "Отправить ссылку").into(),
+                    ),
+                    ShareVia::Service(service) => (
+                        service.host().to_string(),
+                        match service {
+                            crate::sharing::Service::Email => {
+                                tr!("New draft", "Создать письмо").to_string()
+                            }
+                            _ => {
+                                let name = service.title();
+                                tr_format!("Open {name}", "Открыть {name}")
+                            }
+                        },
+                    ),
+                };
+                share = share
+                    .child(muted(host.clone()).min_w_0().flex_1().truncate())
+                    .child(
+                        btn(cx, "share-result", action, I::Link2, |s, cx| {
+                            s.share_result(cx)
+                        })
+                        .tooltip(move |w, cx| {
+                            Tooltip::new(tr_format!(
+                                "Share the full URL with {host}",
+                                "Передать полный адрес в {host}"
+                            ))
+                            .build(w, cx)
+                        }),
+                    );
+            }
+            body = body.child(share);
+            if sheet.choose_service {
+                body = body.child(self.share_options(cx, Target::Result));
+            }
         }
         body = body.child(self.formats(cx, Some(&sheet.template), Target::Result));
         if link.short.is_none()
@@ -233,6 +386,7 @@ impl Shell {
                 c.tasks.link_qr,
                 |c| c.tasks.link_qr = !c.tasks.link_qr,
             ))
+            .child(self.share_options(cx, Target::Settings))
             .child(
                 muted(tr!(
                     "Clipboard format · example",

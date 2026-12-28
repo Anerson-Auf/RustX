@@ -33,6 +33,7 @@ mod recognize;
 mod recording;
 mod region;
 mod sequence;
+mod sharing;
 mod shorteners;
 mod storage;
 mod transfer;
@@ -343,7 +344,7 @@ impl Shell {
             if !profile.shortens_urls() && cfg.shortener == Some(*i) {
                 cfg.shortener = None;
             }
-            if !profile.shares_urls() && cfg.sharer == Some(*i) {
+            if !profile.shares_urls() && cfg.sharer == Some(links::ShareVia::Profile(*i)) {
                 cfg.sharer = None;
             }
             for (kind, slot) in [
@@ -361,7 +362,8 @@ impl Shell {
                 cfg.shortener.get_or_insert(cfg.profiles.len());
             }
             if profile.shares_urls() {
-                cfg.sharer.get_or_insert(cfg.profiles.len());
+                cfg.sharer
+                    .get_or_insert(links::ShareVia::Profile(cfg.profiles.len()));
             }
             if !profile.links_only()
                 && !profile.shared_folder()
@@ -1237,7 +1239,7 @@ impl Shell {
                 self.clear_review(cx);
                 self.sources = None;
                 self.page = Page::Capture;
-                return self.show_link(link, cx);
+                return self.show_link_with(link, &plan, cx);
             }
             "OpenScreenshotsFolder" => {
                 if let Err(e) = std::fs::create_dir_all(&plan.folder) {

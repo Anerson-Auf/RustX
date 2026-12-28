@@ -131,6 +131,83 @@ mod tests {
     };
 
     #[test]
+    fn share_services_resolve_numeric_and_named_overrides_without_rerouting_files() {
+        use crate::links::ShareVia;
+        use crate::sharing::{ALL, Service};
+        for version in [14u8, 17, 18, 22] {
+            let names = table(version, "URLSharingServiceDestination").unwrap();
+            for service in ALL {
+                let i = names
+                    .split_ascii_whitespace()
+                    .position(|k| k == service.key())
+                    .unwrap();
+                let prefs = json!({"Version":format!("{version}.0"),"DefaultTaskSettings":{
+                    "URLSharingServiceDestination":i,"AfterUploadJob":"ShareURL"
+                }});
+                let keys = json!({"Hotkeys":[
+                    {"HotkeyInfo":{"Hotkey":"F5"},"TaskSettings":{"Job":"ClipboardUpload","UseDefaultDestinations":false,"URLSharingServiceDestination":"Reddit","UseDefaultUploadSettings":false,"UploadSettings":{"ClipboardUploadShareURL":true}}},
+                    {"HotkeyInfo":{"Hotkey":"F6"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":false,"URLSharingServiceDestination":"Delicious"}},
+                    {"HotkeyInfo":{"Hotkey":"F7"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":true,"URLSharingServiceDestination":"Email"}}
+                ]});
+                let (mut cfg, _) = Config::default().merge(vec![prefs, keys]).unwrap();
+                let active = Some(ShareVia::Service(service));
+                assert_eq!(cfg.sharer, active);
+                assert!(cfg.profiles.is_empty() && !cfg.auto);
+                assert_eq!(cfg.after.panel, Some(true));
+                assert_eq!(cfg.keys.len(), 3);
+                cfg.remove_shortcut_profile(0);
+                let cfg: Config =
+                    serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+                let plan = cfg.snapshot(Some(&cfg.keys[0]));
+                assert_eq!(plan.sharer, Some(ShareVia::Service(Service::Reddit)));
+                assert!(matches!(
+                    plan.clipboard_url,
+                    crate::download::ClipboardUrl::Share
+                ));
+                assert!(cfg.snapshot(Some(&cfg.keys[1])).sharer.is_none());
+                assert_eq!(cfg.snapshot(Some(&cfg.keys[2])).sharer, active);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_webhook_indices_still_shift_and_do_not_fall_back_after_removal() {
+        use crate::links::ShareVia;
+        let mut cfg: Config = serde_json::from_value(json!({"sharer":1,"keys":[{
+            "keys":"F7","job":"RectangleRegion","workflow":{"sharer":{"profile":2}}
+        }]}))
+        .unwrap();
+        assert_eq!(cfg.sharer, Some(ShareVia::Profile(1)));
+        assert_eq!(
+            cfg.snapshot(Some(&cfg.keys[0])).sharer,
+            Some(ShareVia::Profile(2))
+        );
+        cfg.remove_shortcut_profile(0);
+        assert_eq!(
+            cfg.snapshot(Some(&cfg.keys[0])).sharer,
+            Some(ShareVia::Profile(1))
+        );
+        cfg.remove_shortcut_profile(1);
+        assert!(cfg.snapshot(Some(&cfg.keys[0])).sharer.is_none());
+        assert_eq!(serde_json::to_value(&cfg).unwrap()["sharer"], 1);
+    }
+
+    #[test]
+    fn pushbullet_uses_one_account_for_share_and_file_routes() {
+        let prefs = json!({"Version":"22.5","DefaultTaskSettings":{"URLSharingServiceDestination":9,"FileDestination":"Pushbullet","ImageDestination":"FileUploader","ImageFileDestination":"Pushbullet"}});
+        let accounts = json!({"PushbulletSettings":{"UserAPIKey":"sample-token","DeviceList":[{"Key":"device123"}],"SelectedDevice":0}});
+        let (cfg, _) = Config::default().merge(vec![prefs, accounts]).unwrap();
+        let via = cfg.sharer.unwrap().index().unwrap();
+        let p = &cfg.profiles[via];
+        assert_eq!(p.field("RustXService"), "Pushbullet");
+        assert_eq!(p.field("DeviceID"), "device123");
+        assert!(p.shares_urls() && !p.links_only() && !p.shortens_urls());
+        assert_eq!(cfg.image, Some(via));
+        assert_eq!(cfg.file, Some(via));
+        assert!(!cfg.auto);
+    }
+
+    #[test]
     fn custom_sharing_resolves_versioned_indices_and_never_uses_an_upload_account() {
         for (ver, flag) in [("14.0", 13), ("17.0", 13), ("18.0", 12), ("22.5", 12)] {
             let prefs = json!({"Version":ver,"DefaultTaskSettings":{"URLSharingServiceDestination":flag,"AfterUploadJob":"ShareURL","ImageDestination":"CustomImageUploader"}});
@@ -150,14 +227,22 @@ mod tests {
                 .unwrap();
             assert!(!cfg.auto);
             assert_eq!(cfg.after.panel, Some(true));
-            let p = &cfg.profiles[cfg.sharer.unwrap()];
+            let p = &cfg.profiles[cfg.sharer.unwrap().index().unwrap()];
             assert_eq!(p.host(), "https://first.invalid");
             assert!(p.links_only() && p.shares_urls() && !p.shortens_urls());
             assert!(!p.supports("img") && !p.supports("file") && !p.supports("text"));
             assert_eq!(cfg.keys.len(), 3);
             assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).sharer, cfg.sharer);
-            assert_eq!(cfg.snapshot(Some(&cfg.keys[2])).sharer, Some(2));
-            assert!(cfg.snapshot(Some(&cfg.keys[1])).sharer.is_none());
+            assert_eq!(
+                cfg.snapshot(Some(&cfg.keys[2])).sharer,
+                Some(crate::links::ShareVia::Profile(2))
+            );
+            assert_eq!(
+                cfg.snapshot(Some(&cfg.keys[1])).sharer,
+                Some(crate::links::ShareVia::Service(
+                    crate::sharing::Service::Email
+                ))
+            );
             let last = &cfg.profiles[2];
             assert_eq!(
                 (last.field("RequestMethod"), last.field("Body")),

@@ -485,6 +485,7 @@ impl Shell {
             toggle_flow!(copy_url, tr!("Copy uploaded link", "Копировать ссылку"));
             toggle_flow!(link_qr, tr!("Show link QR", "Показать QR ссылки"));
             toggle_flow!(after.panel, tr!("Show result", "Показать результат"));
+            body = body.child(self.share_options(cx, links_panel::Target::Shortcut(i)));
             toggle_flow!(
                 after.shorten,
                 tr!("Shorten every link", "Сокращать все ссылки")

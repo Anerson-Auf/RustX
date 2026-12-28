@@ -355,6 +355,9 @@ impl Session {
                 "Выберите профиль отправки URL"
             )
         );
+        if crate::cloud::Service::of(p) == Some(crate::cloud::Service::Pushbullet) {
+            return crate::cloud::pushbullet::share(p, input);
+        }
         request(p, Source::Text(input, Some("")), self, Purpose::Share)?;
         Ok(())
     }
