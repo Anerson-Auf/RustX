@@ -17,10 +17,11 @@ impl PasteHost {
 
     pub fn private_link(raw: &str) -> bool {
         Url::parse(raw.trim()).is_ok_and(|url| {
-            url.host_str().is_some_and(|host| {
-                let name = host.trim_end_matches('.');
-                name == "onetimesecret.com" || name.ends_with(".onetimesecret.com")
-            })
+            privatebin::recipient(&url)
+                || url.host_str().is_some_and(|host| {
+                    let name = host.trim_end_matches('.');
+                    name == "onetimesecret.com" || name.ends_with(".onetimesecret.com")
+                })
         })
     }
 }

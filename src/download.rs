@@ -88,8 +88,8 @@ pub fn parse(value: &str) -> Result<Vec<Url>> {
         ensure!(
             !crate::hosted::PasteHost::private_link(line),
             tr_format!(
-                "Line {number} · downloading can consume a one-time link",
-                "Строка {number} · скачивание может погасить одноразовую ссылку"
+                "Line {number} · private links cannot be downloaded",
+                "Строка {number} · скачивание закрытых ссылок недоступно"
             )
         );
         let mut url = Url::parse(line).map_err(|_| anyhow::Error::msg(bad))?;

@@ -210,8 +210,8 @@ impl Shell {
                     if crate::hosted::PasteHost::contains_private_link(text) {
                         return s.fail(
                             tr!(
-                                "Copy one-time links individually",
-                                "Копируйте одноразовые ссылки по отдельности"
+                                "Copy private links individually",
+                                "Копируйте закрытые ссылки по отдельности"
                             ),
                             cx,
                         );

@@ -290,17 +290,17 @@ impl Queue {
         queue.items.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(queue)
     }
-    pub fn has_one_time_link(&self) -> bool {
+    pub fn has_restricted_link(&self) -> bool {
         self.items
             .iter()
-            .any(|item| matches!(&item.state, State::Sent(link) if link.one_time()))
+            .any(|item| matches!(&item.state, State::Sent(link) if link.restricted()))
     }
     pub fn links(&self) -> String {
         self.items
             .iter()
             .filter_map(|i| {
                 if let State::Sent(url) = &i.state
-                    && !url.one_time()
+                    && !url.restricted()
                 {
                     Some(url.best())
                 } else {
@@ -544,11 +544,11 @@ impl Shell {
                 .items
                 .iter()
                 .any(|f| matches!(&f.state,State::Sent(l) if l.issue));
-            if q.has_one_time_link() {
+            if q.has_restricted_link() {
                 self.message(
                     tr!(
-                        "Copy one-time links individually",
-                        "Копируйте одноразовые ссылки по отдельности"
+                        "Copy private links individually",
+                        "Копируйте закрытые ссылки по отдельности"
                     ),
                     cx,
                 )
@@ -913,7 +913,7 @@ mod tests {
             url: "https://onetimesecret.com/secret/sample".into(),
             ..Default::default()
         }));
-        assert!(q.has_one_time_link());
+        assert!(q.has_restricted_link());
         assert_eq!(q.links(), "https://example.org/1");
     }
     #[test]

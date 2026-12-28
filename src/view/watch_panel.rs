@@ -437,8 +437,8 @@ impl Shell {
             let detail = match &e.item.state {
                 State::Ready => e.item.path.display().to_string(),
                 State::Sending => tr!("Uploading…", "Отправляю…").into(),
-                State::Sent(l) if l.one_time() => {
-                    tr!("One-time link ready", "Одноразовая ссылка готова").into()
+                State::Sent(l) if l.restricted() => {
+                    tr!("Private link ready", "Закрытая ссылка готова").into()
                 }
                 State::Sent(l) => l.best().to_owned(),
                 State::Failed(error) => error.clone(),

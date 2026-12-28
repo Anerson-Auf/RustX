@@ -259,12 +259,12 @@ impl From<&Entry> for Link {
     }
 }
 impl Link {
-    pub fn one_time(&self) -> bool {
+    pub fn restricted(&self) -> bool {
         crate::hosted::PasteHost::private_link(&self.url)
     }
 
     fn can_shorten(&self) -> bool {
-        self.short.is_none() && !self.one_time() && upload::check_url(&self.url).is_ok()
+        self.short.is_none() && !self.restricted() && upload::check_url(&self.url).is_ok()
     }
 
     fn name_path(&self) -> Option<&std::path::Path> {
@@ -280,7 +280,7 @@ impl Link {
         expand(template, Some(self))
     }
     pub fn clipboard(&self, policy: &Policy) -> String {
-        if self.one_time() {
+        if self.restricted() {
             return self.url.clone();
         }
         self.format(policy.template())
@@ -344,7 +344,7 @@ pub struct Sheet {
 }
 impl Sheet {
     pub fn new(link: Arc<Link>, policy: &Policy) -> Self {
-        let template = if link.one_time() {
+        let template = if link.restricted() {
             "$url"
         } else if link.format(policy.template()).is_some() {
             policy.template()
@@ -380,7 +380,7 @@ impl Sheet {
 
     // Keep a shortcut override tied to the exact profile the user reviewed.
     pub fn share_target(&self, current: &Config) -> Option<ShareVia> {
-        if self.link.one_time() {
+        if self.link.restricted() {
             return None;
         }
         match self.sharer.as_ref()? {
@@ -465,7 +465,7 @@ impl Shell {
         queue: Option<usize>,
         cx: &mut Cx,
     ) {
-        if !link.one_time()
+        if !link.restricted()
             && let Some(file) = &link.path
             && let Some(row) = self.config.history.iter_mut().find(|r| &r.path == file)
         {
@@ -485,27 +485,27 @@ impl Shell {
             q.items[i].state = crate::batch::State::Sent(link);
             return self.next_file(cx);
         }
-        if plan.copy_url && !link.one_time() {
+        if plan.copy_url && !link.restricted() {
             cx.write_to_clipboard(ClipboardItem::new_string(link.clipboard(&plan.after)));
             self.message(
                 tr!("Uploaded · link copied", "Загружено · ссылка скопирована"),
                 cx,
             )
-        } else if link.one_time() {
-            self.message(tr!("One-time link ready", "Одноразовая ссылка готова"), cx)
+        } else if link.restricted() {
+            self.message(tr!("Private link ready", "Закрытая ссылка готова"), cx)
         } else {
             self.message(link.best(), cx)
         }
         self.link_actions(link, &plan, cx)
     }
     pub(crate) fn link_actions(&mut self, link: Arc<Link>, plan: &Config, cx: &mut Cx) {
-        if plan.after.panel == Some(true) || link.issue || link.one_time() {
+        if plan.after.panel == Some(true) || link.issue || link.restricted() {
             native::show(self.window);
             self.page = Page::Capture;
             self.sheet = Some(Sheet::for_plan(link.clone(), plan));
             cx.notify();
         }
-        if plan.tasks.link_qr && !link.one_time() {
+        if plan.tasks.link_qr && !link.restricted() {
             self.show_qr(link.best().to_owned(), cx)
         }
     }
@@ -516,8 +516,8 @@ impl Shell {
         self.show_sheet(Sheet::for_plan(link, plan), cx)
     }
     fn show_sheet(&mut self, sheet: Sheet, cx: &mut Cx) {
-        let message = if sheet.link.one_time() {
-            tr!("One-time link ready", "Одноразовая ссылка готова")
+        let message = if sheet.link.restricted() {
+            tr!("Private link ready", "Закрытая ссылка готова")
         } else {
             tr!("Choose a link format", "Выберите формат ссылки")
         };
@@ -637,7 +637,7 @@ mod tests {
                 ..Link::default()
             });
             let sheet = Sheet::for_plan(link.clone(), &cfg);
-            assert!(link.one_time() && !link.can_shorten());
+            assert!(link.restricted() && !link.can_shorten());
             assert_eq!(link.clipboard(&cfg.after), link.url);
             assert_eq!(sheet.template, "$url");
             assert!(sheet.share_target(&cfg).is_none());

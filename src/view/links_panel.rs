@@ -236,7 +236,9 @@ impl Shell {
                 },
             ))
             .child(
-                title(if link.one_time() {
+                title(if link.restricted() && link.url.contains('#') {
+                    tr!("Encrypted paste", "Зашифрованный текст")
+                } else if link.restricted() {
                     tr!("One-time link", "Одноразовая ссылка")
                 } else {
                     tr!("Link formats", "Форматы ссылки")
@@ -260,14 +262,32 @@ impl Shell {
             I::Copy,
             |s, cx| s.copy_result(cx),
         )));
-        if link.one_time() {
-            return col().flex_1().gap_3().child(header)
-                .child(div().text_size(px(14.)).child(tr!(
+        if link.restricted() {
+            let hint = if link.url.contains('#') {
+                tr!(
+                    "The part after # contains the key. Send the entire link without a preview. Share any password separately.",
+                    "Часть после # содержит ключ. Отправьте полную ссылку без предпросмотра, а пароль передайте отдельно."
+                )
+            } else {
+                tr!(
                     "Copy the link and send it directly to the recipient. Opening it or generating a link preview can use it up.",
                     "Скопируйте ссылку и передайте получателю напрямую. При открытии или предпросмотре она может стать недоступной."
-                )))
-                .child(actions.child(btn(cx,"one-time-qr","QR",I::QrCode,move|s,cx|s.show_qr(qr.clone(),cx))))
-                .child(muted(tr!("RustX skips History. Your clipboard may keep a copy.","В истории RustX ссылки не будет. Она может остаться в буфере обмена.")));
+                )
+            };
+            return col()
+                .flex_1()
+                .gap_3()
+                .child(header)
+                .child(div().text_size(px(14.)).child(hint))
+                .child(
+                    actions.child(btn(cx, "one-time-qr", "QR", I::QrCode, move |s, cx| {
+                        s.show_qr(qr.clone(), cx)
+                    })),
+                )
+                .child(muted(tr!(
+                    "RustX skips History. Your clipboard may keep a copy.",
+                    "В истории RustX ссылки не будет. Она может остаться в буфере обмена."
+                )));
         }
         if upload::check_url(url).is_ok() {
             actions = actions

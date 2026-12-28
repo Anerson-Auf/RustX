@@ -337,8 +337,8 @@ impl Session {
         ensure!(
             !crate::hosted::PasteHost::private_link(input),
             tr!(
-                "Copy the one-time link directly",
-                "Скопируйте одноразовую ссылку напрямую"
+                "Copy this private link directly",
+                "Скопируйте закрытую ссылку напрямую"
             )
         );
         ensure!(
@@ -358,8 +358,8 @@ impl Session {
         ensure!(
             !crate::hosted::PasteHost::private_link(input),
             tr!(
-                "Copy the one-time link directly",
-                "Скопируйте одноразовую ссылку напрямую"
+                "Copy this private link directly",
+                "Скопируйте закрытую ссылку напрямую"
             )
         );
         ensure!(
