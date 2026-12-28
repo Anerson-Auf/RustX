@@ -6,7 +6,10 @@ use std::sync::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent};
 
+#[cfg(not(test))]
 const CLASS: *const u16 = windows_sys::w!("RustX.Tray.Host");
+#[cfg(test)]
+const CLASS: *const u16 = windows_sys::w!("RustX.Tray.TestHost");
 const TRAY_EVENT: u32 = WM_APP + 37;
 const TRAY_NOTICE: u32 = WM_APP + 38;
 const REBIND: u32 = WM_APP + 39;
@@ -118,14 +121,18 @@ impl Tray {
 
     fn new() -> Option<Self> {
         use windows_sys::Win32::UI::Shell::*;
+        // The window belongs to the worker. Its class belongs to the process.
+        static CLASS_ATOM: OnceLock<u16> = OnceLock::new();
         unsafe {
             let module = GetModuleHandleW(null());
             if taskbar_created() == 0
-                || RegisterClassW(&WNDCLASSW {
-                    lpfnWndProc: Some(tray_proc),
-                    hInstance: module,
-                    lpszClassName: CLASS,
-                    ..Default::default()
+                || *CLASS_ATOM.get_or_init(|| {
+                    RegisterClassW(&WNDCLASSW {
+                        lpfnWndProc: Some(tray_proc),
+                        hInstance: module,
+                        lpszClassName: CLASS,
+                        ..Default::default()
+                    })
                 }) == 0
             {
                 return None;
@@ -171,6 +178,11 @@ impl Tray {
                 DestroyWindow(window);
                 return None;
             }
+            #[cfg(test)]
+            {
+                data.uFlags &= !NIF_TIP;
+                tests::HOST.store(window as isize, Ordering::Release);
+            }
             Some(Self(data))
         }
     }
@@ -179,8 +191,12 @@ impl Drop for Tray {
     fn drop(&mut self) {
         use windows_sys::Win32::UI::Shell::*;
         unsafe {
-            Shell_NotifyIconW(NIM_DELETE, &self.0);
-            DestroyWindow(self.0.hWnd);
+            let _removed = Shell_NotifyIconW(NIM_DELETE, &self.0);
+            let _closed = DestroyWindow(self.0.hWnd);
+            #[cfg(test)]
+            if _removed != 0 && _closed != 0 {
+                tests::HOST.store(0, Ordering::Release);
+            }
         }
     }
 }
@@ -400,7 +416,10 @@ impl Worker {
                             }
                         }
                         RESTART | WM_TIMER => {
-                            if let Some(icon) = &tray {
+                            if let Some(icon) = &tray
+                                && (msg.message == RESTART
+                                    || (msg.hwnd == icon.0.hWnd && msg.wParam == 1))
+                            {
                                 if msg.message == RESTART {
                                     remaining = RETRIES;
                                 }
@@ -421,7 +440,76 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::{Bindings, Launch, RETRIES, Shortcut, launch, retry, tray_job};
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP};
+
+    // Cleared by Drop only after the shell and the hidden window acknowledge removal.
+    pub(super) static HOST: AtomicIsize = AtomicIsize::new(0);
+
+    #[test]
+    #[ignore = "Windows desktop only: briefly registers a private tray icon twice"]
+    fn isolated_tray_worker_lifecycle() {
+        use super::{DesktopEvent, Hotkeys, Instance, TRAY_EVENT, taskbar_created};
+        use std::{ptr::null, sync::mpsc, thread, time::Duration};
+        use windows_sys::Win32::{
+            Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND},
+            System::Threading::{CreateEventW, SetEvent},
+            UI::WindowsAndMessaging::{GetWindowThreadProcessId, IsWindowVisible, PostMessageW},
+        };
+        let (done, finished) = mpsc::channel();
+        let test = thread::spawn(move || {
+            for _ in 0..2 {
+                let name: Vec<_> = format!("Local\\RustX.TrayTest.{}\0", uuid::Uuid::new_v4())
+                    .encode_utf16()
+                    .collect();
+                let signal = unsafe { CreateEventW(null(), 0, 0, name.as_ptr()) };
+                let instance = Instance(signal as isize);
+                assert!(!signal.is_null());
+                assert_ne!(unsafe { GetLastError() }, ERROR_ALREADY_EXISTS);
+                let (tx, rx) = async_channel::bounded(8);
+                let keys = Hotkeys::start(instance, tx, &[], false).unwrap();
+                let next = || rx.recv_blocking().expect("tray worker quit unexpectedly");
+                assert!(matches!(next(), DesktopEvent::Bindings(errors) if errors.is_empty()));
+                assert!(matches!(next(), DesktopEvent::Tray(true)));
+                assert!(keys.tray_ready());
+                let hwnd = HOST.load(Ordering::Acquire) as HWND;
+                let mut pid = 0;
+                assert!(!hwnd.is_null());
+                assert_eq!(
+                    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) },
+                    keys.tid
+                );
+                assert_eq!(pid, std::process::id());
+                assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+
+                // Send only to this worker. No system broadcast or activation of a real instance.
+                assert_ne!(unsafe { SetEvent(signal) }, 0);
+                assert!(matches!(next(), DesktopEvent::Action("Restore")));
+                assert_ne!(
+                    unsafe { PostMessageW(hwnd, TRAY_EVENT, 1, WM_LBUTTONUP as isize) },
+                    0
+                );
+                assert!(matches!(next(), DesktopEvent::Action("Restore")));
+                keys.bind(&[], true);
+                assert!(matches!(next(), DesktopEvent::Bindings(errors) if errors.is_empty()));
+                assert_ne!(unsafe { PostMessageW(hwnd, taskbar_created(), 0, 0) }, 0);
+                assert!(matches!(next(), DesktopEvent::Tray(true)));
+                assert_eq!(unsafe { IsWindowVisible(hwnd) }, 0);
+                drop(keys); // WM_QUIT, worker join and NIM_DELETE
+                assert_eq!(HOST.load(Ordering::Acquire), 0);
+                assert!(rx.is_closed() && rx.is_empty());
+            }
+            done.send(()).unwrap();
+        });
+        if matches!(
+            finished.recv_timeout(Duration::from_secs(22)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ) {
+            panic!("tray worker did not finish in 22 seconds");
+        }
+        test.join().unwrap();
+    }
+
     #[test]
     fn second_start_and_tray_clicks_restore_without_registering_twice() {
         assert_eq!(launch(false, true), Launch::Start);
