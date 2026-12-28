@@ -223,7 +223,7 @@ pub(super) fn floating_bounds(
 }
 
 impl Selection {
-    fn imported_tools(&self) -> Option<&ToolLayout> {
+    pub(super) fn imported_tools(&self) -> Option<&ToolLayout> {
         self.tool_layout.as_deref().filter(|layout| {
             !self.file && !layout.is_empty() && self.guides.use_layout != Some(false)
         })
@@ -409,16 +409,16 @@ impl ToolLayout {
             (
                 Lift(None),
                 tr!(
-                    "Cut a shape and move · X",
-                    "Вырезать фигуру и переместить · X"
+                    "Cut and resize a piece · X",
+                    "Вырезать и растянуть фрагмент · X"
                 ),
                 I::Scissors,
             ),
             (
                 Clone(None),
                 tr!(
-                    "Copy a shape and move · Shift+X",
-                    "Копировать фигуру и переместить · Shift+X"
+                    "Copy and resize a piece · Shift+X",
+                    "Скопировать и растянуть фрагмент · Shift+X"
                 ),
                 I::Copy,
             ),
@@ -490,7 +490,54 @@ impl ToolLayout {
 }
 
 impl Selection {
+    pub(super) fn patch_commands(&self, mut row: Div, cx: &Cx) -> Div {
+        for (tool, name, caption, icon) in [
+            (
+                Tool::Clone(None),
+                tr!(
+                    "Copy and resize a piece · Shift+X",
+                    "Скопировать и растянуть фрагмент · Shift+X"
+                ),
+                tr!("Copy area", "Копировать"),
+                I::Copy,
+            ),
+            (
+                Tool::Lift(None),
+                tr!(
+                    "Cut and resize a piece · X",
+                    "Вырезать и растянуть фрагмент · X"
+                ),
+                tr!("Cut area", "Вырезать"),
+                I::Scissors,
+            ),
+        ] {
+            row = row.child(
+                sized_button(
+                    cx,
+                    self.tool_label(tool, name),
+                    icon,
+                    self.tool == tool,
+                    30.,
+                    move |s, _, _| s.select_tool(tool),
+                )
+                .w_auto()
+                .gap_1()
+                .px_2()
+                .text_size(px(12.))
+                .child(caption),
+            );
+        }
+        row.child(div().mx_1().h(px(18.)).w(px(1.)).bg(rgb(0x626674)))
+    }
+
     pub(super) fn patch_hint(&self) -> String {
+        if !self.active {
+            return tr!(
+                "Select the screenshot first, then draw the piece inside it",
+                "Сначала выделите область снимка, затем фрагмент внутри неё"
+            )
+            .into();
+        }
         match self.patch_shape {
             Tool::Polygon => tr!(
                 "Click vertices · Enter to close · Backspace to remove a vertex",
@@ -510,32 +557,8 @@ impl Selection {
 
     fn patch_strip(&self, cx: &Cx, limit: Pixels, size: f32) -> Div {
         use Tool::*;
-        let operation = if self.tool == Lift(None) {
-            tr!("Cut", "Вырезать")
-        } else {
-            tr!("Copy", "Копировать")
-        };
-        let mut strip = strip().max_w(limit).child(
-            div()
-                .px_2()
-                .text_size(px(13.))
-                .text_color(rgb(0xffffff))
-                .child(operation),
-        );
+        let mut strip = self.patch_commands(strip().max_w(limit), cx);
         for (t, name, icon) in [
-            (
-                Lift(None),
-                tr!("Cut and move · X", "Вырезать и переместить · X"),
-                I::Scissors,
-            ),
-            (
-                Clone(None),
-                tr!(
-                    "Copy and move · Shift+X",
-                    "Копировать и переместить · Shift+X"
-                ),
-                I::Copy,
-            ),
             (
                 Crop,
                 tr!("Rectangle · Tab", "Прямоугольник · Tab"),
@@ -554,9 +577,6 @@ impl Selection {
                 I::Pentagon,
             ),
         ] {
-            if t == Crop {
-                strip = strip.child(div().mx_1().h(px(18.)).w(px(1.)).bg(rgb(0x626674)));
-            }
             strip = strip.child(sized_button(
                 cx,
                 self.tool_label(t, name),
@@ -599,6 +619,9 @@ impl Selection {
         let mut count = 0;
         let mut more = false;
         for (t, name, icon) in catalog {
+            if layout.is_none() && matches!(t, Tool::Clone(_) | Tool::Lift(_)) {
+                continue;
+            }
             let item = layout.and_then(|l| l.item(t));
             if !self.all_tools && item.is_some_and(|i| !i.visible) {
                 more = true;

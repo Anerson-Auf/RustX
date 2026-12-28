@@ -388,6 +388,7 @@ mod tests {
     #[test]
     fn remove_shape_ignores_transparent_corners() {
         let mut mark = Mark {
+            patch: None,
             picture: None,
             style: Default::default(),
             tool: Tool::Oval,

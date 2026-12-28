@@ -22,12 +22,18 @@ fn corners(r: Rect) -> [Pt; 4] {
 pub(super) fn handles(m: &Mark) -> Vec<Pt> {
     match m.tool {
         Tool::Arrow | Tool::Line => m.points.clone(),
-        Tool::Text
-        | Tool::Balloon
-        | Tool::Step
-        | Tool::Pointer
-        | Tool::Lift(_)
-        | Tool::Clone(_) => vec![],
+        Tool::Text | Tool::Balloon | Tool::Step | Tool::Pointer => vec![],
+        Tool::Lift(_) | Tool::Clone(_) => {
+            let r = m.bounds();
+            let mut grips = corners(r).to_vec();
+            grips.extend([
+                (r.x + r.w / 2, r.y),
+                (r.x + r.w, r.y + r.h / 2),
+                (r.x + r.w / 2, r.y + r.h),
+                (r.x, r.y + r.h / 2),
+            ]);
+            grips
+        }
         _ => corners(m.bounds()).to_vec(),
     }
 }
@@ -35,6 +41,9 @@ pub(super) fn handles(m: &Mark) -> Vec<Pt> {
 pub(super) fn hit(m: &Mark, r: Rect, p: Pt, radius: i32) -> bool {
     if m.tool.selects() || m.shaped_patch() {
         return mouse::inside(m, p);
+    }
+    if m.patch_source().is_some() {
+        return (r.x..r.x + r.w).contains(&p.0) && (r.y..r.y + r.h).contains(&p.1);
     }
     let pad = radius + m.width / 2;
     if !(r.x - pad..=r.x + r.w + pad).contains(&p.0)
@@ -74,9 +83,54 @@ pub(super) fn snap(start: Pt, p: Pt, frame: Rect, line: bool) -> Pt {
     (start.0 + length * sx, start.1 + length * sy)
 }
 
+fn patch_size(r: Rect, handle: usize, p: Pt, frame: Rect, lock: bool) -> Rect {
+    let left = matches!(handle, 0 | 2 | 7);
+    let top = matches!(handle, 0 | 1 | 4);
+    let horizontal = !matches!(handle, 4 | 6);
+    let vertical = !matches!(handle, 5 | 7);
+    let ax = if left { r.x + r.w } else { r.x };
+    let ay = if top { r.y + r.h } else { r.y };
+    let max_w = if left { ax } else { frame.w - ax };
+    let max_h = if top { ay } else { frame.h - ay };
+    let mut w = if horizontal {
+        (if left { ax - p.0 } else { p.0 - ax }).clamp(2, max_w)
+    } else {
+        r.w
+    };
+    let mut h = if vertical {
+        (if top { ay - p.1 } else { p.1 - ay }).clamp(2, max_h)
+    } else {
+        r.h
+    };
+    if lock {
+        let sx = w as f64 / r.w as f64;
+        let sy = h as f64 / r.h as f64;
+        let scale = if !horizontal {
+            sy
+        } else if !vertical || (sx - 1.).abs() >= (sy - 1.).abs() {
+            sx
+        } else {
+            sy
+        };
+        let scale = scale
+            .min(max_w as f64 / r.w as f64)
+            .min(max_h as f64 / r.h as f64);
+        w = (r.w as f64 * scale).round().max(2.) as i32;
+        h = (r.h as f64 * scale).round().max(2.) as i32;
+    }
+    Rect {
+        x: if left { ax - w } else { ax },
+        y: if top { ay - h } else { ay },
+        w,
+        h,
+    }
+}
+
 pub(super) fn scaled(m: &Mark, handle: usize, p: Pt, frame: Rect, shift: bool) -> Mark {
     let mut next = m.clone();
-    if matches!(m.tool, Tool::Arrow | Tool::Line) {
+    if m.patch_source().is_some() {
+        next.resize(patch_size(m.bounds(), handle, p, frame, shift));
+    } else if matches!(m.tool, Tool::Arrow | Tool::Line) {
         next.points[handle] = if shift {
             snap(m.points[1 - handle], p, frame, true)
         } else {
@@ -119,6 +173,27 @@ pub(super) fn translate(m: &mut Mark, dx: i32, dy: i32, frame: Rect) {
     );
 }
 
+fn adjacent(r: Rect, area: Rect, layers: &[Mark]) -> Option<Pt> {
+    let (w, h) = (r.w + 8, r.h + 8);
+    [(w, 0), (0, h), (-w, 0), (0, -h)]
+        .into_iter()
+        .find(|&(dx, dy)| {
+            let (x, y) = (r.x + dx, r.y + dy);
+            x >= area.x
+                && y >= area.y
+                && x + r.w <= area.x + area.w
+                && y + r.h <= area.y + area.h
+                && !layers.iter().any(|m| {
+                    let Some(source) = m.patch_source() else {
+                        return false;
+                    };
+                    [source, m.bounds()]
+                        .iter()
+                        .any(|b| x < b.x + b.w && x + r.w > b.x && y < b.y + b.h && y + r.h > b.y)
+                })
+        })
+}
+
 impl Selection {
     pub(super) fn selection_index(&self) -> Option<usize> {
         self.selected.filter(|&i| {
@@ -137,9 +212,17 @@ impl Selection {
             && !e.modifiers.alt
         {
             let m = &self.scene.marks[i];
-            if let Some(handle) = handles(m)
+            let radius = if m.patch_source().is_some() {
+                let r = m.bounds();
+                radius.min(r.w.min(r.h) / 4)
+            } else {
+                radius
+            };
+            if let Some((handle, _)) = handles(m)
                 .iter()
-                .position(|&(x, y)| (p.0 - x).abs() <= radius && (p.1 - y).abs() <= radius)
+                .enumerate()
+                .filter(|&(_, &(x, y))| (p.0 - x).abs() <= radius && (p.1 - y).abs() <= radius)
+                .min_by_key(|&(_, &(x, y))| (x - p.0).abs() + (y - p.1).abs())
             {
                 self.drag = Some(Drag::Scale(i, handle, m.clone()));
                 return true;
@@ -227,26 +310,42 @@ impl Selection {
         }
         self.duplicate(m.clone());
         self.tool = Tool::Move;
-        self.hint.clear();
         self.refresh(cx);
         true
     }
     fn duplicate(&mut self, mut m: Mark) {
-        if matches!(m.tool, Tool::Lift(_)) {
-            // The original source is already transparent after the lift.
-            m.tool = Tool::Clone(Some(m.bounds()))
+        if !m.can_duplicate_patch(&self.scene.marks) {
+            self.hint = tr!(
+                "Copy a smaller area · shared pieces are limited to 48 MiB",
+                "Скопируйте меньшую область · лимит исходных фрагментов 48 МиБ"
+            )
+            .into();
+            return;
+        }
+        self.hint.clear();
+        if let Tool::Lift(src) = m.tool
+            && m.has_lift(&self.scene.marks)
+        {
+            m.tool = Tool::Clone(src);
         }
         if m.tool == Tool::Step {
             m.text = next_step(&self.scene.marks)
         }
         let r = m.bounds();
+        let bounds = self.scene.bounds();
         let offset = |edge, limit| if edge + 12 <= limit { 12 } else { -12 };
-        translate(
-            &mut m,
-            offset(r.x + r.w, self.desktop.w),
-            offset(r.y + r.h, self.desktop.h),
-            self.desktop,
-        );
+        let delta = if m.patch_source().is_some() {
+            adjacent(r, bounds, &self.scene.marks)
+        } else {
+            None
+        };
+        let (dx, dy) = delta.unwrap_or_else(|| {
+            (
+                offset(r.x + r.w, bounds.x + bounds.w),
+                offset(r.y + r.h, bounds.y + bounds.h),
+            )
+        });
+        translate(&mut m, dx, dy, self.desktop);
         self.selected = Some(self.scene.marks.len());
         if matches!(m.tool, Tool::Text | Tool::Balloon) {
             self.color = m.color;
@@ -327,6 +426,57 @@ impl Selection {
                 .px_2()
                 .child(tr_format!("Layer {n} / {count}", "Слой {n} / {count}")),
         );
+        let mark = &self.scene.marks[i];
+        if let Some(source) = mark.patch_source() {
+            let r = mark.bounds();
+            let cut = matches!(mark.tool, Tool::Lift(_));
+            if cut || !mark.has_lift(&self.scene.marks) {
+                bar = bar.child(button(
+                    cx,
+                    if cut {
+                        tr!("Restore original pixels", "Вернуть исходные пиксели")
+                    } else {
+                        tr!("Cut original pixels", "Вырезать исходные пиксели")
+                    },
+                    I::Scissors,
+                    cut,
+                    move |s, _, cx| {
+                        let mark = &mut s.scene.marks[i];
+                        s.history.record(Change::Replace(i, mark.clone()));
+                        mark.tool = if cut {
+                            Tool::Clone(Some(source))
+                        } else {
+                            Tool::Lift(Some(source))
+                        };
+                        s.refresh(cx);
+                    },
+                ));
+            }
+            bar = bar.child(
+                div()
+                    .px_1()
+                    .text_color(rgb(0x9bdbff))
+                    .child(format!("{} × {} px", r.w, r.h)),
+            );
+            if (source.w, source.h) != (r.w, r.h) {
+                bar = bar.child(button(
+                    cx,
+                    tr!("Original size", "Исходный размер"),
+                    I::RefreshCw,
+                    false,
+                    move |s, _, cx| {
+                        let mark = &mut s.scene.marks[i];
+                        s.history.record(Change::Replace(i, mark.clone()));
+                        mark.resize(Rect {
+                            x: r.x.min(s.desktop.w - source.w),
+                            y: r.y.min(s.desktop.h - source.h),
+                            ..source
+                        });
+                        s.refresh(cx);
+                    },
+                ));
+            }
+        }
         if self.scene.marks[i].tool == Tool::Picture {
             bar = bar
                 .child(button(
@@ -418,6 +568,7 @@ mod tests {
         Mark {
             tool,
             points: vec![(10, 10), (80, 70)],
+            patch: None,
             picture: None,
             style: Default::default(),
             width: 4,
@@ -458,6 +609,54 @@ mod tests {
         assert_eq!(shape.points, [(30, 20), (80, 70)]);
         translate(&mut shape, 31, -100, FRAME);
         assert_eq!(shape.points, [(50, 0), (100, 50)]);
+    }
+
+    #[test]
+    fn patch_side_grips_stretch_one_dimension_and_shift_preserves_ratio() {
+        let mut m = mark(Tool::Oval);
+        m.points = vec![(20, 20), (60, 40)];
+        let m = m.into_patch(true).unwrap();
+        assert_eq!(&handles(&m)[4..], &[(40, 20), (60, 30), (40, 40), (20, 30)]);
+        for (i, p, expected) in [
+            (4, (88, 12), (20, 12, 40, 28)),
+            (5, (72, 74), (20, 20, 52, 20)),
+            (6, (18, 52), (20, 20, 40, 32)),
+            (7, (12, 65), (12, 20, 48, 20)),
+            (0, (5, 8), (5, 8, 55, 32)),
+            (3, (90, 34), (20, 20, 70, 14)),
+        ] {
+            let resized = scaled(&m, i, p, FRAME, false);
+            let r = resized.bounds();
+            assert_eq!((r.x, r.y, r.w, r.h), expected);
+            assert_eq!(resized.patch_source(), Some(m.bounds()));
+            let restored = scaled(&resized, i, handles(&m)[i], FRAME, false);
+            assert_eq!(restored.outline(), m.outline());
+        }
+        let size = scaled(&m, 3, (80, 44), FRAME, true).bounds();
+        assert_eq!((size.w, size.h), (60, 30));
+        let size = scaled(&m, 6, (58, 66), FRAME, true).bounds();
+        assert_eq!((size.w, size.h), (80, 40));
+        assert_eq!(scaled(&m, 7, (80, 20), FRAME, false).bounds().w, 2);
+    }
+
+    #[test]
+    fn duplicates_fill_open_space_inside_the_crop() {
+        let mut m = mark(Tool::Crop);
+        m.points = vec![(4, 10), (24, 30)];
+        let first = m.into_patch(true).unwrap();
+        let mut second = first.clone();
+        second.shift(28, 0);
+        let mut third = second.clone();
+        third.shift(28, 0);
+        let layers = [first, second, third];
+        assert_eq!(
+            super::adjacent(layers[0].bounds(), FRAME, &layers),
+            Some((0, 28))
+        );
+        assert_eq!(
+            super::adjacent(layers[2].bounds(), FRAME, &layers),
+            Some((0, 28))
+        );
     }
 
     #[test]

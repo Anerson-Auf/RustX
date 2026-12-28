@@ -142,6 +142,7 @@ impl Remembered {
                 width: c.width,
                 color: 0xff8222,
                 text: String::new(),
+                patch: None,
                 picture: None,
                 style: Default::default(),
             };

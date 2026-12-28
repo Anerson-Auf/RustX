@@ -51,6 +51,7 @@ impl Tool {
 }
 #[derive(Clone)]
 pub struct Mark {
+    pub patch: Option<Arc<patch::Patch>>,
     pub style: TextStyle,
     pub picture: Option<Arc<RgbaImage>>,
     pub tool: Tool,
@@ -83,6 +84,11 @@ impl Mark {
         }
     }
     pub fn resize(&mut self, r: Rect) {
+        if self.patch.is_some() {
+            self.points[0] = (r.x, r.y);
+            self.points[1] = (r.x + r.w, r.y + r.h);
+            return;
+        }
         let old = self.bounds();
         for (x, y) in &mut self.points {
             *x = r.x + (*x - old.x) * r.w / old.w;
@@ -90,10 +96,10 @@ impl Mark {
         }
     }
     pub fn outline(&self) -> Vec<Pt> {
-        let mut points = self.points.clone();
-        if self.shaped_patch() {
+        if let Some(points) = self.patch_outline() {
             return points;
         }
+        let mut points = self.points.clone();
         let r = self.bounds();
         match self.tool {
             Tool::Lasso | Tool::Polygon => points.push(points[0]),
@@ -254,40 +260,9 @@ impl Mark {
                 return;
             }
             Tool::Lift(source) | Tool::Clone(source) => {
-                let Some(src) = source else { return };
-                if self.shaped_patch() {
+                if let Some(src) = source {
                     self.draw_patch(img, origin, src);
-                    return;
                 }
-                // Sample the composited layer before clearing, including earlier redactions.
-                let dx = r.x - (src.x - origin.x);
-                let dy = r.y - (src.y - origin.y);
-                if (dx, dy) == (0, 0) {
-                    return;
-                }
-                let sx = (src.x - origin.x).clamp(0, w as i32);
-                let sy = (src.y - origin.y).clamp(0, h as i32);
-                let end_x = (src.x + src.w - origin.x).min(w as i32);
-                let end_y = (src.y + src.h - origin.y).min(h as i32);
-                if end_x <= sx || end_y <= sy {
-                    return;
-                }
-                let patch = image::imageops::crop_imm(
-                    img,
-                    sx as u32,
-                    sy as u32,
-                    (end_x - sx) as u32,
-                    (end_y - sy) as u32,
-                )
-                .to_image();
-                if matches!(self.tool, Tool::Lift(_)) {
-                    for row in sy..end_y {
-                        let i = (row as usize * w as usize + sx as usize) * 4;
-                        let raw: &mut [u8] = img.as_mut();
-                        raw[i..i + (end_x - sx) as usize * 4].fill(0);
-                    }
-                }
-                image::imageops::replace(img, &patch, (sx + dx) as i64, (sy + dy) as i64);
                 return;
             }
             Tool::Cut | Tool::Hide => {
@@ -683,8 +658,11 @@ impl Scene {
                 hide.draw(&mut img, r, font);
             }
         }
+        let mut sources = patch::Sources::new(&self.marks);
         for mark in self.marks.iter().filter(|m| !m.tool.selects()) {
-            mark.draw(&mut img, r, font)
+            if !sources.draw(&mut img, r, mark) {
+                mark.draw(&mut img, r, font)
+            }
         }
         if let Some(mask) = mask {
             for (p, &a) in img.pixels_mut().zip(mask.data()) {
@@ -708,6 +686,7 @@ mod tests {
                 image::Rgba([233, 54, 10, 255]),
             )),
             crop: Mark {
+                patch: None,
                 picture: None,
                 style: Default::default(),
                 tool,

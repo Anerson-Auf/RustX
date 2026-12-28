@@ -1,10 +1,77 @@
 use super::*;
+use std::collections::HashMap;
+
+// Duplicated layers share immutable source geometry, never a desktop image.
+pub struct Patch {
+    contour: Vec<Pt>,
+}
 
 impl Mark {
-    // Rectangular patches have two opposite corners. Every other shape keeps
-    // its closed path at the destination, translated as one object.
+    pub fn has_lift(&self, marks: &[Mark]) -> bool {
+        marks.iter().any(|other| {
+            matches!(other.tool, Tool::Lift(_))
+                && other
+                    .patch
+                    .as_ref()
+                    .zip(self.patch.as_ref())
+                    .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        })
+    }
+
+    pub fn can_duplicate_patch(&self, marks: &[Mark]) -> bool {
+        if self.patch.is_none() {
+            return true;
+        }
+        // A shared source is rasterized once per composite, regardless of
+        // how many resized copies reference it. Charge only on the second use.
+        let mut uses = HashMap::new();
+        let mut bytes = 0u64;
+        for mark in marks.iter().chain(std::iter::once(self)) {
+            if let Some(patch) = &mark.patch
+                && let Some(src) = mark.patch_source()
+            {
+                let count = uses.entry(Arc::as_ptr(patch)).or_insert(0usize);
+                *count += 1;
+                if *count == 2 {
+                    bytes += src.w as u64 * src.h as u64 * 4;
+                }
+            }
+        }
+        bytes <= 48 * 1024 * 1024
+    }
+
+    pub fn patch_source(&self) -> Option<Rect> {
+        match self.tool {
+            Tool::Lift(r) | Tool::Clone(r) => r,
+            _ => None,
+        }
+    }
+
     pub fn shaped_patch(&self) -> bool {
-        matches!(self.tool, Tool::Lift(Some(_)) | Tool::Clone(Some(_))) && self.points.len() > 2
+        self.patch.as_ref().is_some_and(|p| !p.contour.is_empty())
+    }
+
+    pub(super) fn patch_outline(&self) -> Option<Vec<Pt>> {
+        let shape = &self.patch.as_ref()?.contour;
+        if shape.is_empty() {
+            return None;
+        }
+        let src = self.patch_source()?;
+        let dst = self.bounds();
+        let scale = |v: i32, a: i32, b: i32| {
+            ((i64::from(v) * i64::from(b) + i64::from(a / 2)) / i64::from(a)) as i32
+        };
+        Some(
+            shape
+                .iter()
+                .map(|&(x, y)| {
+                    (
+                        dst.x + scale(x, src.w, dst.w),
+                        dst.y + scale(y, src.h, dst.h),
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub fn into_patch(mut self, copy: bool) -> Option<Self> {
@@ -35,6 +102,16 @@ impl Mark {
                 self.points = self.outline();
             }
         }
+        let mut contour = Vec::new();
+        if self.tool != Tool::Crop {
+            contour = std::mem::take(&mut self.points);
+            for (x, y) in &mut contour {
+                *x -= r.x;
+                *y -= r.y;
+            }
+        }
+        self.patch = Some(Arc::new(Patch { contour }));
+        self.points = vec![(r.x, r.y), (r.x + r.w, r.y + r.h)];
         self.tool = if copy {
             Tool::Clone(Some(r))
         } else {
@@ -62,11 +139,16 @@ impl Mark {
             w: width,
             h: height,
         };
-        let Some(path) = self.path(area) else { return };
-        let Some(mut mask) = tiny_skia::Mask::new(width as u32, height as u32) else {
-            return;
+        let mask = if self.shaped_patch() {
+            let Some(path) = self.path(area) else { return };
+            let Some(mut mask) = tiny_skia::Mask::new(width as u32, height as u32) else {
+                return;
+            };
+            mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+            Some(mask)
+        } else {
+            None
         };
-        mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
         let lift = matches!(self.tool, Tool::Lift(_));
         // Read from the leading edge, like memmove. Overlap needs no second
         // RGBA buffer, only one byte of coverage per clipped source pixel.
@@ -74,10 +156,12 @@ impl Mark {
             let v = if dy > 0 { height - 1 - j } else { j };
             let sy = y + v - origin.y;
             let ty = sy + dy;
-            let row = &mask.data()[(v * width) as usize..];
+            let row = mask
+                .as_ref()
+                .map(|mask| &mask.data()[(v * width) as usize..]);
             for i in 0..width {
                 let u = if dx > 0 { width - 1 - i } else { i };
-                let a = u16::from(row[u as usize]);
+                let a = row.map_or(255, |row| u16::from(row[u as usize]));
                 if a == 0 {
                     continue;
                 }
@@ -92,9 +176,12 @@ impl Mark {
                         src.0 = [0; 4];
                     }
                 }
-                if piece.0[3] != 0 && (0..origin.w).contains(&tx) && (0..origin.h).contains(&ty) {
+                if (row.is_none() || piece.0[3] != 0)
+                    && (0..origin.w).contains(&tx)
+                    && (0..origin.h).contains(&ty)
+                {
                     let dst = &mut img[(tx as u32, ty as u32)];
-                    if piece.0[3] == 255 || dst.0[3] == 0 {
+                    if row.is_none() || piece.0[3] == 255 || dst.0[3] == 0 {
                         *dst = piece;
                     } else {
                         dst.blend(&piece);
@@ -102,6 +189,113 @@ impl Mark {
                 }
             }
         }
+    }
+}
+
+// Hold one clipped source per group only between its first and last draw.
+// Refresh from the current composite each pass so later redactions still apply.
+#[derive(Default)]
+struct Source {
+    uses: usize,
+    pixels: Option<RgbaImage>,
+}
+pub(super) struct Sources(HashMap<*const Patch, Source>);
+impl Sources {
+    pub(super) fn new(marks: &[Mark]) -> Self {
+        let mut sources = Self(HashMap::new());
+        for patch in marks.iter().filter_map(|m| m.patch.as_ref()) {
+            sources.0.entry(Arc::as_ptr(patch)).or_default().uses += 1;
+        }
+        sources
+    }
+
+    pub(super) fn draw(&mut self, img: &mut RgbaImage, area: Rect, mark: &Mark) -> bool {
+        let Some(src) = mark.patch_source() else {
+            return false;
+        };
+        let dst = mark.bounds();
+        let mut single = Source {
+            uses: 1,
+            pixels: None,
+        };
+        let source = mark
+            .patch
+            .as_ref()
+            .and_then(|p| self.0.get_mut(&Arc::as_ptr(p)))
+            .unwrap_or(&mut single);
+        source.uses -= 1;
+        // Keep the in-place overlap-safe path for native-size moves.
+        if source.uses == 0 && source.pixels.is_none() && (src.w, src.h) == (dst.w, dst.h) {
+            return false;
+        }
+        let x = src.x.max(area.x);
+        let y = src.y.max(area.y);
+        let w = (src.x + src.w).min(area.x + area.w) - x;
+        let h = (src.y + src.h).min(area.y + area.h) - y;
+        if w <= 0 || h <= 0 {
+            return true;
+        }
+        let (sx, sy) = ((x - area.x) as u32, (y - area.y) as u32);
+        let cut = matches!(mark.tool, Tool::Lift(_)) && src != dst;
+        let first = source.pixels.is_none();
+        let mask = if (first || cut) && mark.shaped_patch() {
+            let mut original = mark.clone();
+            original.points = vec![(src.x, src.y), (src.x + src.w, src.y + src.h)];
+            let Some(path) = original.path(Rect { x, y, w, h }) else {
+                return true;
+            };
+            let Some(mut mask) = tiny_skia::Mask::new(w as u32, h as u32) else {
+                return true;
+            };
+            mask.fill_path(&path, FillRule::EvenOdd, true, Transform::identity());
+            Some(mask)
+        } else {
+            None
+        };
+        let pixels = source.pixels.get_or_insert_with(|| {
+            image::imageops::crop_imm(&*img, sx, sy, w as u32, h as u32).to_image()
+        });
+        if mask.is_some() || cut {
+            for (u, v, pixel) in pixels.enumerate_pixels_mut() {
+                let a = mask
+                    .as_ref()
+                    .map_or(255, |m| u16::from(m.data()[(v * w as u32 + u) as usize]));
+                let coverage = |alpha: u8| ((u16::from(alpha) * a + 127) / 255) as u8;
+                if first {
+                    pixel[3] = coverage(pixel[3]);
+                }
+                if cut {
+                    let original = &mut img[(sx + u, sy + v)];
+                    let taken = coverage(original[3]);
+                    original[3] -= taken;
+                    if original[3] == 0 {
+                        original.0 = [0; 4];
+                    }
+                }
+            }
+        }
+        if src != dst || !first {
+            let map = |offset: i32, from: i32, to: i32| {
+                ((i64::from(offset) * i64::from(to) + i64::from(from / 2)) / i64::from(from)) as i32
+            };
+            let left = map(x - src.x, src.w, dst.w);
+            let top = map(y - src.y, src.h, dst.h);
+            let target = Rect {
+                x: dst.x - area.x + left,
+                y: dst.y - area.y + top,
+                w: map(x - src.x + w, src.w, dst.w) - left,
+                h: map(y - src.y + h, src.h, dst.h) - top,
+            };
+            if !mark.shaped_patch() && (src.w, src.h) == (dst.w, dst.h) {
+                image::imageops::replace(img, &*pixels, i64::from(target.x), i64::from(target.y));
+            } else if target.w > 0 && target.h > 0 {
+                annotations::paste(img, target, pixels);
+            }
+        }
+        if source.uses == 0 {
+            source.pixels = None;
+        }
+        true
     }
 }
 
@@ -115,6 +309,7 @@ mod tests {
                 image::Rgba([x as u8, y as u8, 93, 255])
             })),
             crop: Mark {
+                patch: None,
                 picture: None,
                 style: Default::default(),
                 tool: Tool::Crop,
@@ -127,6 +322,158 @@ mod tests {
             effects: None,
             font: Default::default(),
         }
+    }
+
+    #[test]
+    fn resized_lift_copies_share_the_original_and_never_resample_one_another() {
+        for shape in [
+            Tool::Crop,
+            Tool::Oval,
+            Tool::Rounded,
+            Tool::Polygon,
+            Tool::Lasso,
+        ] {
+            let mut s = scene();
+            let raw = s.flatten();
+            let points = if matches!(shape, Tool::Polygon | Tool::Lasso) {
+                vec![(10, 10), (30, 10), (20, 30)]
+            } else {
+                vec![(10, 10), (30, 30)]
+            };
+            let mut first = Mark {
+                tool: shape,
+                points,
+                ..s.crop.clone()
+            }
+            .into_patch(false)
+            .unwrap();
+            let src = first.patch_source().unwrap();
+            first.resize(Rect {
+                x: 15,
+                y: 12,
+                w: 32,
+                h: 22,
+            });
+            let mut second = first.clone();
+            second.tool = Tool::Clone(Some(src));
+            second.resize(Rect {
+                x: 55,
+                y: 45,
+                w: 40,
+                h: 50,
+            });
+            let mut third = second.clone();
+            third.resize(Rect {
+                x: 105,
+                y: 17,
+                ..src
+            });
+            s.marks = vec![first, second, third];
+            let output = s.flatten();
+            assert_eq!(output[(115, 24)], raw[(20, 17)]);
+            assert_eq!(output[(20, 11)].0, [0; 4]);
+            assert!((19..=21).contains(&output[(75, 64)].0[0]));
+            assert!(s.marks[1].has_lift(&s.marks));
+            s.marks[0].tool = Tool::Clone(Some(src));
+            assert!(!s.marks[1].has_lift(&s.marks));
+            assert_eq!(s.flatten()[(20, 11)], raw[(20, 11)]);
+            s.marks[0].tool = Tool::Lift(Some(src));
+            if shape != Tool::Crop {
+                assert_eq!(output[(56, 92)], raw[(56, 92)]);
+            }
+            s.marks[0].resize(Rect {
+                x: 80,
+                y: 8,
+                w: 9,
+                h: 23,
+            });
+            s.marks[1].resize(Rect {
+                x: 80,
+                y: 48,
+                w: 17,
+                h: 28,
+            });
+            let changed = s.flatten();
+            assert_eq!(changed[(115, 24)], raw[(20, 17)]);
+            let (r, preview) = s.preview();
+            let tile =
+                image::imageops::crop_imm(&changed, r.x as u32, r.y as u32, r.w as u32, r.h as u32)
+                    .to_image();
+            assert!(render(tile).as_bytes(0) == preview.as_bytes(0));
+            s.marks.push(Mark {
+                tool: Tool::Hide,
+                points: vec![(15, 12), (25, 23)],
+                ..s.crop.clone()
+            });
+            assert_eq!(s.flatten()[(115, 24)].0, [16, 17, 20, 255]);
+        }
+    }
+
+    #[test]
+    fn scaled_copies_clip_to_the_selected_pixels_and_preserve_transparency() {
+        let mut s = scene();
+        s.crop.points = vec![(20, 10), (150, 100)];
+        s.frame = render(RgbaImage::from_fn(160, 110, |x, _| {
+            image::Rgba(if x < 20 {
+                [255, 0, 0, 255]
+            } else if x < 40 {
+                [0, 0, 255, 128]
+            } else {
+                [0; 4]
+            })
+        }));
+        let mut piece = Mark {
+            tool: Tool::Crop,
+            points: vec![(10, 20), (40, 40)],
+            ..s.crop.clone()
+        }
+        .into_patch(true)
+        .unwrap();
+        piece.resize(Rect {
+            x: 60,
+            y: 40,
+            w: 60,
+            h: 35,
+        });
+        let mut other = piece.clone();
+        other.resize(Rect {
+            x: 100,
+            y: 12,
+            w: 30,
+            h: 24,
+        });
+        s.marks = vec![piece, other];
+        let image = s.flatten();
+        // The left third lies outside the crop; stretching does not pull it in.
+        assert_eq!(image[(59, 45)].0, [0; 4]);
+        assert_eq!(image[(70, 45)].0, [0, 0, 255, 128]);
+        assert_eq!(image[(89, 12)].0, [0; 4]);
+        assert_eq!(image[(97, 12)].0, [0, 0, 255, 128]);
+        assert!(!image.pixels().any(|p| p[0] == 255));
+    }
+
+    #[test]
+    fn repeated_copies_charge_each_shared_source_only_once() {
+        let make_patch = || {
+            Mark {
+                points: vec![(0, 0), (3840, 2160)],
+                ..scene().crop
+            }
+            .into_patch(true)
+            .unwrap()
+        };
+        let first = make_patch();
+        let mut layers = vec![first.clone(); 100];
+        assert!(first.can_duplicate_patch(&layers));
+        let other = make_patch();
+        layers.push(other.clone());
+        assert!(!other.can_duplicate_patch(&layers));
+        assert!(first.can_duplicate_patch(&layers));
+        assert!(
+            layers
+                .iter()
+                .all(|m| m.picture.is_none() && m.points.len() == 2)
+        );
     }
 
     #[test]

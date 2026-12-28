@@ -475,6 +475,7 @@ mod tests {
                 })
             });
             let mark = |tool, start, end| Mark {
+                patch: None,
                 picture: None,
                 style: Default::default(),
                 tool,
@@ -540,6 +541,7 @@ mod tests {
             font: Default::default(),
             frame: crate::editor::render(input),
             crop: crate::editor::Mark {
+                patch: None,
                 picture: None,
                 style: Default::default(),
                 tool: Tool::Crop,

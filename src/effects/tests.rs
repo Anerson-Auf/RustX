@@ -149,6 +149,7 @@ fn editor_masks_before_effects_and_exports_the_preview() {
             width: 2,
             color: 0x000000,
             text: String::new(),
+            patch: None,
             picture: None,
             style: Default::default(),
         };

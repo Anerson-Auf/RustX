@@ -114,6 +114,7 @@ fn insert(
     let r = placement.destination(scene, pic.dimensions())?;
     let mark = Mark {
         tool: Tool::Picture,
+        patch: None,
         picture: Some(Arc::new(pic)),
         style: Default::default(),
         points: vec![(r.x, r.y), (r.x + r.w, r.y + r.h)],

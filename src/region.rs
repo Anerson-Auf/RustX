@@ -399,6 +399,7 @@ pub fn select(
                         })
                         .detach();
                         let mut crop = Mark {
+                            patch: None,
                             picture: None,
                             style: Default::default(),
                             tool: Tool::Crop,
@@ -1024,7 +1025,7 @@ pub fn select(
                     let m=Mark{tool:s.patch_shape,points:vec![(25,91),(203,161)],..s.scene.crop.clone()};
                     s.accept_area(m,w,cx);
                     assert!(s.scene.marks[0].shaped_patch());
-                    assert!(!s.select_object((26,92),4,&MouseDownEvent::default(),cx));
+                    assert!(!s.select_object((31,97),4,&MouseDownEvent::default(),cx));
                     assert!(s.select_object((110,125),4,&MouseDownEvent::default(),cx));
                     s.move_to((250,192),Modifiers::default(),cx);
                     s.move_to((356,228),Modifiers::default(),cx);
@@ -1071,8 +1072,102 @@ pub fn select(
                 w.draw(cx).clear(cx);
                 w.render_to_image().unwrap().save("target/shape-patch.png").unwrap();
             })?;
+            _handle.update(cx,|_,w,cx| {
+                _selection.update(cx,|s,cx|{
+                    let press=|key|KeyDownEvent{keystroke:Keystroke::parse(key).unwrap(),is_held:false,prefer_character_input:false};
+                    let drag=|s:&mut Selection, start, end, cx:&mut Cx|{
+                        assert!(s.select_object(start,4,&MouseDownEvent::default(),cx));
+                        s.move_to(end,Modifiers::default(),cx);
+                        let transform=s.drag.take().unwrap();
+                        s.record_transform(transform);
+                        s.refresh(cx);
+                    };
+                    s.scene.marks.clear();
+                    s.history=History::default();
+                    s.select_tool(Tool::Move);
+                    s.file=false;
+                    s.active=false;
+                    s.quick=true;
+                    s.key(&press("shift-x"),w,cx);
+                    assert!(s.patching());
+                    let capture=s.scene.crop.clone();
+                    s.accept_area(capture,w,cx);
+                    assert!(s.active && s.patching() && s.scene.marks.is_empty());
+                    s.quick=false;
+                    s.file=true;
+                    let crop=s.scene.bounds();
+                    s.scene.marks.push(Mark {
+                        tool:Tool::Hide,points:vec![(crop.x,208),(crop.x+crop.w,crop.y+crop.h)],..s.scene.crop.clone()
+                    });
+                    let narrow=crop.w < 760;
+                    let (width,top,stretch,height)=if narrow {(136,254,210,90)}else{(196,304,312,116)};
+                    let piece=Mark{tool:Tool::Crop,points:vec![(18,88),(18+width,162)],..s.scene.crop.clone()};
+                    s.accept_area(piece,w,cx);
+                    drag(s,(80,125),(107,top+37),cx);
+                    s.key(&press("ctrl-d"),w,cx);
+                    s.key(&press("ctrl-d"),w,cx);
+                    assert_eq!(s.scene.marks.len(),4);
+                    let bounds=|s:&Selection| [1usize,2,3].map(|i| s.scene.marks[i].bounds());
+                    let initial=bounds(s);
+                    let third=45+2*(width+8);
+                    assert_eq!(initial.map(|r| (r.x,r.y)),[(45,top),(45+width+8,top),(third,top)]);
+                    if narrow {
+                        s.key(&press("ctrl-d"),w,cx);
+                        let wrapped=s.scene.marks[4].bounds();
+                        let next_row=if top+82+74<=crop.y+crop.h {top+82}else{top-82};
+                        assert_eq!((wrapped.x,wrapped.y),(third,next_row));
+                        s.key(&press("ctrl-z"),w,cx);
+                        assert_eq!(s.scene.marks.len(),4);
+                    }
+                    let scale=|s:&mut Selection,i:usize,handle:usize,end,cx:&mut Cx|{
+                        let r=s.scene.marks[i].bounds();
+                        let center=(r.x+r.w/2,r.y+r.h/2);
+                        drag(s,center,center,cx);
+                        let grip=layers::handles(&s.scene.marks[i])[handle];
+                        drag(s,grip,end,cx);
+                    };
+                    scale(s,1,5,(45+width-24,top+37),cx);
+                    assert_eq!(bounds(s),[Rect{w:width-24,..initial[0]},initial[1],initial[2]]);
+                    scale(s,2,6,(initial[1].x+width/2,top+height),cx);
+                    let two=bounds(s);
+                    let before=s.scene.flatten();
+                    assert_eq!(two[1],Rect{h:height,..initial[1]});
+                    scale(s,3,3,(third+stretch,top+94),cx);
+                    assert_eq!(bounds(s),[two[0],two[1],Rect{w:stretch,h:94,..initial[2]}]);
+                    let resized=s.scene.flatten();
+                    let sample=|x:i32,y:i32|((x-crop.x) as u32,(y-crop.y) as u32);
+                    let source=resized[sample(42,112)];
+                    for r in bounds(s) {
+                        assert_eq!(resized[sample(r.x+r.w/8,r.y+r.h/3)],source);
+                        assert_ne!(resized[sample(r.x+r.w+2,r.y+12)],source);
+                    }
+                    assert!(resized!=before);
+                    s.key(&press("ctrl-z"),w,cx);
+                    assert_eq!(bounds(s),two);
+                    assert!(s.scene.flatten()==before);
+                    s.key(&press("ctrl-y"),w,cx);
+                    assert!(s.scene.flatten()==resized);
+                    let center=(third+stretch/2,top+47);
+                    drag(s,center,center,cx);
+                    assert_eq!(s.selection_index(),Some(3));
+                });
+            })?;
+            for _ in 0..120 {
+                if !_selection.update(cx,|s,_|s.repainting){break}
+                cx.background_executor().timer(std::time::Duration::from_millis(25)).await;
+            }
+            _handle.update(cx,|_,w,cx|{
+                _selection.update(cx,|s,_|{
+                    let (bounds,image)=s.scene.preview();
+                    assert!(!s.repainting && s.preview_bounds==Some(bounds));
+                    assert!(s.preview.as_ref().unwrap().as_bytes(0).unwrap()==image.as_bytes(0).unwrap());
+                });
+                w.draw(cx).clear(cx);
+                w.render_to_image().unwrap().save("target/patch-resize.png").unwrap();
+            })?;
             _selection.update(cx, |s, cx| {
                 s.asking=false;
+                s.selected=None;
                 s.history=History::default();
                 s.scene.marks=original_marks;
                 s.preview_bounds=None;
@@ -1431,9 +1526,12 @@ impl Selection {
         }
         self.selected = None;
         let mut m = Mark {
+            patch: None,
             picture: None,
             style: self.text_style,
-            tool: if self.patching() {
+            tool: if self.patching() && !self.active {
+                Tool::Crop
+            } else if self.patching() {
                 self.patch_shape
             } else {
                 self.tool
@@ -1566,7 +1664,7 @@ impl Selection {
                 }
             }
         }
-        if matches!(drag, Drag::Scale(_, _, m) | Drag::Move(_, m, Some(_)) if m.tool == Tool::Picture || m.shaped_patch())
+        if matches!(drag, Drag::Scale(_, _, m) | Drag::Move(_, m, Some(_)) if m.tool == Tool::Picture || m.patch_source().is_some())
         {
             // Present the in-flight frame and coalesce fast pointer events into the next one.
             if self.repainting {
@@ -1596,6 +1694,21 @@ impl Selection {
             self.accept_region(m, w, cx);
             return;
         }
+        // A patch tool chosen before the first drag reserves that drag for
+        // the capture bounds. Even QuickCapture must wait for the edits.
+        if !self.active {
+            let r = m.bounds();
+            if r.w >= 2 && r.h >= 2 {
+                self.history.clear_regions(&mut self.scene.marks);
+                self.scene.crop = m;
+                self.active = true;
+                self.cleared = false;
+                self.hovered = None;
+                self.hint.clear();
+                cx.notify();
+            }
+            return;
+        }
         let Some(patch) = m.into_patch(self.tool == Tool::Clone(None)) else {
             self.hint = tr!("Draw a larger patch", "Выделите фрагмент побольше").into();
             return;
@@ -1603,11 +1716,7 @@ impl Selection {
         self.history.add(&mut self.scene.marks, patch);
         self.selected = Some(self.scene.marks.len() - 1);
         self.tool = Tool::Move;
-        self.hint = tr!(
-            "Drag the selection · Ctrl+Z to undo",
-            "Перетащите фрагмент · Ctrl+Z отменяет действие"
-        )
-        .into();
+        self.hint.clear();
     }
     fn accept_region(&mut self, m: Mark, w: &mut Window, cx: &mut Cx) {
         let r = m.bounds();
@@ -2071,6 +2180,9 @@ impl Selection {
         );
         let tools = self.tool_strip(cx, scale, limit);
         let mut actions = strip().max_w(limit);
+        if !self.patching() && self.imported_tools().is_none() {
+            actions = self.patch_commands(actions, cx);
+        }
         for (i, c) in [0xff512d, 0xffdb46, 0x33d595, 0x569bff, 0xffffff, 0x111016]
             .into_iter()
             .enumerate()
@@ -2255,6 +2367,9 @@ impl Selection {
             Some(Drag::Draw(m)) => m.bounds(),
             _ => self.scene.bounds(),
         };
+        let selected_patch = self
+            .selection_index()
+            .is_some_and(|i| self.scene.marks[i].patch_source().is_some());
         let hint = if let Some(r) = self.highlight() {
             tr_format!(
                 "{} × {} · Click to select · Alt for window · Drag for area",
@@ -2296,6 +2411,12 @@ impl Selection {
             .into()
         } else if !self.hint.is_empty() {
             self.hint.clone()
+        } else if selected_patch {
+            tr!(
+                "Drag to move · Pull edges to stretch · Shift locks ratio · Ctrl+D duplicates",
+                "Тяните за край для растяжения · Shift — пропорции · Ctrl+D — дубликат"
+            )
+            .into()
         } else if self.default == Finish::Scroll && self.auto_scroll {
             tr!(
                 "Enter to auto-scroll · repeat shortcut to save · Esc to cancel",
@@ -2354,7 +2475,7 @@ impl Selection {
                 b.child(self.layer_bar(i, cx).max_w(limit))
             })
             .when(
-                self.selection_index().is_none() || !self.hint.is_empty(),
+                self.selection_index().is_none() || selected_patch || !self.hint.is_empty(),
                 |b| {
                     b.child(
                         strip()
@@ -2429,7 +2550,8 @@ impl Render for Selection {
             Some(Drag::Draw(m)) => Some(m),
             _ => None,
         };
-        let selecting = !self.patching() && draft.is_some_and(|m| m.tool.selects());
+        let selecting =
+            (!self.patching() || !self.active) && draft.is_some_and(|m| m.tool.selects());
         let crop = draft.filter(|_| selecting).unwrap_or(&self.scene.crop);
         let Rect { x, y, w: width, h } = crop.bounds();
         let rect = |a, b, c, e| {
@@ -2492,28 +2614,7 @@ impl Render for Selection {
             )
         }
         let moving = match &self.drag {
-            Some(Drag::Move(_, prev, Some(i))) => {
-                let current = &self.scene.marks[*i];
-                if matches!(prev.tool, Tool::Lift(_) | Tool::Clone(_))
-                    && !prev.shaped_patch()
-                    && let Some(image) = &self.preview
-                {
-                    let before = prev.bounds();
-                    let after = current.bounds();
-                    let cutout = rect(after.x, after.y, after.w, after.h)
-                        .overflow_hidden()
-                        .child(
-                            rect(sx - before.x, sy - before.y, sw, sh)
-                                .child(img(image.clone()).size_full().object_fit(ObjectFit::Fill)),
-                        );
-                    if matches!(prev.tool, Tool::Lift(_)) {
-                        layer = layer
-                            .child(rect(before.x, before.y, before.w, before.h).bg(rgb(0x27292f)))
-                    }
-                    layer = layer.child(cutout);
-                }
-                Some(current)
-            }
+            Some(Drag::Move(_, _, Some(i))) => Some(&self.scene.marks[*i]),
             Some(Drag::Scale(i, ..)) => Some(&self.scene.marks[*i]),
             _ => None,
         };
@@ -2581,20 +2682,26 @@ impl Render for Selection {
         } else if let Some(i) = self.selection_index() {
             let mark = &self.scene.marks[i];
             let r = self.scene.object_bounds(mark);
-            if !mark.shaped_patch() {
-                layer = layer.child(
-                    rect(r.x, r.y, r.w, r.h)
-                        .border_1()
-                        .border_color(rgb(0x55ccff)),
-                );
-            }
-            for (a, b) in layers::handles(mark) {
+            layer = layer.child(rect(r.x, r.y, r.w, r.h).border_1().border_color(
+                if mark.shaped_patch() {
+                    rgba(0x55ccff99)
+                } else {
+                    rgba(0x55ccffff)
+                },
+            ));
+            for (handle, (a, b)) in layers::handles(mark).into_iter().enumerate() {
+                let (width, height) = match handle {
+                    4 | 6 => (15., 7.),
+                    5 | 7 => (7., 15.),
+                    _ => (9., 9.),
+                };
                 layer = layer.child(
                     div()
                         .absolute()
-                        .left(to_px(a) - px(4.))
-                        .top(to_px(b) - px(4.))
-                        .size(px(9.))
+                        .left(to_px(a) - px((width - 1.) / 2.))
+                        .top(to_px(b) - px((height - 1.) / 2.))
+                        .w(px(width))
+                        .h(px(height))
                         .rounded_sm()
                         .bg(rgb(0x55ccff))
                         .border_1()
@@ -2653,7 +2760,9 @@ impl Render for Selection {
             div()
                 .absolute()
                 .size_full()
-                .cursor(if self.tool == Tool::Pan {
+                .cursor(if matches!(self.drag, Some(Drag::Move(_, _, Some(_)))) {
+                    CursorStyle::ClosedHand
+                } else if self.tool == Tool::Pan {
                     CursorStyle::OpenHand
                 } else {
                     CursorStyle::Crosshair
@@ -2723,6 +2832,7 @@ mod tests {
                 image::Rgba([90, 68, 51, 255]),
             )),
             crop: Mark {
+                patch: None,
                 picture: None,
                 style: Default::default(),
                 tool: Tool::Crop,

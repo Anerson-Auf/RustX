@@ -978,6 +978,7 @@ pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
                             width: 2,
                             color: 0,
                             text: String::new(),
+                            patch: None,
                             picture: None,
                             style: Default::default(),
                         };
