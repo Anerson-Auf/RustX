@@ -361,6 +361,12 @@ fn load_font() -> Option<fontdue::Font> {
     let path = std::path::PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts/segoeuib.ttf");
     fontdue::Font::from_bytes(std::fs::read(path).ok()?, fontdue::FontSettings::default()).ok()
 }
+const STEP_FONT: u8 = 17;
+
+fn step_origin((x, y): Pt, digits: &str) -> Pt {
+    (x - digits.len() as i32 * 5, y + 6 - i32::from(STEP_FONT))
+}
+
 fn draw_text(
     image: &mut RgbaImage,
     (x, y): Pt,
@@ -370,8 +376,12 @@ fn draw_text(
     style: TextStyle,
     font: &fontdue::Font,
 ) {
-    let size = if step { 17. } else { f32::from(style.size) };
-    let start = if step { x - (text.len() as i32) * 5 } else { x };
+    let size = f32::from(if step { STEP_FONT } else { style.size });
+    let (start, y) = if step {
+        step_origin((x, y), text)
+    } else {
+        (x, y)
+    };
     let pad = style.padding();
     let contrast = label::contrast(color);
     if !step && style.backdrop == TextBackdrop::Panel {
@@ -396,8 +406,7 @@ fn draw_text(
             let (m, alpha) = font.rasterize(c, size);
             for (i, a) in alpha.iter().enumerate() {
                 let px = x + m.xmin + (i % m.width) as i32;
-                let py = y + if step { 6 } else { size as i32 } - m.ymin - m.height as i32
-                    + (i / m.width) as i32;
+                let py = y + size as i32 - m.ymin - m.height as i32 + (i / m.width) as i32;
                 if *a == 0 {
                     continue;
                 }
@@ -554,18 +563,41 @@ impl Scene {
         };
         for mark in &self.marks {
             let pad = match mark.tool {
-                Tool::Spot | Tool::Balloon | Tool::Step => return area,
-                Tool::Text => {
-                    // A plain label is independent of the crop boundary. Leave one em
-                    // around the advance box for overhanging glyphs and combining marks.
+                Tool::Spot => return area,
+                Tool::Step => {
+                    // Numbered steps use a 16 px disc and center the digits
+                    // separately from the stroke and text style.
                     let origin = mark.bounds();
-                    let label = annotations::label_bounds(
-                        (origin.x, origin.y),
+                    include(origin, 18);
+                    let digits = annotations::label_bounds(
+                        step_origin((origin.x, origin.y), &mark.text),
                         &mark.text,
-                        mark.style.size,
+                        STEP_FONT,
                         self.font.get_or_init(load_font).as_ref(),
                         None,
                     );
+                    include(digits, i32::from(STEP_FONT));
+                    continue;
+                }
+                Tool::Text | Tool::Balloon => {
+                    let origin = mark.bounds();
+                    let balloon = mark.tool == Tool::Balloon;
+                    // Position the balloon in the original crop first. A tile
+                    // containing both the label and its pointer preserves the
+                    // same side and edge clamping when it is rendered.
+                    let mut label = annotations::label_bounds(
+                        (origin.x - area.x, origin.y - area.y),
+                        &mark.text,
+                        mark.style.size,
+                        self.font.get_or_init(load_font).as_ref(),
+                        balloon.then_some((area.w as u32, area.h as u32)),
+                    );
+                    label.x += area.x;
+                    label.y += area.y;
+                    if balloon {
+                        include(origin, 2);
+                    }
+                    // Leave one em for overhanging glyphs and combining marks.
                     include(label, i32::from(mark.style.size) + mark.style.padding());
                     continue;
                 }
@@ -756,16 +788,18 @@ mod tests {
         }));
         s.crop.points = vec![(20, 20), (700, 430)];
         let original = s.flatten();
-        for backdrop in [
-            TextBackdrop::Plain,
-            TextBackdrop::Panel,
-            TextBackdrop::Outline,
+        for (tool, text, backdrop) in [
+            (Tool::Text, "jÁg\nЙу", TextBackdrop::Plain),
+            (Tool::Text, "jÁg\nЙу", TextBackdrop::Panel),
+            (Tool::Text, "jÁg\nЙу", TextBackdrop::Outline),
+            (Tool::Step, "123", TextBackdrop::Plain),
+            (Tool::Balloon, "jÁg\nЙу", TextBackdrop::Plain),
         ] {
-            for point in [(210, 105), (21, 21), (644, 390)] {
+            for point in [(210, 105), (21, 21), (644, 390), (350, 260)] {
                 s.marks = vec![Mark {
-                    tool: Tool::Text,
+                    tool,
                     points: vec![point; 2],
-                    text: "jÁg\nЙу".into(),
+                    text: text.into(),
                     style: TextStyle { size: 36, backdrop },
                     color: 0xffffff,
                     ..s.crop.clone()
@@ -788,7 +822,10 @@ mod tests {
                     i64::from(area.x - 20),
                     i64::from(area.y - 20),
                 );
-                assert!(expected == s.flatten());
+                assert!(
+                    expected == s.flatten(),
+                    "preview mismatch for {tool:?} at {point:?}"
+                );
                 assert_eq!(s.sample((50, 350), Some(&tile)), Some(0x325e42));
             }
         }
@@ -807,6 +844,13 @@ mod tests {
         let area = s.preview_rect();
         assert_eq!((area.w, area.h), (212, 72));
         assert_eq!(area.w * area.h * 4, 61056);
+        for (tool, text) in [(Tool::Step, "3"), (Tool::Balloon, "Save")] {
+            s.marks[0].tool = tool;
+            s.marks[0].text = text.into();
+            s.marks[0].points = vec![(1920, 1080); 2];
+            let tile = s.preview_rect();
+            assert!(tile.w * tile.h * 4 < 128 * 1024);
+        }
     }
     #[test]
     fn eraser_continues_rows_and_respects_later_masks() {
