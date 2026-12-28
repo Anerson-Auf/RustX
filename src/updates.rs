@@ -17,6 +17,7 @@ use ring::{digest, signature};
 use semver::Version;
 use serde_json::Value;
 use std::{
+    io::{self, Read},
     path::PathBuf,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -82,19 +83,23 @@ fn newer(tag: &str) -> Result<Option<Version>, String> {
         && v > Version::parse(CURRENT).expect("package version"))
     .then_some(v))
 }
-async fn download(
+async fn download_file(
     endpoint: &str,
     max: usize,
-    progress: Option<&watch::Sender<UpdateProgress>>,
-) -> Result<Vec<u8>, String> {
+    payload: Option<(PathBuf, watch::Sender<UpdateProgress>)>,
+) -> Result<tempfile::NamedTempFile, String> {
     let endpoint = endpoint.to_owned();
-    let progress = progress.cloned();
     tokio::task::spawn_blocking(move || {
         use std::{
-            io::{Read, Seek},
+            io::Seek,
             process::{Command, Stdio},
         };
-        let mut file = tempfile::tempfile().map_err(|e| e.to_string())?;
+        // Keep the large payload on the install volume so staging is a rename.
+        let mut file = match &payload {
+            Some((dir, _)) => tempfile::NamedTempFile::new_in(dir),
+            None => tempfile::NamedTempFile::new(),
+        }
+        .map_err(|e| e.to_string())?;
         let mut cmd = Command::new("gh");
         #[cfg(windows)]
         {
@@ -111,7 +116,7 @@ async fn download(
             .arg(endpoint)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .stdout(file.try_clone().map_err(|e| e.to_string())?)
+            .stdout(file.as_file().try_clone().map_err(|e| e.to_string())?)
             .spawn()
             .map_err(|_| {
                 tr!(
@@ -121,8 +126,8 @@ async fn download(
             })?;
         let start = Instant::now();
         loop {
-            let bytes = file.metadata().map_or(0, |m| m.len());
-            let cancelled = progress.as_ref().is_some_and(|tx| {
+            let bytes = file.as_file().metadata().map_or(0, |m| m.len());
+            let cancelled = payload.as_ref().is_some_and(|(_, tx)| {
                 tx.send(UpdateProgress::Downloading {
                     bytes,
                     bytes_per_second: (bytes as f64 / start.elapsed().as_secs_f64().max(0.1))
@@ -150,24 +155,33 @@ async fn download(
             }
             std::thread::sleep(Duration::from_millis(150));
         }
-        let mut bytes = Vec::new();
-        file.rewind()
-            .and_then(|_| file.take((max + 1) as u64).read_to_end(&mut bytes))
-            .map_err(|e| e.to_string())?;
-        if bytes.is_empty() || bytes.len() > max {
+        file.rewind().map_err(|e| e.to_string())?;
+        let len = file.as_file().metadata().map_err(|e| e.to_string())?.len();
+        if len == 0 || len > max as u64 {
             return Err(tr!("Invalid update size", "Неверный размер обновления").to_string());
         }
-        Ok(bytes)
+        Ok(file)
     })
     .await
     .map_err(|_| tr!("Download interrupted", "Загрузка прервана"))?
 }
+async fn download_small(endpoint: &str, max: usize) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let file = download_file(endpoint, max, None).await?;
+    let mut bytes = Vec::new();
+    tokio::fs::File::from_std(file.into_file())
+        .take(max as u64 + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if bytes.is_empty() || bytes.len() > max {
+        return Err(tr!("Invalid update size", "Неверный размер обновления").to_string());
+    }
+    Ok(bytes)
+}
 pub async fn check(manual: bool) -> Result<Option<String>, String> {
     directory()?;
-    let bytes = download(&format!("{API}/latest"), 2 * 1024 * 1024, None).await?;
-    if bytes.is_empty() {
-        return Ok(None);
-    }
+    let bytes = download_small(&format!("{API}/latest"), 2 * 1024 * 1024).await?;
     let metadata: Value = serde_json::from_slice(&bytes)
         .map_err(|_| tr!("No version information", "Нет данных о версии"))?;
     if metadata["draft"] != false || metadata["prerelease"] != false {
@@ -203,20 +217,41 @@ pub async fn check(manual: bool) -> Result<Option<String>, String> {
     }
     Ok(Some(v.to_string()))
 }
-fn verify(v: &Version, key: &[u8], data: &[u8], sig: &[u8]) -> Result<(), String> {
+fn file_hash(mut file: impl Read) -> io::Result<[u8; 32]> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = [0; 65536];
+    let mut total = 0;
+    loop {
+        let n = file.read(&mut buffer)?;
+        total += n;
+        if total == 0 || total > LIMIT {
+            return Err(io::Error::other(tr!(
+                "Invalid update size",
+                "Неверный размер обновления"
+            )));
+        }
+        if n == 0 {
+            break;
+        }
+        hash.update(&buffer[..n]);
+    }
+    Ok(hash
+        .finish()
+        .as_ref()
+        .try_into()
+        .expect("SHA256 is 32 bytes"))
+}
+fn verify(v: &Version, key: &[u8], data: impl Read, sig: &[u8]) -> Result<[u8; 32], String> {
     if key != KEY {
         return Err(tr!("Update key mismatch", "Не совпадает ключ обновлений").into());
     }
-    let hash = digest::digest(&digest::SHA256, data);
-    let hex: String = hash
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash = file_hash(data).map_err(|e| e.to_string())?;
+    let hex: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let payload = format!("RustX/windows-x64/app/{v}/{hex}");
     signature::UnparsedPublicKey::new(&signature::RSA_PKCS1_2048_8192_SHA256, key)
         .verify(payload.as_bytes(), sig)
-        .map_err(|_| tr!("Invalid update signature", "Неверная подпись обновления").into())
+        .map_err(|_| tr!("Invalid update signature", "Неверная подпись обновления").to_string())?;
+    Ok(hash)
 }
 pub async fn prepare(
     version: String,
@@ -237,7 +272,7 @@ pub async fn prepare(
     }
     let v = newer(&format!("v{version}"))?
         .ok_or(tr!("No version information", "Нет данных о версии"))?;
-    let bytes = download(&format!("{API}/tags/v{v}"), 2 << 20, None).await?;
+    let bytes = download_small(&format!("{API}/tags/v{v}"), 2 << 20).await?;
     let metadata: Value = serde_json::from_slice(&bytes)
         .map_err(|_| tr!("Missing release information", "Нет описания релиза"))?;
     let find = |name: &str| -> Result<String, String> {
@@ -256,15 +291,14 @@ pub async fn prepare(
         ))
     };
     let name = asset(&v);
-    let sig = download(&find(&format!("{name}.sig"))?, 1024, None).await?;
-    let data = download(&find(&name)?, LIMIT, Some(&progress)).await?;
+    let sig = download_small(&find(&format!("{name}.sig"))?, 1024).await?;
+    let data = download_file(&find(&name)?, LIMIT, Some((dir.clone(), progress.clone()))).await?;
     progress
         .send(UpdateProgress::Verifying)
         .map_err(|_| tr!("Download cancelled", "Загрузка отменена"))?;
     tokio::task::spawn_blocking(move || {
-        verify(&v, &key, &data, &sig)?;
         #[cfg(windows)]
-        return windows::stage(dir, v, &data, &sig).map_err(|e| e.to_string());
+        return windows::stage(dir, v, data, &key, &sig).map_err(|e| e.to_string());
         #[cfg(not(windows))]
         Err::<ApplyUpdate, String>(tr!("Windows only", "Только Windows").into())
     })
@@ -275,6 +309,16 @@ pub async fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn payload_hash_is_independent_of_chunk_boundaries() {
+        let data = vec![0x7d; 3 * 65536 + 27];
+        let expected = digest::digest(&digest::SHA256, &data);
+        let (first, rest) = data.split_at(37);
+        let split = first.chain(rest);
+        assert_eq!(&file_hash(split).unwrap()[..], expected.as_ref());
+        assert!(file_hash(io::empty()).is_err());
+    }
+
     #[test]
     fn only_stable_newer_tags() {
         assert_eq!(newer(&format!("v{CURRENT}")).unwrap(), None);
@@ -307,18 +351,23 @@ mod tests {
         assert_eq!(staging_count(), 1);
         drop(apply);
         assert_eq!(staging_count(), 0);
+        assert!(
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .all(|e| { !e.unwrap().file_name().to_string_lossy().starts_with(".tmp") })
+        );
     }
     #[test]
     fn accepts_only_the_exact_payload_signed_by_release_ps1() {
         let version = Version::new(0, 0, 0);
-        let fixture = b"RustX verification fixture";
+        let fixture: &[u8] = b"RustX verification fixture";
         let sig = include_bytes!("updates/fixture.sig");
         verify(&version, KEY, fixture, sig).unwrap();
-        assert!(verify(&version, KEY, b"tampered", sig).is_err());
+        assert!(verify(&version, KEY, &b"tampered"[..], sig).is_err());
         assert!(verify(&Version::new(0, 0, 1), KEY, fixture, sig).is_err());
     }
     #[test]
     fn refuses_unsigned_executable() {
-        assert!(verify(&Version::new(1, 2, 3), KEY, b"exe", &[]).is_err());
+        assert!(verify(&Version::new(1, 2, 3), KEY, &b"exe"[..], &[]).is_err());
     }
 }

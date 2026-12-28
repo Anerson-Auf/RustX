@@ -1,4 +1,4 @@
-use super::{ApplyUpdate, CURRENT, LIMIT, Version, newer, verify};
+use super::{ApplyUpdate, CURRENT, Version, file_hash, newer, verify};
 
 use std::{
     env, fs,
@@ -77,7 +77,8 @@ fn read_limited(file: impl Read, max: usize) -> io::Result<Vec<u8>> {
 pub(super) fn stage(
     install: PathBuf,
     version: Version,
-    bytes: &[u8],
+    download: tempfile::NamedTempFile,
+    key: &[u8],
     signature: &[u8],
 ) -> io::Result<ApplyUpdate> {
     let app = install.join(APP);
@@ -95,7 +96,13 @@ pub(super) fn stage(
         helper: None,
         handed_off: false,
     };
-    write_new(&dir.join(PAYLOAD), bytes)?;
+    let payload = dir.join(PAYLOAD);
+    download.as_file().sync_all()?;
+    download
+        .into_temp_path()
+        .persist_noclobber(&payload)
+        .map_err(|e| e.error)?;
+    verify(&version, key, locked(&payload)?, signature).map_err(io::Error::other)?;
     write_new(&dir.join(SIGNATURE), signature)?;
     let helper = dir.join(HELPER);
     let mut current = locked(&app)?;
@@ -129,24 +136,6 @@ pub(super) fn stage(
         files.handed_off = true;
         Ok(())
     }))
-}
-
-fn file_hash(mut file: impl Read) -> io::Result<[u8; 32]> {
-    use ring::digest::{Context, SHA256};
-    let mut hash = Context::new(&SHA256);
-    let mut buffer = [0; 65536];
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buffer[..n]);
-    }
-    Ok(hash
-        .finish()
-        .as_ref()
-        .try_into()
-        .expect("SHA256 is 32 bytes"))
 }
 
 fn wait_for_exit(pid: u32) -> io::Result<()> {
@@ -255,10 +244,8 @@ fn apply_with_confirm(
     let app = install.join(APP);
     let key = read_limited(locked(&install.join("update-key.der"))?, 4096)?;
     let sig = read_limited(locked(&dir.join(SIGNATURE))?, 1024)?;
-    let data = read_limited(locked(&dir.join(PAYLOAD))?, LIMIT)?;
-    verify(version, &key, &data, &sig).map_err(io::Error::other)?;
-    let expected = file_hash(&data[..])?;
-    drop(data);
+    let expected =
+        verify(version, &key, locked(&dir.join(PAYLOAD))?, &sig).map_err(io::Error::other)?;
     swap_and_confirm(&app, dir, || {
         let guard = locked(&app)?;
         if file_hash(&guard)? != expected {
@@ -432,7 +419,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.to_string(),
-            verify(&version, KEY, &damaged, SIGNED).unwrap_err()
+            verify(&version, KEY, &damaged[..], SIGNED).unwrap_err()
         );
         assert_eq!(fs::read(install.path().join(APP))?, b"old");
         assert_eq!(fs::read(install.path().join("update-key.der"))?, KEY);
