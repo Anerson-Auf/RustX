@@ -12,13 +12,16 @@ use serde_json::{Value, json};
 use std::io::Read;
 
 mod media;
+mod paste;
 mod public;
 mod settings;
 pub(crate) mod storage;
+pub use paste::PasteHost;
 pub use public::PublicHost;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hosted {
+    Paste(PasteHost),
     Public(PublicHost),
     Immich,
     Plik,
@@ -50,6 +53,7 @@ impl Hosted {
     pub fn name(self) -> &'static str {
         match self {
             Self::Public(host) => host.key(),
+            Self::Paste(host) => host.key(),
             Self::OwnCloud => "OwnCloud",
             Self::Seafile => "Seafile",
             Self::Chevereto => "Chevereto",
@@ -67,13 +71,19 @@ impl Hosted {
         PROVIDERS
             .into_iter()
             .find(|provider| provider.name() == p.field("RustXService"))
+            .or_else(|| {
+                PasteHost::ALL
+                    .into_iter()
+                    .find(|host| host.key() == p.field("RustXService"))
+                    .map(Self::Paste)
+            })
             .or_else(|| PublicHost::of(p).map(Self::Public))
     }
 
     pub fn accepts(self, kind: &str) -> bool {
         match self {
             Self::Public(host) => host.accepts(kind),
-            Self::Hastebin => kind == "text",
+            Self::Hastebin | Self::Paste(_) => kind == "text",
             Self::Chevereto => kind == "img",
             Self::Immich => matches!(kind, "img" | "file"),
             _ => matches!(kind, "file" | "text" | "img"),
@@ -86,6 +96,7 @@ impl Hosted {
         }
         match self {
             Self::Public(host) => host.label(p),
+            Self::Paste(host) => host.label(p),
             Self::Seafile if p.0["Encrypted"] == true => tr!(
                 "Encrypted library unsupported",
                 "Шифрованная библиотека не поддерживается"
@@ -108,7 +119,7 @@ impl Hosted {
 
     fn server(self, v: &Value) -> &str {
         let field = match self {
-            Self::Public(_) => return "",
+            Self::Public(_) | Self::Paste(_) => return "",
             Self::OwnCloud => &v["OwnCloudHost"],
             Self::Seafile => &v["SeafileAPIURL"],
             Self::Chevereto => &v["CheveretoUploader"]["UploadURL"],
@@ -124,6 +135,9 @@ impl Hosted {
         PROVIDERS.iter().any(|p| !p.server(v).is_empty())
             || v.get("VgymeUserKey").is_some()
             || v.get("ImgFishSettings").is_some()
+            || v.get("PastebinSettings").is_some()
+            || v.get("Paste_eeUserKey").is_some()
+            || v.get("Paste_eeEncryptPaste").is_some()
     }
 
     pub fn accounts(v: &Value, uses_hastebin: bool) -> impl Iterator<Item = (Self, Profile)> {
@@ -134,7 +148,7 @@ impl Hosted {
             if kind==Self::Hastebin && server.trim_end_matches('/')=="https://hastebin.com"
                 && !uses_hastebin {return None;}
             let mut profile=match kind {
-                Self::Public(_) => return None,
+                Self::Public(_) | Self::Paste(_) => return None,
                 Self::OwnCloud=>json!({
                     "Username":v["OwnCloudUsername"],"Password":credential(&v["OwnCloudPassword"]),
                     "Folder":v["OwnCloudPath"],"Share":v["OwnCloudCreateShare"]==true,
@@ -170,6 +184,7 @@ impl Hosted {
     pub fn endpoint(self, p: &Profile) -> Result<Url> {
         let flags: &[&str] = match self {
             Self::Public(host) => return host.endpoint(p),
+            Self::Paste(host) => return host.endpoint(p),
             Self::Immich => &["Share", "ShowMetadata", "AllowDownload"],
             Self::Plik => {
                 media::plik_ttl(&p.0)?;
@@ -217,15 +232,17 @@ impl Hosted {
             anyhow::bail!(reason);
         }
         self.check_settings(p)?;
-        let file = Content::new(source)?;
+        let file = || Content::new(source);
         let mut related = Related::default();
         let link = match self {
-            Self::Public(host) => return host.send(client, p, base, file),
-            Self::OwnCloud => own_cloud(client, p, base, file)?,
-            Self::Seafile => seafile(client, p, base, file)?,
-            Self::Immich => media::immich(client, p, base, file)?,
-            Self::Plik => media::plik(client, p, base, file)?,
+            Self::Public(host) => return host.send(client, p, base, file()?),
+            Self::Paste(host) => host.send(client, p, base, source)?,
+            Self::OwnCloud => own_cloud(client, p, base, file()?)?,
+            Self::Seafile => seafile(client, p, base, file()?)?,
+            Self::Immich => media::immich(client, p, base, file()?)?,
+            Self::Plik => media::plik(client, p, base, file()?)?,
             Self::Chevereto => {
+                let file = file()?;
                 ensure!(
                     file.mime.starts_with("image/"),
                     tr!("Choose an image", "Выберите изображение")
@@ -248,7 +265,7 @@ impl Hosted {
                 link_url(image[key].as_str().context(bad_reply())?)?
             }
             Self::Pomf => {
-                let form = multipart::Form::new().part("files[]", part(file)?);
+                let form = multipart::Form::new().part("files[]", part(file()?)?);
                 let result = json_response(client.post(base).multipart(form))?;
                 ensure!(result["success"] == true, bad_reply());
                 let url = result["files"][0]["url"].as_str().context(bad_reply())?;
@@ -279,6 +296,7 @@ impl Hosted {
                 }
             }
             Self::Hastebin => {
+                let file = file()?;
                 ensure!(
                     file.mime == "text/plain" && file.len <= 8 << 20,
                     tr!("Choose up to 8 MB of text", "Выберите текст до 8 МБ")

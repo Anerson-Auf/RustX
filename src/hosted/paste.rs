@@ -1,0 +1,520 @@
+use super::*;
+use serde::Serialize;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PasteHost {
+    Pastebin,
+    PasteEe,
+}
+
+const EXPOSURE: [&str; 3] = ["Public", "Unlisted", "Private"];
+const EXPIRES: [&str; 7] = ["N", "M10", "H1", "D1", "W1", "W2", "M1"];
+const BIN_TTL: [&str; 7] = ["N", "10M", "1H", "1D", "1W", "2W", "1M"];
+const EE_TTL: [&str; 7] = [
+    "never", "600", "3600", "86400", "604800", "1209600", "2592000",
+];
+
+fn option<'a>(v: &Value, choices: &'a [&str], default: &'a str) -> &'a str {
+    if v.is_null() {
+        return default;
+    }
+    let index = v.as_u64().or_else(|| v.as_str()?.parse().ok());
+    choices
+        .iter()
+        .enumerate()
+        .find_map(|(i, &s)| (index == Some(i as u64) || v == s).then_some(s))
+        .unwrap_or("")
+}
+
+fn present(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| !s.trim().is_empty())
+}
+
+impl PasteHost {
+    pub const ALL: [Self; 2] = [Self::Pastebin, Self::PasteEe];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pastebin => "Pastebin",
+            Self::PasteEe => "Paste_ee",
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Pastebin => "Pastebin",
+            Self::PasteEe => "Paste.ee",
+        }
+    }
+
+    pub fn configured(self, raw: &Value) -> bool {
+        match self {
+            Self::Pastebin => {
+                let v = &raw["PastebinSettings"];
+                present(&v["UserKey"])
+                    || present(&v["Title"])
+                    || present(&v["Username"])
+                    || present(&v["TextFormat"]) && v["TextFormat"] != "text"
+                    || option(&v["Exposure"], &EXPOSURE, "Unlisted") != "Unlisted"
+                    || option(&v["Expiration"], &EXPIRES, "N") != "N"
+                    || v["RawURL"] == true
+            }
+            Self::PasteEe => {
+                present(&raw["Paste_eeUserKey"]) || raw["Paste_eeEncryptPaste"] == true
+            }
+        }
+    }
+
+    pub fn profile(self, raw: &Value) -> Profile {
+        let v = &raw["PastebinSettings"];
+        let mut profile = match self {
+            Self::Pastebin => json!({
+                "Exposure":option(&v["Exposure"],&EXPOSURE,"Unlisted"),
+                "Expiration":option(&v["Expiration"],&EXPIRES, if v.is_object() {"N"} else {"D1"}),
+                "Title":v["Title"].as_str().unwrap_or_default(),
+                "Syntax":v["TextFormat"].as_str().unwrap_or("text"),
+                "UserKey":credential(&v["UserKey"]).trim(),
+                "RequireUser":present(&v["UserKey"]) || present(&v["Username"]) || present(&v["Password"]),
+                "RawURL":v["RawURL"]==true,
+                "APIKey":""
+            }),
+            Self::PasteEe => json!({
+                "Encrypted":raw.get("Paste_eeEncryptPaste").map(Value::as_bool).unwrap_or(Some(false)),
+                "Syntax":"autodetect","Title":"",
+                "Expiration":if raw.get("Paste_eeUserKey").is_some() || raw.get("Paste_eeEncryptPaste").is_some() {"N"} else {"D1"},
+                "APIKey":credential(&raw["Paste_eeUserKey"]).trim()
+            }),
+        };
+        profile["Name"] = self.title().into();
+        profile["RustXService"] = self.key().into();
+        Profile(profile)
+    }
+
+    pub(super) fn template(self, p: &Profile) -> Profile {
+        let mut template = self.profile(&Value::Null);
+        for key in [
+            "Name",
+            "Syntax",
+            "Exposure",
+            "Expiration",
+            "RawURL",
+            "Encrypted",
+        ] {
+            if template.0.get(key).is_some()
+                && let Some(v) = p.0.get(key)
+                && (v.is_string() || v.is_boolean())
+            {
+                template.0[key] = v.clone();
+            }
+        }
+        if self == Self::Pastebin {
+            template.0["RequireUser"] =
+                (p.0["RequireUser"] == true || present(&p.0["UserKey"])).into();
+        }
+        template
+    }
+
+    pub(super) fn endpoint(self, p: &Profile) -> Result<Url> {
+        ensure!(p.0.get("Server").is_none(), bad_url());
+        let target = match self {
+            Self::Pastebin => "https://pastebin.com/api/api_post.php",
+            Self::PasteEe => "https://api.paste.ee/v1/pastes",
+        };
+        web(target)
+    }
+
+    pub(super) fn missing(self, p: &Profile) -> Option<&'static str> {
+        if credential(&p.0["APIKey"]).trim().is_empty() {
+            return Some(match self {
+                Self::Pastebin => tr!("Enter developer key", "Нужен ключ разработчика"),
+                Self::PasteEe => tr!("Enter API key", "Нужен API-ключ"),
+            });
+        }
+        if self == Self::Pastebin
+            && (p.field("Exposure") == "Private"
+                || p.0["RequireUser"] == true
+                || present(&p.0["UserKey"]))
+            && credential(&p.0["UserKey"]).trim().is_empty()
+        {
+            return Some(tr!("Enter user key", "Нужен ключ пользователя"));
+        }
+        None
+    }
+
+    pub(super) fn label(self, p: &Profile) -> &'static str {
+        match self {
+            Self::Pastebin => match p.field("Exposure") {
+                "Public" => tr!("Public paste", "Публичный текст"),
+                "Unlisted" => tr!("Anyone with link", "Доступ по ссылке"),
+                "Private" => tr!("Private", "Только владелец"),
+                _ => tr!("Choose visibility", "Выберите доступ"),
+            },
+            Self::PasteEe if p.0["Encrypted"] == true => {
+                tr!("Encrypted link", "Ссылка с шифрованием")
+            }
+            Self::PasteEe => tr!("Anyone with link", "Доступ по ссылке"),
+        }
+    }
+
+    fn expiration(self, p: &Profile) -> Result<&'static str> {
+        let i = EXPIRES
+            .iter()
+            .position(|&s| s == p.field("Expiration"))
+            .context(tr!("Choose an expiry", "Выберите срок хранения"))?;
+        Ok(match self {
+            Self::Pastebin => BIN_TTL[i],
+            Self::PasteEe => EE_TTL[i],
+        })
+    }
+
+    pub(super) fn check(self, p: &Profile) -> Result<()> {
+        self.expiration(p)?;
+        let syntax = p.field("Syntax");
+        ensure!(
+            syntax.is_empty() || valid_id(syntax),
+            tr!("Check syntax name", "Проверьте код подсветки")
+        );
+        ensure!(
+            p.field("Title").chars().count() <= 128
+                && !p.field("Title").chars().any(char::is_control),
+            tr!(
+                "Use a one-line title up to 128 characters",
+                "Название до 128 символов в одну строку"
+            )
+        );
+        match self {
+            Self::Pastebin => ensure!(
+                EXPOSURE.contains(&p.field("Exposure"))
+                    && p.0["RequireUser"].is_boolean()
+                    && p.0["RawURL"].is_boolean(),
+                tr!(
+                    "Choose Pastebin visibility",
+                    "Выберите доступ к тексту Pastebin"
+                )
+            ),
+            Self::PasteEe => ensure!(
+                p.0["Encrypted"].is_boolean(),
+                tr!(
+                    "Choose a Paste.ee link type",
+                    "Выберите тип ссылки Paste.ee"
+                )
+            ),
+        }
+        Ok(())
+    }
+
+    fn request(
+        self,
+        client: &Client,
+        p: &Profile,
+        base: Url,
+        text: &str,
+    ) -> Result<RequestBuilder> {
+        let key = secret(p, "APIKey")?;
+        let ttl = self.expiration(p)?;
+        let syntax = p.field("Syntax");
+        let title = p.field("Title");
+        let request = client.post(base);
+        Ok(match self {
+            Self::Pastebin => {
+                let privacy = match p.field("Exposure") {
+                    "Public" => "0",
+                    "Unlisted" => "1",
+                    "Private" => "2",
+                    _ => anyhow::bail!(bad_url()),
+                };
+                let mut fields = vec![
+                    ("api_option", "paste"),
+                    ("api_dev_key", key),
+                    ("api_paste_code", text),
+                    ("api_paste_private", privacy),
+                    ("api_paste_expire_date", ttl),
+                ];
+                if !title.is_empty() {
+                    fields.push(("api_paste_name", title));
+                }
+                if !syntax.is_empty() {
+                    fields.push(("api_paste_format", syntax));
+                }
+                if privacy == "2" || p.0["RequireUser"] == true || present(&p.0["UserKey"]) {
+                    fields.push(("api_user_key", secret(p, "UserKey")?));
+                }
+                request.form(&fields)
+            }
+            Self::PasteEe => {
+                #[derive(Serialize)]
+                struct Section<'a> {
+                    name: &'a str,
+                    syntax: &'a str,
+                    contents: &'a str,
+                }
+                #[derive(Serialize)]
+                struct Paste<'a> {
+                    encrypted: bool,
+                    description: &'a str,
+                    expiration: &'a str,
+                    sections: [Section<'a>; 1],
+                }
+                let mut token = reqwest::header::HeaderValue::from_str(key)
+                    .context(tr!("Check the API key", "Проверьте API-ключ"))?;
+                token.set_sensitive(true);
+                request.header("X-Auth-Token", token).json(&Paste {
+                    encrypted: p.0["Encrypted"] == true,
+                    description: title,
+                    expiration: ttl,
+                    sections: [Section {
+                        name: "",
+                        syntax: if syntax.is_empty() {
+                            "autodetect"
+                        } else {
+                            syntax
+                        },
+                        contents: text,
+                    }],
+                })
+            }
+        })
+    }
+
+    fn result(self, p: &Profile, data: &[u8]) -> Result<Url> {
+        match self {
+            Self::Pastebin => {
+                let text = std::str::from_utf8(data).context(bad_reply())?.trim();
+                let id = text
+                    .strip_prefix("https://pastebin.com/")
+                    .filter(|s| valid_id(s))
+                    .context(tr!(
+                        "Pastebin rejected the paste. Check keys and limits.",
+                        "Pastebin отклонил текст. Проверьте ключи и лимиты."
+                    ))?;
+                let prefix = if p.0["RawURL"] == true { "raw/" } else { "" };
+                link_url(&format!("https://pastebin.com/{prefix}{id}"))
+            }
+            Self::PasteEe => {
+                let reply: Value =
+                    serde_json::from_slice(data).map_err(|_| anyhow::anyhow!(bad_reply()))?;
+                let id = reply["id"]
+                    .as_str()
+                    .filter(|s| valid_id(s))
+                    .context(bad_reply())?;
+                let raw = reply["link"].as_str().context(bad_reply())?;
+                let url = Url::parse(raw).context(bad_reply())?;
+                ensure!(
+                    reply["success"] != false
+                        && raw.len() <= 8192
+                        && url.scheme() == "https"
+                        && matches!(url.host_str(), Some("paste.ee" | "pastee.dev"))
+                        && url.port().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path() == format!("/p/{id}")
+                        && url.query().is_none()
+                        && (url.fragment().is_none() || p.0["Encrypted"] == true),
+                    bad_reply()
+                );
+                Ok(url)
+            }
+        }
+    }
+
+    pub(super) fn send(
+        self,
+        client: &Client,
+        p: &Profile,
+        base: Url,
+        source: Source<'_>,
+    ) -> Result<Url> {
+        const LIMIT: u64 = 8 << 20;
+        let size_error = tr!(
+            "Choose up to 8 MB of UTF-8 text",
+            "Выберите текст UTF-8 до 8 МБ"
+        );
+        let mut content = String::new();
+        let text = match source {
+            Source::Text(text, _) => text,
+            Source::File(..) => {
+                let file = Content::new(source)?;
+                ensure!(file.mime == "text/plain" && file.len <= LIMIT, size_error);
+                file.reader
+                    .take(LIMIT + 1)
+                    .read_to_string(&mut content)
+                    .context(size_error)?;
+                &content
+            }
+        };
+        ensure!(!text.is_empty() && text.len() as u64 <= LIMIT, size_error);
+        let mut data = Vec::new();
+        response(self.request(client, p, base, text)?)?
+            .take(8193)
+            .read_to_end(&mut data)?;
+        ensure!(data.len() <= 8192, bad_reply());
+        self.result(p, &data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PasteHost::{PasteEe, Pastebin};
+
+    fn request(host: PasteHost, p: &Profile, text: &str) -> reqwest::blocking::Request {
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        p.validate().unwrap();
+        assert_eq!(host.missing(p), None);
+        host.check(p).unwrap();
+        host.request(&client, p, host.endpoint(p).unwrap(), text)
+            .unwrap()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn pastebin_keeps_private_access_raw_url_and_expiration() {
+        let mut p = Pastebin.profile(&json!({"PastebinSettings":{
+            "Username":"old-name","Password":"old-password","UserKey":"user-test",
+            "Exposure":2,"Expiration":5,"RawURL":true,"Title":"My log","TextFormat":"rust"
+        }}));
+        assert!(!p.json().contains("old-"));
+        assert!(p.supports("text") && !p.supports("img") && !p.supports("file"));
+        assert!(Pastebin.missing(&p).is_some());
+        p.0["APIKey"] = "developer-test".into();
+        let text = "строка & one = two\n+more";
+        let req = request(Pastebin, &p, text);
+        assert_eq!(req.url().as_str(), "https://pastebin.com/api/api_post.php");
+        let body = std::str::from_utf8(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert!(body.contains("api_dev_key=developer-test"));
+        assert!(body.contains("api_user_key=user-test"));
+        assert!(body.contains("api_paste_expire_date=2W"));
+        assert!(body.contains("api_paste_format=rust"));
+        assert!(body.contains("api_paste_private=2"));
+        assert!(body.contains("api_paste_name=My+log"));
+        assert!(body.contains("%26+one+%3D+two%0A%2Bmore"));
+        assert_eq!(
+            Pastebin
+                .result(&p, b"https://pastebin.com/aB123\n")
+                .unwrap()
+                .as_str(),
+            "https://pastebin.com/raw/aB123"
+        );
+        p.0["UserKey"] = "".into();
+        assert!(Pastebin.missing(&p).is_some());
+    }
+
+    #[test]
+    fn pastee_posts_sections_with_token_outside_the_url_and_body() {
+        let mut p =
+            PasteEe.profile(&json!({"Paste_eeUserKey":"token-test","Paste_eeEncryptPaste":true}));
+        assert_eq!(PasteEe.expiration(&p).unwrap(), "never");
+        p.0["Expiration"] = "H1".into();
+        let req = request(PasteEe, &p, "a\nb");
+        assert_eq!(req.url().as_str(), "https://api.paste.ee/v1/pastes");
+        assert_eq!(req.headers()["x-auth-token"], "token-test");
+        assert!(req.headers()["x-auth-token"].is_sensitive());
+        let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({"expiration":"3600","encrypted":true,"description":"","sections":[
+                {"contents":"a\nb","name":"","syntax":"autodetect"}
+            ]})
+        );
+        for link in ["https://paste.ee/p/abc", "https://pastee.dev/p/abc#key"] {
+            let data = json!({"id":"abc","link":link}).to_string();
+            assert_eq!(PasteEe.result(&p, data.as_bytes()).unwrap().as_str(), link);
+        }
+    }
+
+    #[test]
+    fn protected_accounts_and_templates_never_fall_back_to_guest() {
+        let raw = json!({"PastebinSettings":{"UserKey":"$DPAPIEncrypted$test","Exposure":"Unlisted","Expiration":"M10"},
+            "Paste_eeUserKey":"$DPAPIEncrypted$test","Paste_eeEncryptPaste":true});
+        for host in PasteHost::ALL {
+            let mut profile = host.profile(&raw);
+            assert!(!profile.json().contains("DPAPI"));
+            assert!(host.missing(&profile).is_some());
+            profile.0["APIKey"] = "key-sample".into();
+            if host == Pastebin {
+                assert!(host.missing(&profile).is_some());
+                profile.0["UserKey"] = "user-sample".into();
+                assert_eq!(host.expiration(&profile).unwrap(), "10M");
+            }
+            profile.0["Title"] = "title-sample".into();
+            profile.0["Headers"] = json!({"X-Token":"header-sample"});
+            assert_eq!(host.missing(&profile), None);
+            let template = Hosted::Paste(host).template(&profile);
+            assert!(!template.json().contains("-sample"));
+            assert_eq!(template.0["RequireUser"], profile.0["RequireUser"]);
+            assert_eq!(template.0["Encrypted"], profile.0["Encrypted"]);
+            assert!(host.missing(&template).is_some());
+            assert_eq!(host.template(&template).0, template.0);
+            template.validate().unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("template.json");
+            template.export(&path).unwrap();
+            let (cfg, _) = crate::config::Config::default().import(&path).unwrap();
+            assert_eq!(cfg.profiles[0].0, template.0);
+            assert!(!cfg.auto);
+        }
+    }
+
+    #[test]
+    fn rejects_redirects_unrecognized_settings_and_error_echoes() {
+        let mut bin = Pastebin.profile(&json!({"PastebinSettings":{"Exposure":"Unknown"}}));
+        assert!(Pastebin.check(&bin).is_err());
+        bin.0["Server"] = "https://example.invalid".into();
+        assert!(bin.validate().is_err());
+        for body in [
+            "Bad API request, key-sample",
+            "https://pastebin.com/key-sample?x=y",
+            "https://pastebin.com.evil.example/key-sample",
+        ] {
+            let error = Pastebin
+                .result(&bin, body.as_bytes())
+                .unwrap_err()
+                .to_string();
+            assert!(!error.contains("key-sample"));
+        }
+        let ee = PasteEe.profile(&Value::Null);
+        for link in [
+            "https://other.invalid/p/id",
+            "https://paste.ee/p/other",
+            "https://paste.ee/p/id?key=x",
+            "http://paste.ee/p/id",
+        ] {
+            let data = json!({"id":"id","link":link}).to_string();
+            assert!(PasteEe.result(&ee, data.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn import_only_creates_factory_pastes_when_selected_and_keeps_shortcut_routes() {
+        let raw = json!({"PastebinSettings":{"Exposure":"Unlisted","Expiration":"N","TextFormat":"text","RawURL":false},
+            "Paste_eeUserKey":"","Paste_eeEncryptPaste":false});
+        assert!(!Pastebin.configured(&raw) && !PasteEe.configured(&raw));
+        let dir = tempfile::tempdir().unwrap();
+        let app = json!({"DefaultTaskSettings":{"TextDestination":"Pastebin"}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"F8"},"TaskSettings":{
+            "Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"Paste_ee"
+        }}]});
+        for (name, doc) in [
+            ("ApplicationConfig", app),
+            ("UploadersConfig", raw),
+            ("HotkeysConfig", keys),
+        ] {
+            std::fs::write(dir.path().join(format!("{name}.json")), doc.to_string()).unwrap();
+        }
+        let (cfg, _) = crate::config::Config::default().import(dir.path()).unwrap();
+        assert_eq!(cfg.profiles.len(), 2);
+        assert_eq!(
+            cfg.profiles[cfg.text.unwrap()].field("RustXService"),
+            "Pastebin"
+        );
+        assert_eq!(
+            cfg.profiles[cfg.keys[0].profile.unwrap()].field("RustXService"),
+            "Paste_ee"
+        );
+        assert!(!cfg.auto);
+    }
+}

@@ -4,7 +4,9 @@ use anyhow::{Context, ensure};
 use component::input::{Input, InputState};
 use serde_json::Value;
 
+mod paste;
 mod storage;
+use crate::hosted::PasteHost;
 use crate::storage::Storage;
 
 #[derive(Clone, Copy)]
@@ -16,6 +18,7 @@ enum Provider {
 impl Provider {
     fn name(self) -> &'static str {
         match self {
+            Self::Web(Hosted::Paste(host)) => host.title(),
             Self::Web(host) => host.name(),
             Self::Storage(Storage::S3) => "Amazon S3",
             Self::Storage(Storage::Sftp) => "SFTP",
@@ -38,6 +41,7 @@ fn private(key: &str) -> bool {
     matches!(
         key,
         "APIKey"
+            | "UserKey"
             | "Password"
             | "SharePassword"
             | "Token"
@@ -61,6 +65,7 @@ impl HostedForm {
     pub(super) fn new(host: Hosted, mut p: Profile, w: &mut Window, cx: &mut Cx) -> Self {
         use Hosted::*;
         let keys: &[&str] = match host {
+            Paste(kind) => return Self::paste(kind, p, w, cx),
             OwnCloud => &["Username", "Password", "Folder", "ExpireDays"],
             Seafile => &["Library", "Token", "Folder", "SharePassword", "ExpireDays"],
             Immich => &["APIKey"],
@@ -159,7 +164,9 @@ impl HostedForm {
                     "Server" => "https://",
                     "Folder" => "/",
                     "ExpireDays" => tr!("0 for no expiry", "0 — бессрочно"),
+                    "Syntax" if matches!(provider, Provider::Web(Hosted::Paste(_))) => "text",
                     "Syntax" => "rs",
+                    "Title" => tr!("Optional", "Необязательно"),
                     "Query" | "ResultQuery" => "key=value",
                     "Comment" | "ResultURL" => tr!("Optional", "Необязательно"),
                     _ => "",
@@ -275,6 +282,8 @@ impl HostedForm {
                     p.0[*key] = n.into();
                 }
                 "Token" if host == Hosted::Hastebin && !self.on("RequireToken") => (),
+                "UserKey"
+                    if !self.on("RequireUser") && self.options.field("Exposure") != "Private" => {}
                 "SharePassword" if !self.on("RequirePassword") => (),
                 "Login" | "Password" if host == Hosted::Plik && !self.on("IsSecured") => (),
                 _ => p.0[*key] = raw.into(),
@@ -459,6 +468,7 @@ impl HostedForm {
         use Hosted::*;
         let host = match self.provider {
             Provider::Storage(store) => return self.storage_panel(store, cx),
+            Provider::Web(Paste(kind)) => return self.paste_panel(kind, cx),
             Provider::Web(host) => host,
         };
         let field = |key, label| self.field(key, label);
@@ -623,7 +633,7 @@ impl HostedForm {
                 }
                 fields = fields.child(values);
             }
-            Public(_) => unreachable!(),
+            Public(_) | Paste(_) => unreachable!(),
         }
         self.with_status(fields, cx)
     }
@@ -707,6 +717,8 @@ impl HostedForm {
                 "ExpireDays" => "7",
                 "TTL" => "1.5",
                 "Comment" => "Design review",
+                "Title" => "Build log",
+                "Syntax" if matches!(host, Paste(_)) => "rust",
                 "Syntax" => "rs",
                 _ => "demo-secret",
             };
@@ -738,6 +750,16 @@ impl HostedForm {
                 }
             }
             Hastebin => options["RequireToken"] = true.into(),
+            Paste(PasteHost::Pastebin) => {
+                options["Exposure"] = "Private".into();
+                options["RequireUser"] = true.into();
+                options["RawURL"] = true.into();
+                options["Expiration"] = "W1".into();
+            }
+            Paste(PasteHost::PasteEe) => {
+                options["Encrypted"] = true.into();
+                options["Expiration"] = "H1".into();
+            }
             Public(_) => unreachable!(),
         }
         let p = self.read(cx).unwrap();

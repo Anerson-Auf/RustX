@@ -4,6 +4,7 @@ impl Hosted {
     pub fn missing_access(self, p: &Profile) -> Option<&'static str> {
         let missing = |field: &str| credential(&p.0[field]).is_empty();
         match self {
+            Self::Paste(host) => host.missing(p),
             Self::Chevereto | Self::Pomf
                 if p.0["RequireQuery"] == true
                     && !p
@@ -46,6 +47,7 @@ impl Hosted {
 
     pub fn check_settings(self, p: &Profile) -> Result<()> {
         match self {
+            Self::Paste(host) => host.check(p)?,
             Self::OwnCloud | Self::Seafile => {
                 folder(p)?;
                 expiry(p)?;
@@ -84,6 +86,7 @@ impl Hosted {
     pub fn template(self, p: &Profile) -> Profile {
         let keys: &[&str] = match self {
             Self::Public(host) => return host.template(p),
+            Self::Paste(host) => return host.template(p),
             Self::OwnCloud => &[
                 "Folder",
                 "Share",
