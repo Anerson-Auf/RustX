@@ -225,6 +225,8 @@ The next capture uses fresh pixels. Check the preview and cover sensitive detail
 
 **Record GIF or MP4.** Install [FFmpeg](https://ffmpeg.org/download.html) with gdigrab on your PATH. The first recording shortcut checks for desktop capture support before you draw a region. You can also select an unmarked rectangle in the screenshot editor and press <kbd>G</kbd> or <kbd>V</kbd>. The default MP4 encoder is libx264. Audio is off by default.
 
+**Keep a silent shortcut.** Open the shortcut settings for an MP4 recording. Under **MP4 audio**, choose **Off** to record silently even when the global microphone is on. A second shortcut can use **Choose input** to record from a specific DirectShow device. **Default** follows your global setting.
+
 **Give yourself time to switch windows.** In **Settings → Recording**, choose a countdown. While the countdown has focus, press Enter to start early or Esc to cancel. If you switch windows, use the recording toggle to cancel. The countdown runs once and does not count towards the recording limit. Set a different delay for a specific GIF or MP4 shortcut under **Settings → Shortcuts → Record**.
 
 <img src="docs/readme/countdown.png" width="416" alt="Three seconds before recording a 1920 × 1080 MP4, with Cancel and Start now controls">
@@ -281,6 +283,14 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Record the active window or a saved area.** Assign the corresponding MP4 or GIF shortcut under **Record**. Check the preview and press Enter to start. Recording uses the marked screen coordinates. If you move the window, the recording area stays put. A separate **Stop recording** shortcut ends either format without starting another recording.
 
+**Follow a moving window.** Under **Settings → Shortcuts → Record**, assign **MP4 · follow window** or **GIF · follow window**. Focus the target and press the shortcut. You can drag the window between displays. Keep it visible and at its original size. Closing, minimizing or resizing it ends the take. Requires [FFmpeg 7.0 or later with gdigrab](docs/sharex.md#window-recording).
+
+<details><summary>Set up a GIF that follows a window</summary>
+
+<img src="docs/readme/follow-window.png" width="100%" alt="GIF shortcut that follows the foreground window">
+
+</details>
+
 **Trim a recording.** Select the scissors beside a GIF or MP4 in History. You can also drop a file onto **Tools** or choose **Trim video** or **Trim GIF**. Install `ffmpeg` and `ffprobe` on your PATH. The preview plays silently. MP4 keeps the first audio track unless you choose **Mute**.
 
 <details><summary>View the timeline and keyboard controls</summary>
@@ -304,7 +314,7 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Create a contact sheet.** Open **Tools → Contact sheet**, select a file and adjust the time range. Pick a grid from 2×2 to 5×5 to save evenly spaced frames in one PNG.
 
-**Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish.
+**Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. If consecutive frames stop matching or the capture reaches a size or frame limit, RustX keeps the matched portion and tells you where it stopped. Click **↓** to try again.
 
 **Keep capture tools within reach.** Choose **Tools → Actions toolbar**. Drag the handle on the left to move the strip. Use the settings icon beside **Actions toolbar** to choose commands, add separators, lock the position or show it at startup.
 
@@ -472,6 +482,24 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 </details>
 
 **Share code or logs.** Add Pastebin or Paste.ee under **Servers → New**, enter your own API key and choose **Text**. Review the draft for secrets before sending. [Visibility, expiration and imported keys](docs/sharex.md#text-services)
+
+**Send a one-time link.** Select **Onetime Secret** under **Servers → New → Text sharing**. Choose a region and an expiration time. After uploading, copy the link yourself or show a QR code. Disable link previews in the receiving chat. A preview could use the link before the recipient opens it. For public snippets, choose **Paste2**.
+
+<details><summary>Compare text destinations and the one-time result</summary>
+
+<img src="docs/readme/one-time.png" width="100%" alt="Onetime Secret region and expiration settings">
+<img src="docs/readme/one-time-result.png" width="100%" alt="One-time result with copy and QR controls">
+<img src="docs/readme/paste2.png" width="100%" alt="Public Paste2 destination with a title and syntax setting">
+
+</details>
+
+**Upload an MP4 to YouTube.** Add a YouTube account under **Servers → New** and enter an access token with upload permission. Select it for **Files & recordings** on the recording shortcut. Imported profiles start private. Check the [visibility and video settings](docs/sharex.md#cloud-accounts) before sending.
+
+<details><summary>Set video details and visibility</summary>
+
+<img src="docs/readme/youtube.png" width="100%" alt="YouTube video metadata and visibility settings">
+
+</details>
 
 <details><summary>Set visibility and expiration</summary>
 

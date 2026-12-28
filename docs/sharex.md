@@ -24,8 +24,8 @@ Use this table to check a [ShareX 22 profile](https://github.com/ShareX/ShareX/b
 | Destination | Supported options | ShareX 22 entries |
 | --- | --- | ---: |
 | Image | Imgur, Chevereto, vgy.me, custom uploader, file uploader | 5 of 8 |
-| Text | Pastebin, Paste.ee, GitHub Gist, Hastebin, custom uploader, file uploader | 6 of 12 |
-| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, Pushbullet, ImgFish, Pomf, Uguu, Seafile, transfer.sh, Plik, shared folder, custom uploader | 20 of 31 |
+| Text | Pastebin, Paste2, Paste.ee, GitHub Gist, Hastebin, Onetime Secret, custom uploader, file uploader | 8 of 12 |
+| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, Pushbullet, ImgFish, Pomf, Uguu, Seafile, s-ul, LobFile, transfer.sh, Plik, YouTube, shared folder, custom uploader | 23 of 31 |
 | Short link | Bitly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, custom shortener | 8 of 14 |
 | Share URL | Email draft, Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Pushbullet, Google Lens, Bing Visual Search, custom sharing service | 11 of 13 |
 
@@ -407,7 +407,12 @@ For both services, re-enter protected keys. A custom domain changes the returned
 
 ## Text services
 
-Select **Text** on a profile to make it the default for **Upload text**. Both services receive the draft as text. Use template export to omit the keys and paste title.
+Select **Text** on a profile to make it the default for **Upload text**. These services receive the draft as text. Use template export to omit the keys and paste title.
+
+* **[Paste2](https://paste2.org/)** publishes text through the public form. RustX starts with plain text and an empty title. You can set a syntax and a title per profile. Anyone may read the paste.
+* **[Onetime Secret](https://docs.onetimesecret.com/en/api/)** reads `OneTimeSecretAPIUsername` and `OneTimeSecretAPIKey`. Enter both again if protected. A new profile can send anonymously. Choose automatic routing or Canada, Europe, New Zealand, the UK or the US. RustX accepts up to 10,000 characters and requests an expiry of 10 minutes, one hour or one day. Service limits may be lower.
+
+RustX keeps the recipient link out of History, bulk copies, automatic QR display, downloads, sharing services and shorteners. Use the individual **Copy** or **QR** action. The link can remain available in the active session, including **Last upload**. Clipboard history, sync and chat previews can expose a copied link.
 
 * **[Pastebin](https://pastebin.com/doc_api)** reads `PastebinSettings` fields for exposure, title, user key, raw links, syntax and expiration. Supply your own developer key. Private pastes require a user key. RustX skips the account name and password. Replace protected keys before sending.
 * **[Paste.ee](https://pastee.github.io/docs/)** reads `Paste_eeUserKey` and `Paste_eeEncryptPaste`. Encryption is performed by the service, which receives the original text. RustX sends the ShareX expiration field, but the public API reference does not guarantee deletion at that time.
@@ -418,6 +423,8 @@ Choose **Servers → New → Public links**. A public link can give anyone who r
 
 | ShareX destination | RustX behavior |
 | --- | --- |
+| [Sul](https://s-ul.eu/) | Reads `SulAPIKey`. Returns HTTPS links on s-ul.eu and its account subdomains. |
+| [Lithiio](https://lobfile.com/api-docs) | Listed as **LobFile**. Reads `LithiioSettings.UserAPIKey`. Choose a nonempty file with a valid extension up to 32 characters long. |
 | [ImgFish](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/ImgFish.cs) | Reads `ImgFishSettings.APIKey` and `FileIDLength` (8–32). Sends a multipart file to `https://img.fish/up`. An invalid length leaves the destination unassigned. |
 | [Vgyme](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/ImageUploaders/VgymeUploader.cs) | Reads `VgymeUserKey`. Uploads images to `https://vgy.me/upload` and returns the direct image URL. |
 | [Uguu](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/Uguu.cs) | Defaults to `https://uguu.se/upload.php?output=text`. Accepts a plain URL or a successful JSON response with `files[0].url`. |
@@ -476,6 +483,9 @@ The download icon offers two RustX JSON exports. **Without token** keeps the pro
 | Google Cloud Storage | `Bucket`, `Domain`, `ObjectPrefix`, `Share`, extension rules | Single request, no overwrite or resume |
 | Imgur | `Album`, `Direct` | Images and videos. Anonymous ShareX profiles are skipped |
 | GitHub Gist | `Share`, `Direct` | UTF-8 text up to 1 MiB, github.com only |
+| [YouTube](https://developers.google.com/youtube/v3/docs/videos/insert) | `Title`, `Description`, `Tags`, `CategoryID`, `Privacy`, `Short` | Video files only. One streamed request, 30-minute timeout, no resume |
+
+YouTube imports `YouTubeOAuth2Info.Token.access_token` and `YouTubeUseShortenedLink`. Imported profiles and replacement tokens start private. Confirm **Unlisted** or **Public** in the local profile to change visibility. The upload requests no subscriber notifications. A youtu.be URL does not change who can watch.
 
 Review `Share` before uploading. When enabled, RustX requests a shared Dropbox link, grants anyone with the link read access in Google Drive or requests an anonymous OneDrive view link. Leaving it off keeps the account's existing permissions. A sharing request can fail after the file is already uploaded. Check the folder before retrying.
 
@@ -568,6 +578,12 @@ Other built-in providers, arbitrary ShareX functions and external programs are n
 
 MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed recording times are limited to 1–3600 seconds.
 
+### Window recording
+
+The two RustX **follow window** shortcuts use the foreground window's client area through [gdigrab with an HWND input](https://ffmpeg.org/doxygen/7.0/gdigrab_8c_source.html). Use FFmpeg 7.0 or later. These shortcuts have no desktop fallback. Existing ShareX active-window shortcuts keep their fixed recording rectangle.
+
+Moving the window keeps the recording going. Hiding, minimizing, resizing or closing it stops an active take. Resuming checks the original window and size again. You can still save completed parts. Area changes and click highlights are unavailable in this mode. Check a short sample first. GPU-rendered content can be blank and [layered overlays](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt) may appear in the video.
+
 **Recording delay.** RustX reads `ScreenRecordStartDelayEnabled` and `ScreenRecordStartDelay` in [ShareX capture settings](https://github.com/ShareX/ShareX/blob/master/ShareX/TaskSettings.cs). An enabled delay defaults to 3 seconds when the duration is missing. RustX keeps fractional seconds to the nearest millisecond and limits the delay to 60 seconds. A recording shortcut skips `ScreenshotDelay`. Only the initial start has a countdown. Esc, the recording toggle, Stop or Abort cancels it before FFmpeg opens an input.
 
 ## GIF palettes
@@ -601,5 +617,7 @@ Open **Settings → Recording** for defaults or **Settings → Shortcuts → Rec
 Presets accept names and zero-based indices. [ShareX 14–15](https://github.com/ShareX/ShareX/blob/v15.0.0/ShareX.ScreenCaptureLib/Enums.cs) used older NVENC presets. RustX approximates those names with current speed and tuning options. For example, `llhp` becomes P2 with low latency. Numeric NVENC presets use the [ShareX 16+ order](https://github.com/ShareX/ShareX/blob/v16.0.0/ShareX.ScreenCaptureLib/Enums.cs) unless the document declares version 14 or 15.
 
 Video targets are limited to 100–100,000 kbps. `AAC_Bitrate` accepts 32–320 kbps. Choose an audio input locally to record sound. Other video codecs and custom-command profiles skip these overrides. RustX ignores imported FFmpeg paths, commands and audio device names. GIF capture uses its own settings.
+
+An explicit `FFmpegOptions.AudioSource` imports as **Off**. A named input counts as skipped. Re-select the local DirectShow device in the MP4 shortcut settings or choose **Default** to use the global audio input.
 
 **Test encoder** sends four 320 × 240 test frames to [FFmpeg](https://ffmpeg.org/ffmpeg-codecs.html) and discards the output. It does not open capture devices, save a video or test real-time performance at your chosen resolution. Hardware encoding requires compatible hardware, a driver and an FFmpeg build with the encoder enabled. A failed test leaves your settings unchanged.
