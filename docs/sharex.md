@@ -392,7 +392,9 @@ Uguu and transfer.sh accept a custom HTTPS endpoint. HTTP is limited to loopback
 
 ## Self-hosted services
 
-Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the default routes. To create a profile manually, select **Servers → New**. Supply an HTTPS URL in `Server`. RustX allows HTTP on the loopback addresses 127.0.0.1 and ::1.
+Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the default routes. Include `HotkeysConfig.json` to keep shortcut overrides. RustX imports the factory Hastebin domain when a shortcut explicitly selects it, even with another default text destination.
+
+Open the pencil beside a server to review its settings, or choose **Servers → New** to start with a template. Enter an HTTPS address under **Server URL**. HTTP is available on the loopback addresses 127.0.0.1 and ::1. The host and access summary below the form update locally. Press Ctrl + S to save. Review the destination before turning automatic uploads back on.
 
 | Template | Settings and behavior |
 | --- | --- |
@@ -404,13 +406,21 @@ Import `UploadersConfig.json` with `ApplicationConfig.json` to restore the defau
 | Pomf | Supply the upload endpoint. Set `ResultURL` to the public base URL for servers returning relative links. |
 | Hastebin | Enter the base URL without `/documents`. Set `Syntax` for clipboard text. An optional `Token` is sent as a bearer token. |
 
-For ownCloud, Nextcloud and Seafile, **Share** requests a public link. With sharing off the returned URL requires account access. New templates start with sharing off. Imported accounts keep their explicit sharing settings. `ExpireDays` sets the lifetime for new links. Zero means no requested expiration. Set `Direct` to request a download or raw link. If sharing fails after upload, check the remote folder before retrying.
+For ownCloud, Nextcloud and Seafile, **Public link** requests a shared URL. With sharing off the returned URL requires account access. New templates start with sharing off. Imported accounts keep their explicit sharing settings. `ExpireDays` sets the lifetime for new links. Zero means no requested expiration. Use **Direct link** to request a download or raw link. If sharing fails after upload, check the remote folder before retrying.
+
+For Pomf and Chevereto, put the part before `?` in **Server URL**. Enable **Use URL parameters** and enter the rest in **Upload parameters**. Imported addresses are split for editing and joined on save. The form masks these values on screen. Parameters sent in a URL can still appear in server logs.
+
+Pomf has separate **Result parameters** for public links. Turn on **Publish result parameters** to attach them to relative links under the result URL. Absolute links and links with their own queries keep the server's values. Anyone with the resulting link can read the attached parameters. Leave this option off for private values.
 
 RustX reads `ImmichURL`, `ImmichAPIKey`, `ImmichAutoCreateShareableLink` and `ImmichShowMetadata`. If creating the link fails, check your Immich library before uploading again.
 
 For `PlikSettings`, RustX reads `TTL` in days (`TTLUnit` 0), hours (1) or minutes (2). The default is 30 minutes. Unit 3 requests no expiration. Server limits still apply. RustX sends the filename, size and options first. If the server does not confirm a requested password or one-time download, RustX stops before sending the file contents.
 
 Re-enter credentials that ShareX protected with DPAPI. A protected Seafile or Plik share password must be replaced before sharing. The Seafile library password is never imported.
+
+**Exports.** The download icon offers two RustX JSON files. **Without credentials** omits usernames, passwords, API keys, tokens, URL queries, Plik comments and unknown fields. It keeps the profile name, server and folder paths, Seafile library ID and supported link options. Check those values for private information before sharing. A template that requires a password, token or upload query keeps that requirement. Fill in the missing fields before uploading. **Full profile** includes the credentials in plain text. Esc closes the export options without discarding the draft.
+
+![Immich export choices](readme/host-export.png)
 
 ## Cloud accounts
 

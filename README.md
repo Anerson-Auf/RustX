@@ -326,7 +326,19 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Set up a server.** Open **Servers → New**, choose a template and save the profile. Select a destination for each content type. [Self-hosted options](docs/sharex.md#self-hosted-services) include Nextcloud, ownCloud, Seafile, Immich, Plik, Chevereto, Pomf and Hastebin.
 
-**Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, use Plik with `OneShot` enabled. You can also set a password and an expiration time.
+**Keep photos private or send a temporary link.** Immich returns a link to your library unless you enable sharing. For a one-time download, open **Servers → New → Plik**, enable **One download** and set a lifetime. Turn on **Password link** to add a login and password.
+
+<details><summary>Edit a self-hosted server</summary>
+
+<img src="docs/readme/plik.png" width="100%" alt="Plik profile with one download, a password and a 1.5 hour lifetime">
+
+**Use a separate folder for captures.** Enter the installation URL, app password and existing folder in Nextcloud. Turn on **Public link** only if you want to share files outside your account. Press Ctrl + S to save.
+
+<img src="docs/readme/nextcloud.png" width="100%" alt="Nextcloud settings with a Screenshots folder and seven-day public links">
+
+**Reuse a setup.** Select the download icon and choose **Without credentials**. The template retains server paths and link options. Review those paths before sharing it. **Full profile** writes passwords and keys in plain text.
+
+</details>
 
 **Share a public link.** Choose **Servers → New → Public links** for ImgFish, vgy.me, Uguu or transfer.sh. You can use your own compatible Uguu or transfer.sh endpoint. Check the destination before sending. Anyone with the resulting link may be able to open the file. [See the supported settings](docs/sharex.md#public-links).
 
