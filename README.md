@@ -56,6 +56,10 @@ If you usually work on one display, enable **Capture only the active monitor**. 
 
 **Edit a screenshot.** Add arrows, labels and numbered steps. Use **Redact** to cover sensitive information with a solid fill. Press <kbd>X</kbd>, select a patch and drag it to move those pixels. Shift + X moves a copy. Cutouts and shaped selections use transparent PNG. Drop an image onto RustX or press Ctrl + V on the Capture page to edit a copy from the clipboard.
 
+**Make a row of copies.** Select the screenshot area, press **Shift + X** and draw a box around a detail. Drag it into place. Press **Ctrl + D** for each extra copy. Drag a side handle to change only the width or height, or a corner to change both. Hold Shift to keep the proportions. **Original size** restores the selected copy.
+
+<img src="docs/readme/patch-resize.png" width="100%" alt="Copies of the same detail with independent widths and heights in the region editor">
+
 **Move an irregular detail.** Press **X** to cut or **Shift + X** to copy. Press **L** and draw around the detail, then drag it into place. For straight sides, use **Shift + L**, click the vertices and press Enter to close the polygon. Use **E** for an ellipse, **U** for rounded corners or Tab for a rectangle. Ctrl + Z undoes the first move and the cut together.
 
 <details><summary>See an elliptical cutout and a polygon copy</summary>
@@ -596,6 +600,12 @@ If a service accepts an upload but returns no usable link, check your account be
 | Ctrl + Alt + F11 | Start or stop recording |
 
 Choose **Settings → Shortcuts → Add shortcut**. Select Capture, Record, Editor, Tools or App, choose an action and press the keys. Change shortcuts in Settings if another app has registered them. You can assign multiple shortcuts to the same action and choose different servers. Minimize to the system tray to keep shortcuts active. Left-click the tray icon to restore RustX. Right-click for the action menu or hold Shift and right-click to capture a region.
+
+**Keep RustX in the tray.** With **Settings → Close to tray** enabled, closing the window keeps your shortcuts active. Open RustX again to show the same window. Right-click the tray icon and choose **Quit RustX** to exit.
+
+**Start at sign-in.** Check **Settings → Start with Windows** to start in the tray for your Windows account. This is off by default. Clear the checkbox to remove the startup entry. If RustX doesn't start, check **Settings → Apps → Startup** in Windows.
+
+The v0.9 installer removes its own startup entry on uninstall. If you installed an earlier version and updated in the app, clear **Start with Windows** before uninstalling. In-app updates replace the executable and keep the original uninstaller.
 
 Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts. A shortcut assigned to **Pause or resume shortcuts** stays active. **Pause in fullscreen** suppresses most commands while keeping the keys registered. [See exceptions and ShareX import options](docs/sharex.md#desktop-tools).
 

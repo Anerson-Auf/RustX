@@ -125,6 +125,10 @@ Ctrl + S exports the selected range to a new CSV. Ctrl + C copies the current se
 
 ## Region capture and pins
 
+**Copy and stretch.** Select the frame to keep, press Shift + X and outline a detail. Use X instead to leave a transparent hole when you move it. You can drag the result, stretch it with the side handles or press Ctrl + D to create another layer. Each copy keeps its own position and size. Hold Shift while resizing to keep the aspect ratio. Undo and redo work per edit.
+
+Repeated copies use the same source area. The memory limit for shared source pixels is 48 MiB. If duplicating a selection would exceed the limit, use a smaller source or remove copies you no longer need.
+
 The `RectangleTransparent` shortcut starts **Live region**. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
 
 RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
