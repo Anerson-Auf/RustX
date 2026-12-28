@@ -20,7 +20,12 @@ try {
     $last = git tag --list | Where-Object { $_ -cmatch '^v\d+\.\d+\.\d+$' } |
         ForEach-Object { [version]$_.Substring(1) } | Sort-Object -Descending | Select-Object -First 1
     if (!$last) { $last = [version]'0.1.0' }
-    $version = '{0}.{1}.{2}' -f $last.Major,$last.Minor,($last.Build+1)
+    $manifest = Get-Content -LiteralPath 'Cargo.toml' -Raw
+    if ($manifest -cnotmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"\s*$') { throw 'Expected a stable RustX package version' }
+    $declared = [version]$Matches[1]
+    $version = if ($declared -gt $last) { $declared.ToString(3) } else {
+        '{0}.{1}.{2}' -f $last.Major,$last.Minor,($last.Build+1)
+    }
     if ($Next) { return $version }
     $head = git rev-parse HEAD
     $existing = git tag --points-at HEAD | Where-Object { $_ -cmatch '^v\d+\.\d+\.\d+$' }
