@@ -283,10 +283,20 @@ impl Selection {
         cx.notify();
         true
     }
-    fn select_tool(&mut self, tool: Tool) {
+    pub(super) fn select_tool(&mut self, tool: Tool) {
+        if self.drag.is_some() {
+            return;
+        }
         self.selected = None;
-        self.tool = tool;
         self.hint.clear();
+        if self.patching() && tool.selects() {
+            self.patch_shape = tool;
+            return;
+        }
+        if !self.patching() {
+            self.patch_shape = Tool::Crop;
+        }
+        self.tool = tool;
         if tool == Tool::Move {
             self.hint = tr!(
                 "Click an object · Alt+click to select underneath",
@@ -398,14 +408,17 @@ impl ToolLayout {
             (Spot, tr!("Spotlight", "Подсветить"), I::Focus),
             (
                 Lift(None),
-                tr!("Cut and move · X", "Вырезать и переместить · X"),
+                tr!(
+                    "Cut a shape and move · X",
+                    "Вырезать фигуру и переместить · X"
+                ),
                 I::Scissors,
             ),
             (
                 Clone(None),
                 tr!(
-                    "Clone and move · Shift+X",
-                    "Копировать и переместить · Shift+X"
+                    "Copy a shape and move · Shift+X",
+                    "Копировать фигуру и переместить · Shift+X"
                 ),
                 I::Copy,
             ),
@@ -477,6 +490,95 @@ impl ToolLayout {
 }
 
 impl Selection {
+    pub(super) fn patch_hint(&self) -> String {
+        match self.patch_shape {
+            Tool::Polygon => tr!(
+                "Click vertices · Enter to close · Backspace to remove a vertex",
+                "Наметьте вершины · Enter замыкает · Backspace удаляет точку"
+            ),
+            Tool::Lasso => tr!(
+                "Trace an outline, release, then drag the piece",
+                "Обведите фрагмент, отпустите кнопку и перетащите его"
+            ),
+            _ => tr!(
+                "Choose a shape, draw it, then drag the piece",
+                "Выберите форму, обведите фрагмент и перетащите его"
+            ),
+        }
+        .into()
+    }
+
+    fn patch_strip(&self, cx: &Cx, limit: Pixels, size: f32) -> Div {
+        use Tool::*;
+        let operation = if self.tool == Lift(None) {
+            tr!("Cut", "Вырезать")
+        } else {
+            tr!("Copy", "Копировать")
+        };
+        let mut strip = strip().max_w(limit).child(
+            div()
+                .px_2()
+                .text_size(px(13.))
+                .text_color(rgb(0xffffff))
+                .child(operation),
+        );
+        for (t, name, icon) in [
+            (
+                Lift(None),
+                tr!("Cut and move · X", "Вырезать и переместить · X"),
+                I::Scissors,
+            ),
+            (
+                Clone(None),
+                tr!(
+                    "Copy and move · Shift+X",
+                    "Копировать и переместить · Shift+X"
+                ),
+                I::Copy,
+            ),
+            (
+                Crop,
+                tr!("Rectangle · Tab", "Прямоугольник · Tab"),
+                I::RectangleHorizontal,
+            ),
+            (Oval, tr!("Ellipse · E", "Эллипс · E"), I::Circle),
+            (
+                Rounded,
+                tr!("Rounded rectangle · U", "Скруглённая рамка · U"),
+                I::Radius,
+            ),
+            (Lasso, tr!("Lasso · L", "Лассо · L"), I::Lasso),
+            (
+                Polygon,
+                tr!("Polygon · Shift+L", "Многоугольник · Shift+L"),
+                I::Pentagon,
+            ),
+        ] {
+            if t == Crop {
+                strip = strip.child(div().mx_1().h(px(18.)).w(px(1.)).bg(rgb(0x626674)));
+            }
+            strip = strip.child(sized_button(
+                cx,
+                self.tool_label(t, name),
+                icon,
+                self.tool == t || self.patch_shape == t,
+                size,
+                move |s, _, _| s.select_tool(t),
+            ));
+        }
+        strip.child(sized_button(
+            cx,
+            tr!("Exit patch mode · Esc", "Выйти из режима фрагмента · Esc").into(),
+            I::X,
+            false,
+            size,
+            |s, _, _| {
+                s.drag = None;
+                s.select_tool(Move);
+            },
+        ))
+    }
+
     pub(super) fn tool_strip(&self, cx: &Cx, scale: f32, limit: Pixels) -> Div {
         let mut catalog = ToolLayout::catalog();
         let layout = self.imported_tools();
@@ -488,6 +590,9 @@ impl Selection {
         } else {
             30.
         };
+        if self.patching() {
+            return self.patch_strip(cx, limit, size);
+        }
         let compact = !self.file && self.guides.compact == Some(true) && !self.all_tools;
         let mut tools = strip().max_w(limit);
         let mut remaining = f32::from(limit) - 12. - size - 2.;

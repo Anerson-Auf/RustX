@@ -1,4 +1,5 @@
 mod annotations;
+mod patch;
 use crate::native::Rect;
 use gpui_kit::RenderImage;
 use image::{Frame, Pixel, RgbaImage};
@@ -87,6 +88,9 @@ impl Mark {
     }
     pub fn outline(&self) -> Vec<Pt> {
         let mut points = self.points.clone();
+        if self.shaped_patch() {
+            return points;
+        }
         let r = self.bounds();
         match self.tool {
             Tool::Lasso | Tool::Polygon => points.push(points[0]),
@@ -248,6 +252,10 @@ impl Mark {
             }
             Tool::Lift(source) | Tool::Clone(source) => {
                 let Some(src) = source else { return };
+                if self.shaped_patch() {
+                    self.draw_patch(img, origin, src);
+                    return;
+                }
                 // Sample the composited layer before clearing, including earlier redactions.
                 let dx = r.x - (src.x - origin.x);
                 let dy = r.y - (src.y - origin.y);
