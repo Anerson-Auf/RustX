@@ -1,5 +1,8 @@
 use super::*;
-use crate::{cloud::Service, config::Profile};
+use crate::{
+    cloud::{Service, youtube},
+    config::Profile,
+};
 use component::input::{Input, InputState};
 
 pub(crate) struct CloudForm {
@@ -21,6 +24,7 @@ impl CloudForm {
             Box | GoogleDrive | OneDrive => &["FolderID"],
             GoogleCloudStorage => &["Bucket", "ObjectPrefix", "Domain"],
             Pushbullet => &["DeviceID"],
+            YouTube => &["Title", "Description", "Tags", "CategoryID"],
             BackblazeB2 => &["ApplicationKeyId", "Bucket", "ObjectPrefix", "Domain"],
             AzureStorage => &[
                 "AccountName",
@@ -52,6 +56,9 @@ impl CloudForm {
                     })
                     .unwrap_or_default();
                 let hint = match key {
+                    "Title" => tr!("Video file name", "Имя видеофайла"),
+                    "Tags" => tr!("Separate with commas", "Через запятую"),
+                    "CategoryID" => tr!("Channel default", "По умолчанию"),
                     "DeviceID" => tr!("Selected device ID", "ID нужного устройства"),
                     "AccessToken" if provider == AzureStorage => {
                         tr!("Account key", "Ключ аккаунта")
@@ -85,6 +92,14 @@ impl CloudForm {
                             && form.fields.iter().any(|(_, input)| input == &field)
                         {
                             form.confirm_export = false;
+                            if form.provider == YouTube
+                                && form
+                                    .fields
+                                    .iter()
+                                    .any(|(key, input)| *key == "AccessToken" && input == &field)
+                            {
+                                Service::reset_publication(&mut form.profile);
+                            }
                             cx.notify()
                         }
                     },
@@ -112,6 +127,9 @@ impl CloudForm {
     pub(super) fn read(&self, cx: &App) -> anyhow::Result<Profile> {
         let p = self.values(cx, true);
         p.validate()?;
+        if self.provider == Service::YouTube {
+            youtube::metadata(&p, "Video.mp4")?;
+        }
         if self.provider == Service::Pushbullet && !p.field("DeviceID").is_empty() {
             anyhow::ensure!(
                 crate::cloud::pushbullet::valid_id(p.field("DeviceID")),
@@ -189,6 +207,18 @@ impl CloudForm {
         let folder = tr!("Folder ID", "ID папки");
         match provider {
             Box | GoogleDrive | OneDrive => fields = fields.child(field("FolderID", folder)),
+            YouTube => {
+                fields = fields
+                    .child(field("Title", tr!("Video title", "Название видео")))
+                    .child(field("Description", tr!("Description", "Описание")))
+                    .child(
+                        row()
+                            .child(field("Tags", tr!("Tags", "Теги")).flex_1())
+                            .child(
+                                field("CategoryID", tr!("Category ID", "ID категории")).flex_1(),
+                            ),
+                    );
+            }
             Pushbullet => {
                 fields = fields.child(field(
                     "DeviceID",
@@ -295,7 +325,31 @@ impl CloudForm {
             .child(title)
         };
         let mut options = row().flex_wrap().gap_1();
-        if !matches!(provider, Imgur | BackblazeB2 | AzureStorage | Pushbullet) {
+        if provider == YouTube {
+            for (id, label) in [
+                ("private", tr!("Private", "Закрыто")),
+                ("unlisted", tr!("Unlisted", "По ссылке")),
+                ("public", tr!("Public", "Для всех")),
+            ] {
+                options = options.child(chip(
+                    cx,
+                    id,
+                    label,
+                    youtube::privacy(&self.profile) == id,
+                    move |s, cx| {
+                        if let Some((_, ProfileFields::Cloud(form))) = &mut s.draft
+                            && youtube::privacy(&form.profile) != id
+                        {
+                            form.confirm_export = false;
+                            form.profile.0["Privacy"] = id.into();
+                            form.profile.0["PublicationApproved"] = serde_json::Value::Null;
+                            cx.notify();
+                        }
+                    },
+                ));
+            }
+            options = options.child(choice("Short", tr!("Short URL", "Короткая ссылка")));
+        } else if !matches!(provider, Imgur | BackblazeB2 | AzureStorage | Pushbullet) {
             let label = match provider {
                 GoogleCloudStorage => tr!("Public read", "Всем на чтение"),
                 Gist => tr!("Public Gist", "Публичный Gist"),
@@ -330,6 +384,42 @@ impl CloudForm {
         if !matches!(provider, BackblazeB2 | AzureStorage | Pushbullet) {
             fields = fields.child(options);
         }
+        if provider == YouTube && youtube::privacy(&self.profile) != "private" {
+            let visibility = youtube::privacy(&self.profile);
+            let pending = youtube::pending(&self.profile);
+            let label = if visibility == "public" {
+                tr!(
+                    "Publish all videos from this profile",
+                    "Публиковать все видео профиля"
+                )
+            } else {
+                tr!(
+                    "Allow anyone with the link to watch",
+                    "Разрешить просмотр по ссылке"
+                )
+            };
+            fields = fields.child(
+                row().flex_wrap().child(
+                    button(cx, "youtube-approve", label, move |s, cx| {
+                        if let Some((_, ProfileFields::Cloud(form))) = &mut s.draft
+                            && youtube::privacy(&form.profile) == visibility
+                        {
+                            form.confirm_export = false;
+                            form.profile.0["PublicationApproved"] =
+                                if youtube::pending(&form.profile) {
+                                    visibility.into()
+                                } else {
+                                    serde_json::Value::Null
+                                };
+                            cx.notify();
+                        }
+                    })
+                    .child(icon(if pending { I::Square } else { I::Check }))
+                    .child(label)
+                    .text_color(rgb(ORANGE)),
+                ),
+            );
+        }
         if provider == GoogleCloudStorage {
             fields = fields.child(
                 row()
@@ -342,7 +432,12 @@ impl CloudForm {
             );
         }
         let sample = self.values(cx, false);
-        let preview = match self.provider.sample_link(&sample) {
+        let link = if provider == YouTube {
+            youtube::link(&sample, "example_123")
+        } else {
+            self.provider.sample_link(&sample)
+        };
+        let preview = match link {
             Ok(value) => row()
                 .child(icon(
                     if matches!(provider, GoogleCloudStorage | BackblazeB2 | AzureStorage) {
@@ -362,6 +457,18 @@ impl CloudForm {
             Err(error) => muted(error.to_string()).text_color(rgb(ORANGE)),
         };
         let note = match provider {
+            YouTube if youtube::privacy(&sample) == "public" => tr!(
+                "Everyone can find and watch these uploads, including videos sent automatically.",
+                "Все смогут находить и смотреть видео, включая отправленные автоматически."
+            ),
+            YouTube if youtube::privacy(&sample) == "unlisted" => tr!(
+                "Anyone with the link can watch and share the video. This includes automatic uploads.",
+                "Любой, у кого есть ссылка, сможет смотреть видео и делиться им. Это касается и автозагрузки."
+            ),
+            YouTube => tr!(
+                "Private by default. Use a Google access token with youtube.upload permission. Replace expired tokens here.",
+                "По умолчанию видео закрыты. Нужен токен Google с правом youtube.upload. Замените его здесь, когда истечёт срок действия."
+            ),
             Pushbullet => tr!(
                 "Import a device from ShareX or enter its ID. Notes, links and files go to this device. Anyone with a file's download URL can open it.",
                 "Импортируйте устройство из ShareX или введите его ID. Заметки, ссылки и файлы придут на это устройство. Прямая ссылка на файл даёт доступ к нему."
@@ -459,6 +566,10 @@ impl CloudForm {
                 "CacheControl" => "max-age=300",
                 "ApplicationKeyId" => "demoapplicationid",
                 "DeviceID" => "sampleDevice123",
+                "Title" => "Desktop recording",
+                "Description" => "Window capture in RustX",
+                "Tags" => "RustX, screen recording",
+                "CategoryID" => "28",
                 "Domain" => "cdn.example.org",
                 "AccessToken" => "sample-token-123",
                 "FolderID" => "12457",
@@ -478,9 +589,22 @@ impl CloudForm {
             self.profile.0["Access"] = "company".into();
         }
         let profile = self.read(cx).unwrap();
+        if self.provider == Service::YouTube {
+            assert_eq!(youtube::privacy(&profile), "private");
+            let mut draft = Self::new(self.provider, profile.clone(), w, cx);
+            draft.profile.0["Privacy"] = "public".into();
+            assert!(draft.read(cx).is_err());
+            draft.profile.0["PublicationApproved"] = "public".into();
+            let approved = draft.read(cx).unwrap();
+            assert_eq!(youtube::privacy(&approved), "public");
+            assert_eq!(
+                youtube::privacy(&self.provider.template(&approved)),
+                "private"
+            );
+        }
         if matches!(
             self.provider,
-            Service::BackblazeB2 | Service::AzureStorage | Service::Pushbullet
+            Service::BackblazeB2 | Service::AzureStorage | Service::Pushbullet | Service::YouTube
         ) {
             assert!(!self.provider.missing_access(&profile));
             let fresh = Self::new(self.provider, profile.clone(), w, cx);

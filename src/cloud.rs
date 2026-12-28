@@ -22,6 +22,7 @@ mod blobs;
 mod drive;
 mod files;
 pub(crate) mod pushbullet;
+pub(crate) mod youtube;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Service {
@@ -35,9 +36,10 @@ pub enum Service {
     BackblazeB2,
     AzureStorage,
     Pushbullet,
+    YouTube,
 }
 
-const SERVICES: [Service; 10] = [
+const SERVICES: [Service; 11] = [
     Service::Dropbox,
     Service::GoogleDrive,
     Service::OneDrive,
@@ -48,12 +50,14 @@ const SERVICES: [Service; 10] = [
     Service::BackblazeB2,
     Service::AzureStorage,
     Service::Pushbullet,
+    Service::YouTube,
 ];
 
 impl Service {
     pub fn template(self, profile: &Profile) -> Profile {
         let fields: &[&str] = match self {
             Self::Pushbullet => &[],
+            Self::YouTube => &["Short"],
             Self::BackblazeB2 => &["Bucket", "ObjectPrefix", "Domain"],
             Self::AzureStorage => &[
                 "AccountName",
@@ -90,7 +94,9 @@ impl Service {
                 template[key] = value.clone();
             }
         }
-        Profile(template)
+        let mut profile = Profile(template);
+        Self::reset_publication(&mut profile);
+        profile
     }
 
     pub fn name(self) -> &'static str {
@@ -105,6 +111,7 @@ impl Service {
             Self::BackblazeB2 => "BackblazeB2",
             Self::AzureStorage => "AzureStorage",
             Self::Pushbullet => "Pushbullet",
+            Self::YouTube => "YouTube",
         }
     }
     pub fn of(p: &Profile) -> Option<Self> {
@@ -129,6 +136,9 @@ impl Service {
             Self::BackblazeB2 => "https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
             Self::AzureStorage => "https://blob.core.windows.net",
             Self::Pushbullet => "https://api.pushbullet.com/v2/pushes",
+            Self::YouTube => {
+                "https://www.googleapis.com/upload/youtube/v3/videos?uploadType=multipart&part=id,snippet,status&notifySubscribers=false"
+            }
         }
     }
     pub fn missing_access(self, p: &Profile) -> bool {
@@ -147,6 +157,8 @@ impl Service {
                 Self::AzureStorage => tr!("Enter account key", "Нужен ключ аккаунта"),
                 _ => tr!("Enter access token", "Нужен токен доступа"),
             }
+        } else if self == Self::YouTube {
+            youtube::label(p)
         } else if self == Self::Pushbullet {
             tr!("One device", "Одно устройство")
         } else if self == Self::BackblazeB2 {
@@ -184,6 +196,9 @@ impl Service {
             if service == Self::Pushbullet {
                 return pushbullet::account(raw);
             }
+            if service == Self::YouTube {
+                return youtube::account(raw);
+            }
             if matches!(service, Self::BackblazeB2 | Self::AzureStorage) {
                 return blobs::account(service, raw);
             }
@@ -220,7 +235,9 @@ impl Service {
                 }
             };
             match service {
-                Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
+                Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet | Self::YouTube => {
+                    unreachable!()
+                }
                 Self::Box => {
                     let folder = raw["BoxSelectedFolder"].get("id").unwrap_or(&Value::Null);
                     set("Share", &raw["BoxShare"]);
@@ -405,6 +422,7 @@ impl Service {
         let folder = p.field("FolderID");
         let request = match self {
             Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
+            Self::YouTube => youtube::request(client, p, file)?,
             Self::Box => files::box_request(client, p, file)?,
             Self::GoogleCloudStorage => files::gcs_request(client, p, file)?,
             Self::Dropbox => {
@@ -515,7 +533,11 @@ impl Service {
         if self == Self::Pushbullet {
             return pushbullet::send(client, p, source);
         }
-        let file = Content::new(source)?;
+        let file = if self == Self::YouTube {
+            youtube::content(source)?
+        } else {
+            Content::new(source)?
+        };
         match self {
             Self::BackblazeB2 => return b2::send(client, p, file),
             Self::AzureStorage => return azure::send(client, p, file),
@@ -559,6 +581,7 @@ impl Service {
         let field = |key: &str| record[key].as_str().context(missing);
         match self {
             Self::BackblazeB2 | Self::AzureStorage | Self::Pushbullet => unreachable!(),
+            Self::YouTube => youtube::link(p, field("id")?),
             Self::Box => files::box_link(client, p, record),
             Self::GoogleCloudStorage => files::gcs_link(p, record),
             Self::Dropbox => {
@@ -719,7 +742,10 @@ mod tests {
             assert_eq!(req.url().scheme(), "https");
             assert_eq!(req.headers()["authorization"], "Bearer example");
             match service {
-                Service::BackblazeB2 | Service::AzureStorage | Service::Pushbullet => {
+                Service::BackblazeB2
+                | Service::AzureStorage
+                | Service::Pushbullet
+                | Service::YouTube => {
                     unreachable!()
                 }
                 Service::Dropbox => {

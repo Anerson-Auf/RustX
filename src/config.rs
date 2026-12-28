@@ -49,7 +49,8 @@ pub fn parse_profile(raw: &str) -> Result<Profile> {
             e.column()
         ))
     })?;
-    let p = Profile(v);
+    let mut p = Profile(v);
+    Service::reset_publication(&mut p);
     p.validate()?;
     Ok(p)
 }
@@ -105,6 +106,7 @@ impl Profile {
             return provider.accepts(kind);
         }
         match Service::of(self) {
+            Some(Service::YouTube) => return kind == "file",
             Some(Service::Gist) => return kind == "text",
             Some(Service::Imgur) => return matches!(kind, "file" | "img"),
             _ => {}
@@ -714,7 +716,8 @@ impl Config {
         f.persist(dir.join("config.dpapi"))?;
         Ok(())
     }
-    fn add(&mut self, p: Profile) -> Result<usize> {
+    fn add(&mut self, mut p: Profile) -> Result<usize> {
+        Service::reset_publication(&mut p);
         p.validate()?;
         if let Some(i) = self.profiles.iter().position(|v| v.0 == p.0) {
             return Ok(i);
@@ -2380,6 +2383,42 @@ mod tests {
             assert_eq!(
                 second.encoding.video_rate(),
                 crate::recording::Rate::Kbps(7300)
+            );
+        }
+    }
+
+    #[test]
+    fn recorder_import_never_selects_an_external_audio_device() {
+        let local = || Config {
+            audio: Some("Synthetic global".into()),
+            ..Config::default()
+        };
+        for source in [
+            json!(""),
+            json!("None"),
+            json!(null),
+            json!("Foreign microphone"),
+        ] {
+            let settings = json!({"FFmpegOptions":{"AudioSource":source}});
+            let app = json!({"DefaultTaskSettings":{"CaptureSettings":settings}});
+            let (global, report) = local().merge(vec![app]).unwrap();
+            assert!(global.audio.is_none());
+            assert!(!report.contains("Foreign microphone"));
+            let keys = json!({"Hotkeys":[
+                {"HotkeyInfo":{"Hotkey":"Control, F7"},"TaskSettings":{"Job":"ScreenRecorder",
+                    "UseDefaultCaptureSettings":false,"CaptureSettings":settings}},
+                {"HotkeyInfo":{"Hotkey":"Control, F8"},"TaskSettings":{"Job":"ScreenRecorder",
+                    "UseDefaultCaptureSettings":true,"CaptureSettings":settings}}
+            ]});
+            let (cfg, _) = local().merge(vec![keys]).unwrap();
+            assert_eq!(cfg.keys.len(), 2);
+            assert_eq!(cfg.audio.as_deref(), Some("Synthetic global"));
+            assert!(cfg.snapshot(Some(&cfg.keys[0])).audio.is_none());
+            assert_eq!(cfg.snapshot(Some(&cfg.keys[1])).audio, cfg.audio);
+            assert!(
+                !serde_json::to_string(&cfg)
+                    .unwrap()
+                    .contains("Foreign microphone")
             );
         }
     }
