@@ -114,6 +114,11 @@ pub fn place_pin(id: isize, r: Rect, top: bool) {
         );
     }
 }
+pub fn reveal_pin(id: isize) {
+    unsafe {
+        ShowWindow(id as _, SW_SHOWNOACTIVATE);
+    }
+}
 pub fn overlay(id: isize, r: Rect) {
     unsafe {
         SetWindowPos(id as _, HWND_TOPMOST, r.x, r.y, r.w, r.h, SWP_SHOWWINDOW);

@@ -2834,4 +2834,4 @@ mod tests {
 pub fn preview_pins(cx: &mut App) -> Task<anyhow::Result<()>> {
     pins::exercise(cx)
 }
-pub use pins::{PinOptions, center_pin, close_pins, pin};
+pub use pins::{PinOptions, center_pin, close_pins, has_visible_windows, pin};

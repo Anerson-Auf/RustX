@@ -239,8 +239,51 @@ impl Layout {
     }
 }
 #[derive(Default)]
-struct Pins(Vec<AnyWindowHandle>);
+struct Pins {
+    active: Vec<AnyWindowHandle>,
+    idle: Option<AnyWindowHandle>,
+}
 impl Global for Pins {}
+
+struct EmptyPin;
+impl Render for EmptyPin {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+pub fn has_visible_windows(cx: &App) -> bool {
+    let spare = cx
+        .try_global::<Pins>()
+        .and_then(|pins| pins.idle)
+        .map(|w| w.window_id());
+    cx.windows().iter().any(|w| Some(w.window_id()) != spare)
+}
+
+// Keep one empty surface for successive pins. Replacing the root releases the
+// previous image, focus handle and pending callbacks before the next capture.
+fn dismiss(w: &mut Window, cx: &mut App) {
+    if cx.default_global::<Pins>().idle.is_some() || cx.windows().len() <= 1 {
+        w.remove_window();
+        return;
+    }
+    native::hide(native::hwnd(w));
+    cx.default_global::<Pins>().idle = Some(w.window_handle());
+    w.replace_root(cx, |w, cx| {
+        gpui_kit::base::Root::new(cx.new(|_| EmptyPin), w, cx).bg(transparent_black())
+    });
+    w.resize(gpui_kit::size(px(32.), px(32.)));
+    let handle = w.window_handle();
+    cx.defer(move |cx| {
+        if cx
+            .default_global::<Pins>()
+            .idle
+            .is_some_and(|h| h.window_id() == handle.window_id())
+        {
+            let _ = handle.update(cx, |_, w, cx| w.draw(cx).clear(cx));
+        }
+    });
+}
 
 fn open_pin(
     image: Arc<RenderImage>,
@@ -255,33 +298,54 @@ fn open_pin(
         native::monitor()
     };
     let layout = Layout::new((s.width.0, s.height.0), bounds, location, options);
-    transparent_window(popup(), cx, move |w, cx| {
-        if !cfg!(feature = "visual-tests") {
-            native::place_pin(native::hwnd(w), layout.rect, options.top);
-        }
-        let handle = w.window_handle();
-        cx.default_global::<Pins>().0.push(handle);
-        cx.new(|cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            cx.on_release(move |s: &mut Pin, app| {
-                app.drop_image(s.image.clone(), None);
-                app.default_global::<Pins>()
-                    .0
-                    .retain(|h| h.window_id() != handle.window_id());
-            })
-            .detach();
-            Pin {
-                image,
-                focus,
-                layout,
-                hover: false,
-                drag: None,
-                copying: false,
-                status: None,
-                serial: 0,
+    if let Some(handle) = cx.default_global::<Pins>().idle.take() {
+        let reused = handle.update(cx, |_, w, cx| {
+            let pin = pin_view(image.clone(), layout, w, cx);
+            w.replace_root(cx, |w, cx| {
+                gpui_kit::base::Root::new(pin.clone(), w, cx).bg(transparent_black())
+            });
+            if !cfg!(feature = "visual-tests") {
+                native::reveal_pin(native::hwnd(w));
+            } else {
+                w.resize(gpui_kit::size(
+                    px(layout.rect.w as f32),
+                    px(layout.rect.h as f32),
+                ));
             }
+            pin
+        });
+        if let Ok(pin) = reused {
+            return Task::ready(Ok((handle, pin)));
+        }
+    }
+    transparent_window(popup(), cx, move |w, cx| pin_view(image, layout, w, cx))
+}
+fn pin_view(image: Arc<RenderImage>, layout: Layout, w: &mut Window, cx: &mut App) -> Entity<Pin> {
+    if !cfg!(feature = "visual-tests") {
+        native::place_pin(native::hwnd(w), layout.rect, layout.options.top);
+    }
+    let handle = w.window_handle();
+    cx.default_global::<Pins>().active.push(handle);
+    cx.new(|cx| {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        cx.on_release(move |s: &mut Pin, app| {
+            app.drop_image(s.image.clone(), None);
+            app.default_global::<Pins>()
+                .active
+                .retain(|h| h.window_id() != handle.window_id());
         })
+        .detach();
+        Pin {
+            image,
+            focus,
+            layout,
+            hover: false,
+            drag: None,
+            copying: false,
+            status: None,
+            serial: 0,
+        }
     })
 }
 pub fn center_pin(image: Arc<RenderImage>, options: PinOptions, cx: &mut App) {
@@ -291,8 +355,8 @@ pub fn pin(image: Arc<RenderImage>, rect: Rect, options: PinOptions, cx: &mut Ap
     open_pin(image, Some(rect), options, cx).detach_and_log_err(cx)
 }
 pub fn close_pins(cx: &mut App) {
-    for handle in std::mem::take(&mut cx.default_global::<Pins>().0) {
-        let _ = handle.update(cx, |_, w, _| w.remove_window());
+    for handle in std::mem::take(&mut cx.default_global::<Pins>().active) {
+        let _ = handle.update(cx, |_, w, cx| dismiss(w, cx));
     }
 }
 
@@ -393,7 +457,7 @@ impl Pin {
         self.drag = None;
         match action {
             Action::Copy => return self.copy(cx),
-            Action::Close => return w.remove_window(),
+            Action::Close => return dismiss(w, cx),
             Action::Reset => self.layout.reset(native::desktop()),
             Action::Collapse => {
                 self.layout.mini = !self.layout.mini;
@@ -590,7 +654,7 @@ impl Render for Pin {
                 MouseButton::Middle,
                 cx.listener(|s, _, w, cx| s.invoke(Action::Reset, w, cx)),
             )
-            .on_mouse_down(MouseButton::Right, |_, w, _| w.remove_window())
+            .on_mouse_down(MouseButton::Right, |_, w, cx| dismiss(w, cx))
             .on_key_down(cx.listener(Self::key))
             .on_scroll(cx.listener(|s, e: &ScrollEvent, w, cx| {
                 let delta = e.delta.pixel_delta(px(1.)).y;
@@ -685,22 +749,98 @@ pub(in crate::region) fn exercise(cx: &mut App) -> Task<anyhow::Result<()>> {
         })?;
         drop((view, other));
         cx.update(|cx| {
-            assert_eq!(cx.default_global::<Pins>().0.len(), 2);
+            assert_eq!(cx.default_global::<Pins>().active.len(), 2);
             close_pins(cx);
         });
         cx.background_executor()
             .timer(std::time::Duration::from_millis(100))
             .await;
         cx.update(|cx| {
-            assert!(cx.default_global::<Pins>().0.is_empty());
-            assert_eq!(cx.windows().len(), initial);
-            assert!(
-                cx.windows()
-                    .iter()
-                    .all(|handle| handle.window_id() != first.window_id()
-                        && handle.window_id() != second.window_id())
+            assert!(cx.default_global::<Pins>().active.is_empty());
+            assert_eq!(cx.windows().len(), initial + 1);
+            assert_eq!(
+                cx.default_global::<Pins>().idle.unwrap().window_id(),
+                first.window_id()
             );
         });
+        if std::env::args().any(|arg| arg == "--pin-cycles") {
+            let fresh = std::env::args().any(|arg| arg == "--fresh-pins");
+            if fresh {
+                let spare = cx.update(|cx| cx.default_global::<Pins>().idle.take().unwrap());
+                spare.update(cx, |_, w, _| w.remove_window())?;
+            }
+            for index in 1..=50 {
+                let image = cx
+                    .background_spawn(async move {
+                        let frame = editor::render(image::RgbaImage::from_pixel(
+                            3840,
+                            2160,
+                            image::Rgba([index, 20, 30, 255]),
+                        ));
+                        let crop = Mark {
+                            tool: Tool::Crop,
+                            points: vec![(100, 100), (1060, 640)],
+                            width: 2,
+                            color: 0,
+                            text: String::new(),
+                            picture: None,
+                        };
+                        let patch = Mark {
+                            tool: Tool::Lift(Some(Rect {
+                                x: 128,
+                                y: 128,
+                                w: 128,
+                                h: 64,
+                            })),
+                            points: vec![(384, 256), (512, 320)],
+                            ..crop.clone()
+                        };
+                        let scene = Scene {
+                            frame,
+                            crop,
+                            marks: vec![patch],
+                            effects: None,
+                            font: Default::default(),
+                        };
+                        let output = scene.flatten();
+                        assert_eq!(output[(30, 30)].0, [0; 4]);
+                        assert_eq!(output[(290, 160)].0, [index, 20, 30, 255]);
+                        editor::render(output)
+                    })
+                    .await;
+                let weak = Arc::downgrade(&image);
+                let (window, view) = cx.update(|cx| open_pin(image, None, options, cx)).await?;
+                window.update(cx, |_, w, cx| {
+                    if fresh {
+                        w.resize(gpui_kit::size(px(960.), px(540.)));
+                    }
+                    w.draw(cx).clear(cx);
+                    let output = w.render_to_image().unwrap();
+                    assert!(output.width() > 0 && output.height() > 0);
+                })?;
+                drop(view);
+                if fresh {
+                    window.update(cx, |_, w, _| w.remove_window())?;
+                } else {
+                    assert_eq!(window.window_id(), first.window_id());
+                    window.update(cx, |_, w, cx| dismiss(w, cx))?;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(32))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(cx.windows().len(), initial + usize::from(!fresh));
+                    assert!(cx.default_global::<Pins>().active.is_empty());
+                });
+                assert!(weak.upgrade().is_none(), "retained pin {index}");
+                if matches!(index, 10 | 30 | 50) {
+                    eprintln!("Released pins {index}");
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(500))
+                        .await;
+                }
+            }
+        }
         Ok(())
     })
 }

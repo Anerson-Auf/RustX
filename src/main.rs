@@ -1895,7 +1895,7 @@ fn main() {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                if !region::has_visible_windows(cx) {
                     cx.quit()
                 }
             })
