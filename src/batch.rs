@@ -84,6 +84,15 @@ pub enum State {
     Unconfirmed(String),
     Failed(String),
 }
+impl State {
+    fn from_error(error: anyhow::Error) -> Self {
+        if error.is::<upload::MissingLink>() {
+            Self::Unconfirmed(error.to_string())
+        } else {
+            Self::Failed(error.to_string())
+        }
+    }
+}
 pub struct Item {
     kind: &'static str,
     pub text_server: Option<usize>,
@@ -614,10 +623,7 @@ impl Shell {
                 let item = &mut q.items[i];
                 match result {
                     Ok(uploaded) => return s.uploaded(uploaded, task, cx),
-                    Err(e) if e.is::<upload::MissingLink>() => {
-                        item.state = State::Unconfirmed(e.to_string())
-                    }
-                    Err(e) => item.state = State::Failed(e.to_string()),
+                    Err(e) => item.state = State::from_error(e),
                 }
                 s.next_file(cx)
             },
@@ -905,7 +911,10 @@ mod tests {
             ..Default::default()
         }));
         assert_eq!(q.advance(), Some(2));
-        q.items[2].state = State::Unconfirmed("missing".into());
+        let no_link = upload::after_upload::<()>(|| anyhow::bail!("missing")).unwrap_err();
+        assert!(no_link.is::<upload::MissingLink>());
+        q.items[2].state = State::from_error(no_link);
+        assert!(matches!(q.items[2].state, State::Unconfirmed(_)));
         q.start();
         assert!(q.advance().is_none());
         assert_eq!(q.links(), "https://example.org/1\r\nhttps://example.org/2");

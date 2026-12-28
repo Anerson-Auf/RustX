@@ -150,6 +150,9 @@ impl PasteHost {
                 template.0[key] = v.clone();
             }
         }
+        if self == Self::Upaste && template.field("Exposure") == "Public" {
+            template.0["Exposure"] = "Unlisted".into();
+        }
         if self == Self::Pastebin {
             template.0["RequireUser"] =
                 (p.0["RequireUser"] == true || present(&p.0["UserKey"])).into();
@@ -474,12 +477,12 @@ impl PasteHost {
                     .as_bytes(),
             );
         }
+        if self == Self::Upaste {
+            let reply = upaste::response(request)?;
+            return upaste::accepted(p, reply);
+        }
         let mut data = Vec::new();
-        let reply = if self == Self::Upaste {
-            upaste::response(request)?
-        } else {
-            response(request)?
-        };
+        let reply = response(request)?;
         reply.take(8193).read_to_end(&mut data)?;
         ensure!(data.len() <= 8192, bad_reply());
         self.result(p, &data)

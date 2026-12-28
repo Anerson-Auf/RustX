@@ -159,21 +159,23 @@ pub(super) fn send(
     } else {
         imageshack::send(client, p, file, endpoint)?
     };
-    for key in secrets(host) {
-        let secret = p.field(key).trim();
-        if secret.len() >= 4 {
-            ensure!(
-                !upload.url.contains(secret)
-                    && upload
-                        .related
-                        .thumbnail
-                        .as_deref()
-                        .is_none_or(|url| !url.contains(secret)),
-                bad_reply()
-            );
+    crate::upload::after_upload(|| {
+        for key in secrets(host) {
+            let secret = p.field(key).trim();
+            if secret.len() >= 4 {
+                ensure!(
+                    !upload.url.contains(secret)
+                        && upload
+                            .related
+                            .thumbnail
+                            .as_deref()
+                            .is_none_or(|url| !url.contains(secret)),
+                    bad_reply()
+                );
+            }
         }
-    }
-    Ok(upload)
+        Ok(upload)
+    })
 }
 
 #[cfg(test)]

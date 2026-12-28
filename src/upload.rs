@@ -137,6 +137,18 @@ impl std::fmt::Display for MissingLink {
     }
 }
 impl std::error::Error for MissingLink {}
+
+/// Only wrap response processing once the provider has accepted the upload.
+/// A missing link is not permission to send another copy on queue retry.
+pub(crate) fn after_upload<T>(read: impl FnOnce() -> Result<T>) -> Result<T> {
+    read().map_err(|_| {
+        let message = tr!(
+            "No usable link was returned. Check the destination before resending.",
+            "Ссылка недоступна. Перед повторной отправкой проверьте результат на сервере."
+        );
+        MissingLink(message.to_owned()).into()
+    })
+}
 fn links(p: &Profile, values: &RequestValues<'_>, reply: &Reply<'_>) -> Result<Uploaded> {
     let optional = |key: &str| {
         let template = p.field(key);

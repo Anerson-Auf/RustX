@@ -85,6 +85,15 @@ pub(super) fn response(request: RequestBuilder) -> Result<Response> {
     Ok(reply)
 }
 
+pub(super) fn accepted(p: &Profile, reply: impl Read) -> Result<Url> {
+    crate::upload::after_upload(|| {
+        let mut data = Vec::new();
+        reply.take(8193).read_to_end(&mut data)?;
+        ensure!(data.len() <= 8192, bad_reply());
+        result(p, &data)
+    })
+}
+
 pub(super) fn result(p: &Profile, data: &[u8]) -> Result<Url> {
     let reply: Value = serde_json::from_slice(data).map_err(|_| anyhow::anyhow!(bad_reply()))?;
     let paste = &reply["paste"];
@@ -120,6 +129,27 @@ mod tests {
         Upaste.profile(&json!({"UpasteUserKey":"test-api-key","UpasteIsPublic":false}))
     }
 
+    #[test]
+    fn unconfirmed_link_after_created_is_not_retryable() {
+        let p = account();
+        for body in [
+            "{}",
+            "{\"status\":\"success\",\"paste\":{}}",
+            "bad response",
+        ] {
+            assert!(
+                accepted(&p, body.as_bytes())
+                    .unwrap_err()
+                    .is::<crate::upload::MissingLink>()
+            );
+        }
+        assert!(!status(429).unwrap_err().is::<crate::upload::MissingLink>());
+        let mut p = p;
+        p.0["Exposure"] = "Public".into();
+        assert_eq!(Upaste.template(&p).field("Exposure"), "Unlisted");
+        p.0["Exposure"] = "Private".into();
+        assert_eq!(Upaste.template(&p).field("Exposure"), "Private");
+    }
     #[test]
     fn imports_sharex_visibility_but_never_exports_an_api_key_in_a_template() {
         let factory = json!({"UpasteIsPublic":false,"UpasteUserKey":""});

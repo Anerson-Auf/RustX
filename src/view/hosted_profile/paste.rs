@@ -1,5 +1,19 @@
 use super::*;
 
+// Keep login required until a fresh password is entered, including while
+// the masked input is being cleared on the next window update.
+pub(super) fn changed(host: PasteHost, key: &str, p: &mut Profile, stale: bool) -> bool {
+    match (host, key) {
+        (PasteHost::PrivateBin, "Server" | "Username") => true,
+        (PasteHost::PrivateBin, "Password") => false,
+        (PasteHost::Upaste, "APIKey") if p.field("Exposure") == "Public" => {
+            p.0["Exposure"] = "Unlisted".into();
+            false
+        }
+        _ => stale,
+    }
+}
+
 impl HostedForm {
     pub(super) fn paste(host: PasteHost, mut p: Profile, w: &mut Window, cx: &mut Cx) -> Self {
         if !p.field("UserKey").is_empty()
@@ -294,5 +308,37 @@ impl HostedForm {
             "Onetime Secret получает исходный текст. Любой, у кого есть ссылка, сможет прочитать его один раз."
         )));
         self.with_status(fields, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PasteHost, changed};
+    #[test]
+    fn privatebin_server_or_login_change_requires_another_password() {
+        let host = PasteHost::PrivateBin;
+        let mut profile = host.profile(&serde_json::json!({"PrivateBinSettings":{
+            "Username":"example","Password":"old-password","PastePassword":"separate"
+        }}));
+        for field in ["Server", "Username"] {
+            let stale = changed(host, field, &mut profile, false);
+            assert!(stale);
+            assert!(changed(host, "SharePassword", &mut profile, stale));
+            assert!(!changed(host, "Password", &mut profile, stale));
+            assert!(profile.0["RequireUser"] == true && profile.0["RequirePassword"] == true);
+        }
+    }
+
+    #[test]
+    fn replacing_upaste_key_clears_publication_and_keeps_private_mode() {
+        let host = PasteHost::Upaste;
+        let mut profile = host.profile(&serde_json::json!({"UpasteIsPublic":true}));
+        changed(host, "Title", &mut profile, false);
+        assert_eq!(profile.field("Exposure"), "Public");
+        changed(host, "APIKey", &mut profile, false);
+        assert_eq!(profile.field("Exposure"), "Unlisted");
+        profile.0["Exposure"] = "Private".into();
+        changed(host, "APIKey", &mut profile, false);
+        assert_eq!(profile.field("Exposure"), "Private");
     }
 }

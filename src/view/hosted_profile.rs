@@ -32,6 +32,7 @@ impl Provider {
 pub(crate) struct HostedForm {
     provider: Provider,
     bound: Option<reqwest::Url>,
+    stale_login: bool,
     options: Profile,
     fields: Vec<(&'static str, Entity<InputState>)>,
     exporting: bool,
@@ -177,14 +178,34 @@ impl HostedForm {
                         .default_value(value)
                         .placeholder(hint)
                 });
+                let handle = w.window_handle();
                 cx.subscribe(
                     &input,
-                    |s, field, event: &component::input::InputEvent, cx| {
+                    move |s, field, event: &component::input::InputEvent, cx| {
                         if matches!(event, component::input::InputEvent::Change)
                             && let Some((_, ProfileFields::Hosted(form))) = &mut s.draft
                             && form.fields.iter().any(|(_, f)| f == &field)
                         {
                             form.exporting = false;
+                            if let Provider::Web(Hosted::Paste(host)) = form.provider {
+                                form.stale_login =
+                                    paste::changed(host, key, &mut form.options, form.stale_login);
+                                if form.stale_login
+                                    && matches!(key, "Server" | "Username")
+                                    && let Some((_, password)) =
+                                        form.fields.iter().find(|(k, _)| *k == "Password")
+                                    && !password.read(cx).value().is_empty()
+                                {
+                                    let password = password.clone();
+                                    let app: &mut App = cx;
+                                    app.defer(move |cx| {
+                                        let _ = handle.update(cx, |_, w, cx| {
+                                            password
+                                                .update(cx, |state, cx| state.set_value("", w, cx));
+                                        });
+                                    });
+                                }
+                            }
                             cx.notify();
                         }
                     },
@@ -196,6 +217,7 @@ impl HostedForm {
         Self {
             provider,
             bound,
+            stale_login: false,
             options: p,
             fields,
             exporting: false,
@@ -212,6 +234,13 @@ impl HostedForm {
             Provider::Web(host) => host,
         };
         let mut p = self.options.clone();
+        ensure!(
+            !self.stale_login || !self.on("RequireUser"),
+            tr!(
+                "The server or username changed. Enter the server password again.",
+                "Сервер или логин изменён. Введите пароль сервера заново."
+            )
+        );
         for (key, field) in &self.fields {
             let input = field.read(cx).value();
             let raw: &str = if matches!(*key, "Password" | "SharePassword") {
@@ -792,6 +821,7 @@ impl HostedForm {
             }
             Paste(PasteHost::PrivateBin) => {
                 options["RequirePassword"] = true.into();
+                options["RequireUser"] = true.into();
                 options["BurnAfterReading"] = true.into();
                 options["Format"] = "Markdown".into();
             }
@@ -799,8 +829,14 @@ impl HostedForm {
         }
         let p = self.read(cx).unwrap();
         assert_eq!(host.missing_access(&p), None);
-        let fresh = Self::new(host, p.clone(), w, cx);
+        let mut fresh = Self::new(host, p.clone(), w, cx);
         assert_eq!(fresh.read(cx).unwrap().0, p.0);
+        if host == Paste(PasteHost::PrivateBin) {
+            fresh.stale_login =
+                paste::changed(PasteHost::PrivateBin, "Server", &mut fresh.options, false);
+            assert!(fresh.read(cx).is_err());
+            assert!(fresh.on("RequireUser") && fresh.on("RequirePassword"));
+        }
         let template = host.template(&p);
         assert!(!template.json().contains("demo-secret") && !template.json().contains("=demo"));
         assert_eq!(

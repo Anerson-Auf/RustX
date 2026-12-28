@@ -34,23 +34,25 @@ fn parse(p: &Profile, text: &str) -> Result<String> {
         n if n < 0 => anyhow::bail!(tr!("puush rejected the file", "puush отклонил файл")),
         _ => (),
     }
-    // Older replies use http://puu.sh. Only return the HTTPS counterpart.
-    let raw = fields.next().context(bad_reply())?;
-    let path = raw
-        .strip_prefix("https://puu.sh/")
-        .or_else(|| raw.strip_prefix("http://puu.sh/"))
-        .context(bad_reply())?;
-    ensure!(
-        (1..=2048).contains(&path.len())
-            && path.split('/').all(|segment| !segment.is_empty()
-                && !segment.starts_with('.')
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')))
-            && !path.contains(secret(p, "APIKey")?.trim()),
-        bad_reply()
-    );
-    Ok(format!("https://puu.sh/{path}"))
+    crate::upload::after_upload(|| {
+        // Older replies use http://puu.sh. Only return the HTTPS counterpart.
+        let raw = fields.next().context(bad_reply())?;
+        let path = raw
+            .strip_prefix("https://puu.sh/")
+            .or_else(|| raw.strip_prefix("http://puu.sh/"))
+            .context(bad_reply())?;
+        ensure!(
+            (1..=2048).contains(&path.len())
+                && path.split('/').all(|segment| !segment.is_empty()
+                    && !segment.starts_with('.')
+                    && segment
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')))
+                && !path.contains(secret(p, "APIKey")?.trim()),
+            bad_reply()
+        );
+        Ok(format!("https://puu.sh/{path}"))
+    })
 }
 
 pub(super) fn send(client: &Client, p: &Profile, file: Content) -> Result<Uploaded> {
@@ -92,6 +94,16 @@ mod tests {
     fn puush_only_returns_recognized_https_links() {
         let p = PublicHost::Puush.profile(&json!({"PuushAPIKey":"demo-key"}));
         let url = "https://puu.sh/aBcD/clip.png";
+        assert!(
+            parse(&p, "0,")
+                .unwrap_err()
+                .is::<crate::upload::MissingLink>()
+        );
+        assert!(
+            !parse(&p, "-1")
+                .unwrap_err()
+                .is::<crate::upload::MissingLink>()
+        );
         assert_eq!(parse(&p, &format!("0,{url},53,764\r\n")).unwrap(), url);
         assert_eq!(parse(&p, "1,http://puu.sh/aBcD/clip.png").unwrap(), url);
         for bad in [

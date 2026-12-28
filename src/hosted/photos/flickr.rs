@@ -139,17 +139,19 @@ fn photo_id(text: &str) -> Result<String> {
             "Flickr отклонил загрузку. Проверьте право записи и лимиты аккаунта."
         )
     );
-    let id = root
-        .children()
-        .find(|child| child.has_tag_name("photoid"))
-        .and_then(|node| node.text())
-        .context(bad_reply())?
-        .trim();
-    ensure!(
-        (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()),
-        bad_reply()
-    );
-    Ok(id.into())
+    crate::upload::after_upload(|| {
+        let id = root
+            .children()
+            .find(|child| child.has_tag_name("photoid"))
+            .and_then(|node| node.text())
+            .context(bad_reply())?
+            .trim();
+        ensure!(
+            (1..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit()),
+            bad_reply()
+        );
+        Ok(id.into())
+    })
 }
 
 fn direct_source(reply: &Value, id: &str) -> Option<String> {
@@ -238,6 +240,13 @@ pub(super) fn send(client: &Client, p: &Profile, file: Content, endpoint: Url) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn success_without_photo_id_is_unconfirmed_but_explicit_failure_can_retry() {
+        let accepted = photo_id("<rsp stat=\"ok\"><photoid>?</photoid></rsp>").unwrap_err();
+        assert!(accepted.is::<crate::upload::MissingLink>());
+        let refused = photo_id("<rsp stat=\"fail\"><err code=\"1\"/></rsp>").unwrap_err();
+        assert!(!refused.is::<crate::upload::MissingLink>());
+    }
     #[test]
     fn published_oauth_1_photo_example_matches() {
         // Public interoperability vector from OAuth Core 1.0, appendix A.5.

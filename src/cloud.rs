@@ -547,30 +547,53 @@ impl Service {
         let result = if self == Self::GoogleDrive && file.len > drive::MULTIPART_LIMIT {
             drive::send(client, p, file)?
         } else {
-            json_reply(self.request(client, p, file)?).with_context(|| {
-                tr_format!(
-                    "{} upload failed. Check access and token expiry",
-                    "Ошибка отправки в {}. Проверьте права и срок действия токена",
-                    self.name()
-                )
-            })?
+            let reply = self
+                .request(client, p, file)?
+                .send()
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| e.without_url())
+                .with_context(|| {
+                    tr_format!(
+                        "{} upload failed. Check access and token expiry",
+                        "Ошибка отправки в {}. Проверьте права и срок действия токена",
+                        self.name()
+                    )
+                })?;
+            ensure!(reply.status().is_success(), "HTTP {}", reply.status());
+            crate::upload::after_upload(|| json_response(reply))?
         };
-        let url = self.link(client, p, &result, &filename).context(tr!(
-            "Uploaded, but no link is available. Check sharing permissions before retrying",
-            "Файл загружен, но нет ссылки. Проверьте права доступа перед повтором"
-        ))?;
-        let parsed = Url::parse(&url)?;
+        self.uploaded(client, p, &result, &filename)
+    }
+
+    fn uploaded(
+        self,
+        client: &Client,
+        p: &Profile,
+        result: &Value,
+        filename: &str,
+    ) -> Result<Uploaded> {
         ensure!(
-            parsed.scheme() == "https"
-                && parsed.has_host()
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && url.len() <= 8192,
-            tr!("Invalid cloud link", "Некорректная ссылка на файл")
+            result["success"] != false && result["error"].is_null(),
+            tr!(
+                "The service rejected the upload",
+                "Сервис отклонил загрузку"
+            )
         );
-        Ok(Uploaded {
-            url,
-            related: Default::default(),
+        crate::upload::after_upload(|| {
+            let url = self.link(client, p, result, filename)?;
+            let parsed = Url::parse(&url)?;
+            ensure!(
+                parsed.scheme() == "https"
+                    && parsed.has_host()
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && url.len() <= 8192,
+                tr!("Invalid cloud link", "Некорректная ссылка на файл")
+            );
+            Ok(Uploaded {
+                url,
+                related: Default::default(),
+            })
         })
     }
     fn link(self, client: &Client, p: &Profile, record: &Value, name: &str) -> Result<String> {
@@ -684,6 +707,26 @@ fn json_response(response: reqwest::blocking::Response) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepted_video_without_link_is_not_retried() {
+        let client = Client::new();
+        let p = Profile(json!({"RustXService":"YouTube","Privacy":"private"}));
+        let read = |reply: &Value| Service::YouTube.uploaded(&client, &p, reply, "capture.mp4");
+        for reply in [json!({}), json!({"id":"bad/target"})] {
+            let err = read(&reply).err().unwrap();
+            assert!(err.is::<crate::upload::MissingLink>());
+        }
+        let rejected = read(&json!({"error":{"message":"private"}})).err().unwrap();
+        assert!(
+            !rejected.is::<crate::upload::MissingLink>()
+                && !rejected.to_string().contains("private")
+        );
+        assert_eq!(
+            read(&json!({"id":"ab_cd-Ef123"})).unwrap().url,
+            "https://www.youtube.com/watch?v=ab_cd-Ef123"
+        );
+    }
+
     #[test]
     fn tokenless_profiles_keep_available_destinations() {
         let raw = json!({"GoogleCloudStorageBucket":"captures","BoxOAuth2Info":{},"BoxSelectedFolder":{"id":"54"}});

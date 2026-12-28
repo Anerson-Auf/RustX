@@ -19,6 +19,10 @@ fn number(value: &Value) -> Result<u32> {
 
 fn parse(p: &Profile, reply: &Value) -> Result<Uploaded> {
     ensure!(reply["success"] == true, bad_reply());
+    crate::upload::after_upload(|| links(p, reply))
+}
+
+fn links(p: &Profile, reply: &Value) -> Result<Uploaded> {
     let image = &reply["result"]["images"][0];
     let server = number(&image["server"])?;
     let bucket = number(&image["bucket"])?;
@@ -53,6 +57,19 @@ pub(super) fn send(client: &Client, p: &Profile, file: Content, endpoint: Url) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn success_without_an_image_is_unconfirmed() {
+        let profile = PublicHost::ImageShack.profile(&Value::Null);
+        for accepted in [true, false] {
+            let error = parse(
+                &profile,
+                &json!({"success":accepted,"result":{"images":[]}}),
+            )
+            .err()
+            .unwrap();
+            assert_eq!(error.is::<crate::upload::MissingLink>(), accepted);
+        }
+    }
     #[test]
     fn imageshack_origin_and_thumbnail_come_from_validated_fields() {
         let host = PublicHost::ImageShack;
