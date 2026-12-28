@@ -93,6 +93,53 @@ fn run<T: Send>(
         Ok(out)
     })
 }
+fn supports_desktop(devices: &str) -> bool {
+    devices.lines().any(|line| {
+        let mut fields = line.split_ascii_whitespace();
+        fields.next().is_some_and(|flags| flags.starts_with('D'))
+            && fields.next() == Some("gdigrab")
+    })
+}
+
+// Listing compiled inputs doesn't open a device. Retry failed checks after installation.
+pub(crate) fn check_recorder() -> Result<()> {
+    static READY: AtomicBool = AtomicBool::new(false);
+    if READY.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut cmd = Command::new("ffmpeg.exe");
+    cmd.args(["-hide_banner", "-nostdin", "-devices"]);
+    let supported = run(cmd, &Control::default(), 5, |pipe| {
+        let mut bytes = Vec::new();
+        pipe.take(64 * 1024).read_to_end(&mut bytes)?;
+        Ok(supports_desktop(&String::from_utf8_lossy(&bytes)))
+    })
+    .context(tr!(
+        "Install FFmpeg, add it to PATH and restart RustX",
+        "Установите FFmpeg, добавьте его в PATH и перезапустите RustX"
+    ))?;
+    ensure!(
+        supported,
+        tr!(
+            "Install a Windows FFmpeg build with gdigrab and restart RustX",
+            "Установите FFmpeg для Windows с gdigrab и перезапустите RustX"
+        )
+    );
+    READY.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[test]
+fn recorder_probe_requires_the_desktop_input() {
+    assert!(supports_desktop(
+        "Devices:\r\n D  gdigrab   GDI API Windows frame grabber\r\n"
+    ));
+    assert!(!supports_desktop(
+        " E gdigrab\n D dshow gdigrab\n D gdigrab2"
+    ));
+    assert!(!supports_desktop(""));
+}
+
 pub(super) fn probe(path: &Path) -> Result<serde_json::Value> {
     let mut cmd = Command::new("ffprobe.exe");
     cmd.args(["-v","error","-protocol_whitelist","file","-format_whitelist",FORMATS,

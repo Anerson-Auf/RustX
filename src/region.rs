@@ -323,6 +323,9 @@ pub fn select(
         _ => None,
     };
     let capture = cx.background_spawn(async move {
+        if matches!(default, Finish::Video | Finish::Gif) {
+            crate::clips::process::check_recorder()?;
+        }
         let layout = match &input {
             Some(Input::Review { saved, .. }) => saved.layout((0, 0))?,
             _ => None,
@@ -648,6 +651,23 @@ pub fn select(
                     s.mouse_action(back,w,cx);
                     assert!(s.active && s.done.is_empty() && s.scene.crop.tool==Tool::Oval);
                     assert_eq!(s.scene.flatten(),choice.scene.flatten());
+                    let initial=s.scene.crop.clone();
+                    s.drag=Some(Drag::Move((40,45),initial.clone(),None));
+                    s.move_to((45,46),Modifiers::default(),cx);
+                    s.move_to((52,48),Modifiers::default(),cx);
+                    let drag=s.drag.take().unwrap();
+                    s.record_transform(drag);
+                    let moved=s.scene.crop.clone();
+                    assert_eq!(moved.bounds().x,initial.bounds().x+12);
+                    s.key(&press("ctrl-z"),w,cx);
+                    assert_eq!(s.scene.crop.points,initial.points);
+                    s.key(&press("ctrl-y"),w,cx);
+                    assert_eq!(s.scene.crop.points,moved.points);
+                    s.key(&press("shift-right"),w,cx);
+                    assert_eq!(s.scene.crop.bounds().x,moved.bounds().x+10);
+                    s.key(&press("ctrl-z"),w,cx);
+                    s.key(&press("ctrl-z"),w,cx);
+                    assert_eq!(s.scene.flatten(),choice.scene.flatten());
                     s.last=None;
                     assert!(s.remove_shape((22,40),cx));
                     assert_eq!(s.scene.bounds(),Rect{x:80,y:30,w:40,h:30});
@@ -780,7 +800,7 @@ pub fn select(
                 assert!(s.picture_dirty);
                 assert_eq!(s.scene.marks[3].bounds(),target);
                 let drag=s.drag.take().unwrap();
-                s.record_transform(&drag);
+                s.record_transform(drag);
                 s.hint.clear();
             });
             for _ in 0..120 {
@@ -1158,7 +1178,7 @@ impl Selection {
         }
         self.selected = None;
         self.hint.clear();
-        self.history.apply(&mut self.scene.marks, redo);
+        self.history.apply_scene(&mut self.scene, redo);
         self.refresh(cx)
     }
     fn begin(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Cx) {
@@ -1429,13 +1449,19 @@ impl Selection {
             cx.notify()
         }
     }
-    fn record_transform(&mut self, drag: &Drag) {
+    fn record_transform(&mut self, drag: Drag) {
         match drag {
-            Drag::Move(_, before, Some(index)) => {
-                self.history.moved(&self.scene.marks, *index, before);
+            Drag::Move(_, before, None) => {
+                let (x, y) = before.points[0];
+                let (a, b) = self.scene.crop.points[0];
+                self.history.moved_crop(a - x, b - y, false);
             }
-            Drag::Scale(index, _, before) if self.scene.marks[*index].points != before.points => {
-                self.history.record(Change::Replace(*index, before.clone()));
+            Drag::Resize(_, before) => self.history.resized_crop(before.points, &self.scene.crop),
+            Drag::Move(_, before, Some(index)) => {
+                self.history.moved(&self.scene.marks, index, &before);
+            }
+            Drag::Scale(index, _, before) if self.scene.marks[index].points != before.points => {
+                self.history.record(Change::Replace(index, before));
             }
             _ => {}
         }
@@ -1453,9 +1479,6 @@ impl Selection {
         if matches!(drag, Some(Drag::Pan(..))) {
             cx.notify();
             return;
-        }
-        if let Some(drag) = &drag {
-            self.record_transform(drag);
         }
         if let Some(Drag::Draw(mut m)) = drag {
             if m.tool == Tool::Crop
@@ -1515,6 +1538,8 @@ impl Selection {
                     self.selected = Some(self.scene.marks.len() - 1);
                 }
             }
+        } else if let Some(drag) = drag {
+            self.record_transform(drag);
         }
         self.refresh(cx)
     }
@@ -1804,10 +1829,10 @@ impl Selection {
                     "up" => (0, -step),
                     _ => (0, step),
                 };
-                self.scene.crop.shift(
-                    dx.clamp(-r.x, self.desktop.w - r.x - r.w),
-                    dy.clamp(-r.y, self.desktop.h - r.y - r.h),
-                );
+                let dx = dx.clamp(-r.x, self.desktop.w - r.x - r.w);
+                let dy = dy.clamp(-r.y, self.desktop.h - r.y - r.h);
+                self.scene.crop.shift(dx, dy);
+                self.history.moved_crop(dx, dy, e.is_held);
                 self.refresh(cx)
             }
             _ => {}

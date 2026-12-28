@@ -1,4 +1,4 @@
-use super::{Mark, Rect, Tool};
+use super::{Mark, Pt, Rect, Scene, Tool};
 
 pub(super) enum Change {
     Size(usize, Rect),
@@ -78,10 +78,16 @@ impl Change {
     }
 }
 
+enum Step {
+    Layer(Change),
+    MoveCrop(Pt),
+    ResizeCrop(Vec<Pt>),
+}
+
 #[derive(Default)]
 pub(super) struct History {
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
 }
 impl History {
     pub(super) fn clear_regions(&mut self, marks: &mut Vec<Mark>) {
@@ -102,17 +108,55 @@ impl History {
     fn forget_regions(&mut self, marks: &[Mark]) {
         let mut flags: Vec<bool> = marks.iter().map(|m| m.tool.selects()).collect();
         self.undo.reverse();
-        self.undo
-            .retain_mut(|change| change.without_regions(&mut flags));
+        self.undo.retain_mut(|step| match step {
+            Step::Layer(change) => change.without_regions(&mut flags),
+            Step::MoveCrop(_) | Step::ResizeCrop(_) => false,
+        });
         self.undo.reverse();
         self.redo.clear();
     }
     pub(super) fn record(&mut self, change: Change) {
+        self.push(Step::Layer(change));
+    }
+    fn push(&mut self, step: Step) {
         self.redo.clear();
         if self.undo.len() >= 256 {
             self.undo.remove(0);
         }
-        self.undo.push(change);
+        self.undo.push(step);
+    }
+    pub(super) fn moved_crop(&mut self, dx: i32, dy: i32, repeat: bool) {
+        if (dx, dy) == (0, 0) {
+            return;
+        }
+        if repeat
+            && self.redo.is_empty()
+            && let Some(Step::MoveCrop((x, y))) = self.undo.last_mut()
+            && (x.signum(), y.signum()) == (-dx.signum(), -dy.signum())
+        {
+            *x -= dx;
+            *y -= dy;
+            return;
+        }
+        self.push(Step::MoveCrop((-dx, -dy)));
+    }
+    pub(super) fn resized_crop(&mut self, before: Vec<Pt>, after: &Mark) {
+        if before == after.points {
+            return;
+        }
+        // Integer scaling loses vertices. Retain the exact previous outline,
+        // never the frame or a rasterized mask. Bound repeated lasso resizes.
+        let mut points = before.len();
+        for i in (0..self.undo.len()).rev() {
+            if let Step::ResizeCrop(old) = &self.undo[i] {
+                points += old.len();
+                if points > 262_144 {
+                    self.undo.drain(..=i);
+                    break;
+                }
+            }
+        }
+        self.push(Step::ResizeCrop(before));
     }
     pub(super) fn add(&mut self, marks: &mut Vec<Mark>, mark: Mark) {
         self.record(Change::Remove(marks.len()));
@@ -146,7 +190,7 @@ impl History {
             return;
         }
         self.redo.clear();
-        if matches!(self.undo.last(),Some(Change::Remove(i)) if *i==index)
+        if matches!(self.undo.last(),Some(Step::Layer(Change::Remove(i))) if *i==index)
             && matches!(before.tool,Tool::Lift(Some(r))|Tool::Clone(Some(r)) if r==from)
         {
             return;
@@ -154,13 +198,32 @@ impl History {
         self.record(Change::Shift(index, from.x - to.x, from.y - to.y));
     }
     pub(super) fn apply(&mut self, marks: &mut Vec<Mark>, redo: bool) {
+        self.apply_inner(marks, None, redo);
+    }
+    pub(super) fn apply_scene(&mut self, scene: &mut Scene, redo: bool) {
+        self.apply_inner(&mut scene.marks, Some(&mut scene.crop), redo);
+    }
+    fn apply_inner(&mut self, marks: &mut Vec<Mark>, crop: Option<&mut Mark>, redo: bool) {
         let (source, dest) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
-        if let Some(change) = source.pop() {
-            dest.push(change.invert(marks));
+        if let Some(step) = source.pop() {
+            dest.push(match (step, crop) {
+                (Step::Layer(change), _) => Step::Layer(change.invert(marks)),
+                (Step::MoveCrop((dx, dy)), Some(crop)) => {
+                    crop.shift(dx, dy);
+                    Step::MoveCrop((-dx, -dy))
+                }
+                (Step::ResizeCrop(points), Some(crop)) => {
+                    Step::ResizeCrop(std::mem::replace(&mut crop.points, points))
+                }
+                (step, None) => {
+                    source.push(step);
+                    return;
+                }
+            });
         }
     }
     pub(super) fn cancel_add(&mut self, marks: &mut Vec<Mark>) {
@@ -174,6 +237,10 @@ impl History {
             .chain(
                 self.undo
                     .iter()
+                    .filter_map(|step| match step {
+                        Step::Layer(change) => Some(change),
+                        _ => None,
+                    })
                     .flat_map(|change| match change {
                         Change::Batch(changes) => changes.as_slice(),
                         other => std::slice::from_ref(other),
@@ -187,5 +254,111 @@ impl History {
             .filter(|img| seen.insert(std::sync::Arc::as_ptr(img)))
             .map(|img| img.len())
             .sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::region::tests::selection;
+
+    #[test]
+    fn primary_resize_and_move_restore_exact_masks_between_layer_edits() {
+        let mut scene = selection();
+        let mut history = History::default();
+        scene.crop.tool = Tool::Lasso;
+        scene.crop.points = vec![(20, 10), (40, 13), (65, 11), (31, 28), (55, 37), (20, 41)];
+        scene.marks.push(Mark {
+            tool: Tool::Oval,
+            points: vec![(76, 31), (94, 60)],
+            ..scene.crop.clone()
+        });
+        let original = scene.flatten();
+        let vertices = scene.crop.points.clone();
+        scene.crop.resize(Rect {
+            x: 14,
+            y: 10,
+            w: 19,
+            h: 13,
+        });
+        history.resized_crop(vertices.clone(), &scene.crop);
+        let resized = scene.flatten();
+        let layer = Mark {
+            tool: Tool::Hide,
+            points: vec![(17, 13), (22, 18)],
+            ..scene.crop.clone()
+        };
+        history.add(&mut scene.marks, layer);
+        let annotated = scene.flatten();
+        scene.crop.shift(7, 3);
+        history.moved_crop(7, 3, false);
+        let moved = scene.flatten();
+        assert_ne!(original, resized);
+        assert_ne!(annotated, moved);
+        for expected in [&annotated, &resized, &original] {
+            history.apply_scene(&mut scene, false);
+            assert_eq!(&scene.flatten(), expected);
+        }
+        assert_eq!(scene.crop.points, vertices);
+        for expected in [&resized, &annotated, &moved] {
+            history.apply_scene(&mut scene, true);
+            assert_eq!(&scene.flatten(), expected);
+        }
+    }
+
+    #[test]
+    fn key_repeat_and_clamped_moves_do_not_pollute_history() {
+        let mut scene = selection();
+        let mut history = History::default();
+        let original = scene.crop.bounds();
+        for (dx, held) in [(1, false), (1, true), (1, true), (10, false)] {
+            scene.crop.shift(dx, 0);
+            history.moved_crop(dx, 0, held);
+        }
+        assert_eq!(history.undo.len(), 2);
+        history.apply_scene(&mut scene, false);
+        assert_eq!(scene.crop.bounds().x, original.x + 3);
+        history.apply_scene(&mut scene, false);
+        assert_eq!(scene.crop.bounds(), original);
+        history.moved_crop(0, 0, false);
+        history.resized_crop(scene.crop.points.clone(), &scene.crop);
+        history.apply_scene(&mut scene, true);
+        assert_eq!(scene.crop.bounds().x, original.x + 3);
+        scene.crop.shift(0, 1);
+        history.moved_crop(0, 1, false);
+        assert!(history.redo.is_empty());
+    }
+
+    #[test]
+    fn replacing_or_promoting_crop_forgets_only_region_steps() {
+        for promote in [true, false] {
+            let mut scene = selection();
+            let mut history = History::default();
+            let extra = Mark {
+                tool: Tool::Oval,
+                ..scene.crop.clone()
+            };
+            history.add(&mut scene.marks, extra);
+            history.moved_crop(2, 1, false);
+            let layer = Mark {
+                tool: Tool::Hide,
+                ..scene.crop.clone()
+            };
+            history.add(&mut scene.marks, layer);
+            history.resized_crop(vec![(0, 0), (5, 5)], &scene.crop);
+            if promote {
+                scene.crop = history.promote_region(&mut scene.marks).unwrap();
+            } else {
+                history.clear_regions(&mut scene.marks);
+                scene.crop.points = vec![(1, 1), (82, 64)];
+            }
+            let fixed = scene.crop.points.clone();
+            assert_eq!(history.undo.len(), 1);
+            history.apply_scene(&mut scene, false);
+            assert!(scene.marks.is_empty());
+            history.apply_scene(&mut scene, true);
+            assert_eq!(scene.marks[0].tool, Tool::Hide);
+            assert_eq!(scene.crop.points, fixed);
+        }
     }
 }
