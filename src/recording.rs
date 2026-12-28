@@ -31,13 +31,19 @@ pub enum Action {
     Discard,
 }
 
-pub enum Event {
+enum Outcome {
+    Saved(PathBuf),
+    WindowLost(PathBuf),
+    Discarded,
+}
+
+enum Event {
     Running,
     Tick(u64),
     Paused(u64),
     RenderingGif,
     GifProgress(u8),
-    Done(Result<Option<PathBuf>>),
+    Done(Result<Outcome>),
 }
 
 pub struct Controls {
@@ -70,7 +76,7 @@ impl Controls {
             .name("recording".into())
             .spawn(move || {
                 let result = crate::clips::process::check_recorder()
-                    .and_then(|()| Parts::new(&cfg, gif, rect))
+                    .and_then(|()| Parts::new(&cfg, gif, rect, window.is_some()))
                     .and_then(|mut parts| {
                         parts
                             .run(
@@ -162,6 +168,7 @@ pub(crate) const PARTS_PREFIX: &str = "RustX-parts-";
 
 struct Parts {
     first: Rect,
+    window_bound: bool,
     encoding: Encoding,
     dir: PathBuf,
     output: PathBuf,
@@ -171,7 +178,7 @@ struct Parts {
 }
 
 impl Parts {
-    fn new(cfg: &Config, gif: bool, first: Rect) -> Result<Self> {
+    fn new(cfg: &Config, gif: bool, first: Rect, window_bound: bool) -> Result<Self> {
         let dimensions = (first.w as u32, first.h as u32);
         let extension = if gif { "gif" } else { "mp4" };
         let output = media::output(cfg, extension, Some(dimensions))?;
@@ -182,6 +189,7 @@ impl Parts {
             .keep();
         Ok(Self {
             first,
+            window_bound,
             encoding: cfg.encoding,
             dir,
             output,
@@ -211,6 +219,30 @@ impl Parts {
         ))
     }
 
+    fn after_pause(
+        &self,
+        rx: &Receiver<Action>,
+        mut available: impl FnMut() -> bool,
+    ) -> Option<Action> {
+        if !self.window_bound {
+            return Some(rx.recv().unwrap_or(Action::Save));
+        }
+        loop {
+            let request = rx.recv_timeout(Duration::from_millis(250));
+            if matches!(request, Ok(Action::Discard)) {
+                return Some(Action::Discard);
+            }
+            if !available() {
+                return None;
+            }
+            match request {
+                Ok(action) => return Some(action),
+                Err(RecvTimeoutError::Disconnected) => return Some(Action::Save),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+        }
+    }
+
     fn run(
         &mut self,
         rx: &Receiver<Action>,
@@ -219,9 +251,10 @@ impl Parts {
         audio: bool,
         mut available: impl FnMut() -> bool,
         mut input: impl FnMut(Rect) -> Result<Command>,
-    ) -> Result<Option<PathBuf>> {
+    ) -> Result<Outcome> {
         let limit = Duration::from_millis(limit_ms.min(3_600_000) as u64);
         let mut area = self.first;
+        let mut interrupted = false;
         loop {
             let remaining = limit.saturating_sub(self.elapsed);
             if limit_ms > 0 && remaining < Duration::from_millis(1) {
@@ -230,6 +263,7 @@ impl Parts {
             // Validate again after countdown and on every resume. A window
             // lost during pause cannot invalidate already completed takes.
             if !available() {
+                interrupted = true;
                 break;
             }
             let path = self.dir.join(self.name(self.count));
@@ -251,16 +285,24 @@ impl Parts {
             if !available() {
                 let _ = part.stop();
                 self.remove_part(self.count)?;
+                interrupted = true;
                 break;
             }
             let _ = events.send_blocking(Event::Running);
             let mut seconds = self.elapsed.as_secs();
             let action = loop {
-                match rx.recv_timeout(Duration::from_millis(250)) {
+                let request = rx.recv_timeout(Duration::from_millis(250));
+                // Check the window even when the encoder exited or Save arrived
+                // in the same interval. A partial take must stay local.
+                if !available() {
+                    interrupted = true;
+                    break Action::Save;
+                }
+                match request {
                     Ok(action) => break action,
                     Err(RecvTimeoutError::Disconnected) => break Action::Save,
                     Err(RecvTimeoutError::Timeout) => {
-                        if part.finished() || !available() {
+                        if part.finished() {
                             break Action::Save;
                         }
                         let now = (self.elapsed + part.elapsed()).as_secs();
@@ -278,12 +320,15 @@ impl Parts {
                 break;
             }
             let _ = events.send_blocking(Event::Paused(self.elapsed.as_secs()));
-            // The encoder and devices are closed. No timer runs while paused.
-            match rx.recv() {
-                Ok(Action::Resume(next)) => area = next,
-                Ok(Action::Discard) => {
+            match self.after_pause(rx, &mut available) {
+                Some(Action::Resume(next)) => area = next,
+                Some(Action::Discard) => {
                     self.clean()?;
-                    return Ok(None);
+                    return Ok(Outcome::Discarded);
+                }
+                None => {
+                    interrupted = true;
+                    break;
                 }
                 _ => break,
             }
@@ -298,7 +343,18 @@ impl Parts {
         if self.adaptive_gif() {
             let _ = events.send_blocking(Event::RenderingGif);
         }
-        self.publish(Some(events)).map(Some)
+        if interrupted {
+            // The watcher ignores RustX-* files, including when a capture
+            // folder is also configured for automatic uploads.
+            self.output.set_file_name(format!(
+                "RustX-partial-{}.{}",
+                uuid::Uuid::new_v4().simple(),
+                self.extension
+            ));
+            self.publish(Some(events)).map(Outcome::WindowLost)
+        } else {
+            self.publish(Some(events)).map(Outcome::Saved)
+        }
     }
 
     fn publish(&self, events: Option<&async_channel::Sender<Event>>) -> Result<PathBuf> {
@@ -753,8 +809,26 @@ impl Shell {
             let _ = weak.update(cx, move |s, cx| {
                 s.recording = None;
                 match result {
-                    Ok(Some(path)) => s.add(path, plan, true, false, cx),
-                    Ok(None) => s.message(tr!("Recording discarded", "Запись удалена"), cx),
+                    Ok(Outcome::Saved(path)) => s.add(path, plan, true, false, cx),
+                    Ok(Outcome::WindowLost(path)) => {
+                        s.local_files(vec![path], cx);
+                        let warning = tr!(
+                            "Window closed, hidden or resized. Partial recording saved locally.",
+                            "Окно закрыто, скрыто или изменило размер. Фрагмент сохранён локально."
+                        );
+                        if s.error {
+                            s.fail(format!("{warning} · {}", s.status), cx);
+                        } else {
+                            s.fail(warning, cx);
+                        }
+                        if let Some(keys) = &s.keys {
+                            keys.notice(warning);
+                        }
+                        if restore {
+                            native::show_inactive(s.window);
+                        }
+                    }
+                    Ok(Outcome::Discarded) => s.message(tr!("Recording discarded", "Запись удалена"), cx),
                     Err(error) => {
                         native::show(s.window);
                         s.fail(error, cx);

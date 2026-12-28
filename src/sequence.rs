@@ -111,6 +111,7 @@ fn pause(ms: u64) -> Result<()> {
 pub enum ScrollEnd {
     Idle,
     Stopped,
+    Interrupted,
     WindowChanged,
     Blocked,
     Size,
@@ -123,6 +124,10 @@ impl ScrollEnd {
     pub fn warning(self) -> Option<&'static str> {
         Some(match self {
             Self::Idle | Self::Stopped => return None,
+            Self::Interrupted => tr!(
+                "Part saved · a mouse button or modifier key interrupted scrolling",
+                "Часть сохранена · прокрутку прервало нажатие кнопки мыши или клавиши-модификатора"
+            ),
             Self::WindowChanged => tr!(
                 "Part saved · the window lost focus, moved or was covered",
                 "Часть сохранена · окно перемещено, перекрыто или потеряло фокус"
@@ -132,8 +137,8 @@ impl ScrollEnd {
                 "Часть сохранена · окно перестало отвечать на прокрутку"
             ),
             Self::Size => tr!(
-                "Part saved · size limit. Retry with a narrower area using the ↓ button",
-                "Часть сохранена · лимит размера. Нажмите ↓ и выберите область поуже"
+                "Part saved · size limit. Retry with PNG or a narrower area using ↓",
+                "Часть сохранена · лимит размера. Выберите PNG или нажмите ↓ и сузьте область"
             ),
             Self::FrameLimit => tr!(
                 "Part saved · frame limit. Use the ↓ button to capture the rest",
@@ -151,6 +156,22 @@ impl ScrollEnd {
     }
 }
 
+fn strip_limit(rect: Rect, format: &str) -> Result<usize> {
+    let max_side = match format {
+        "WebP" => 16_383,
+        "JPEG" => 65_535,
+        _ => i32::MAX,
+    };
+    ensure!(
+        (1..=max_side).contains(&rect.w) && (1..max_side).contains(&rect.h),
+        tr!(
+            "Choose a smaller area or use PNG",
+            "Выберите область поменьше или формат PNG"
+        )
+    );
+    Ok((max_side as u64 * rect.w as u64 * 3).min(96_000_000) as usize)
+}
+
 pub fn scroll(rect: Rect, cfg: &Config) -> Result<(PathBuf, ScrollEnd)> {
     ensure!(
         rect.h >= 64 && i64::from(rect.w) * i64::from(rect.h) < 10_000_000,
@@ -159,10 +180,11 @@ pub fn scroll(rect: Rect, cfg: &Config) -> Result<(PathBuf, ScrollEnd)> {
             "Выберите текстовую область высотой от 64 пикселей"
         )
     );
+    let limit = strip_limit(rect, &cfg.format)?;
     pause(450)?;
     let first = native::grab(rect, false)?;
     let start = Instant::now();
-    let (image, end) = stitch(first, 96_000_000, || {
+    let (image, end) = stitch(first, limit, || {
         pause(280)?;
         Ok((native::grab(rect, false)?, start.elapsed()))
     })?;
@@ -269,6 +291,41 @@ mod tests {
         result.unwrap();
         assert!(paths.is_empty());
     }
+    #[test]
+    fn both_scroll_modes_keep_rows_encodable_at_format_boundaries() {
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 180,
+        };
+        for (format, side) in [("WebP", 16_383), ("JPEG", 65_535)] {
+            assert!(
+                strip_limit(
+                    Rect {
+                        w: side + 1,
+                        ..rect
+                    },
+                    format
+                )
+                .is_err()
+            );
+            assert!(strip_limit(Rect { h: side, ..rect }, format).is_err());
+            let limit = strip_limit(rect, format).unwrap();
+            assert_eq!(limit, side as usize * 40 * 3);
+            let mut strip = Strip::new(&RgbImage::new(40, side as u32 - 1));
+            let frame = RgbImage::new(40, 180);
+            strip.append(&frame, 179, limit).unwrap();
+            assert!(strip.append(&frame, 179, limit).is_err());
+            assert_eq!(strip.finish().height(), side as u32);
+        }
+        assert_eq!(strip_limit(rect, "PNG").unwrap(), 96_000_000);
+        assert_eq!(
+            strip_limit(Rect { w: 1920, ..rect }, "WebP").unwrap(),
+            94_366_080
+        );
+    }
+
     #[test]
     fn scroll_reports_partial_results_and_retains_only_matched_rows() {
         let frame = |start: u32| {

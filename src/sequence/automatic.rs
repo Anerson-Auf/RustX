@@ -9,16 +9,24 @@ enum Step {
 
 fn wait_step(ms: u64, stop: &AtomicBool) -> Option<Step> {
     let end = Instant::now() + Duration::from_millis(ms);
+    let mut interrupted = None;
     loop {
         if native::escape() {
             return Some(Step::Cancel);
         }
-        if stop.load(Ordering::Relaxed) || ScrollWindow::interacting() {
+        if stop.load(Ordering::Relaxed) {
             return Some(Step::End(ScrollEnd::Stopped));
         }
-        let remaining = end.saturating_duration_since(Instant::now());
+        // A modifier often precedes the stop hotkey. Stop scrolling immediately,
+        // but give the hotkey listener a moment to distinguish a requested save.
+        if interrupted.is_none() && ScrollWindow::interacting() {
+            interrupted = Some(Instant::now() + Duration::from_millis(250));
+        }
+        let remaining = interrupted
+            .unwrap_or(end)
+            .saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return None;
+            return interrupted.map(|_| Step::End(ScrollEnd::Interrupted));
         }
         thread::sleep(remaining.min(Duration::from_millis(25)));
     }
@@ -79,6 +87,9 @@ fn step(window: ScrollWindow, area: Rect, prev: &RgbImage, stop: &AtomicBool) ->
             return Ok(Step::End(ScrollEnd::WindowChanged));
         }
         let frame = native::grab(area, false)?;
+        if let Some(reason) = wait_step(0, stop) {
+            return Ok(reason);
+        }
         if !window.valid() {
             return Ok(Step::End(ScrollEnd::WindowChanged));
         }
@@ -125,7 +136,7 @@ fn assemble(
         prev = frame;
     }
     if strip.rows.len() == prev.as_raw().len() {
-        if end == ScrollEnd::Stopped {
+        if matches!(end, ScrollEnd::Stopped | ScrollEnd::Interrupted) {
             return Ok(None);
         }
         anyhow::bail!(match end {
@@ -160,19 +171,7 @@ pub fn automatic(
             "Выберите прокручиваемую область от 32 × 240 пикселей и меньше 10 Мп"
         )
     );
-    let max_height = match cfg.format.as_str() {
-        "WebP" => 16_383,
-        "JPEG" => 65_535,
-        _ => i32::MAX,
-    };
-    ensure!(
-        rect.w <= max_height && rect.h < max_height,
-        tr!(
-            "Choose a smaller area or use PNG",
-            "Выберите область поменьше или формат PNG"
-        )
-    );
-    let limit = ((max_height as u64) * rect.w as u64 * 3).min(96_000_000) as usize;
+    let limit = strip_limit(rect, &cfg.format)?;
     if !wait(450, || native::escape() || stop.load(Ordering::Relaxed)) {
         return Ok(None);
     }
@@ -186,11 +185,19 @@ pub fn automatic(
         }
         step(window, rect, prev, stop)
     })?;
-    let Some((image, end)) = result else {
+    save_result(result, native::escape(), |image| media::save(image, cfg))
+}
+
+fn save_result(
+    result: Option<(RgbImage, ScrollEnd)>,
+    cancelled: bool,
+    save: impl FnOnce(RgbImage) -> Result<PathBuf>,
+) -> Result<Option<(PathBuf, ScrollEnd, u32)>> {
+    let Some((image, end)) = result.filter(|_| !cancelled) else {
         return Ok(None);
     };
     let height = image.height();
-    Ok(Some((media::save(image, cfg)?, end, height)))
+    Ok(Some((save(image)?, end, height)))
 }
 
 #[cfg(test)]
@@ -235,9 +242,31 @@ mod tests {
         assert_eq!(image[(40, 482)], frame(163)[(40, 319)]);
     }
     #[test]
+    fn interrupted_capture_warns_and_late_escape_prevents_saving() {
+        let result = || Some((frame(0), ScrollEnd::Interrupted));
+        assert!(
+            save_result(result(), true, |_| panic!("cancelled before save"))
+                .unwrap()
+                .is_none()
+        );
+        let (_, end, height) = save_result(result(), false, |_| Ok("partial.png".into()))
+            .unwrap()
+            .unwrap();
+        assert!(end.warning().is_some());
+        assert_eq!(height, 320);
+        assert!(ScrollEnd::Stopped.warning().is_none());
+        assert!(
+            assemble(frame(0), 200_000, |_| Ok(Step::End(ScrollEnd::Interrupted)))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
     fn stop_and_window_changes_keep_only_the_verified_strip() {
         for end in [
             ScrollEnd::Stopped,
+            ScrollEnd::Interrupted,
             ScrollEnd::WindowChanged,
             ScrollEnd::Blocked,
         ] {

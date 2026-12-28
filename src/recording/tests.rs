@@ -114,7 +114,7 @@ fn gif_width_applies_to_synthetic_recordings() {
         parts.encoding.gif_width = Some(width);
         let (_tx, rx) = mpsc::sync_channel(1);
         let (events, _stream) = async_channel::bounded(4);
-        let output = parts
+        let Outcome::Saved(output) = parts
             .run(
                 &rx,
                 &events,
@@ -124,7 +124,9 @@ fn gif_width_applies_to_synthetic_recordings() {
                 |area| Ok(input("blue", false, area)),
             )
             .unwrap()
-            .unwrap();
+        else {
+            panic!("complete GIF was interrupted");
+        };
         assert_eq!(image::image_dimensions(output).unwrap(), dimensions);
         assert!(!parts.dir.exists());
     }
@@ -138,6 +140,7 @@ fn parts_for(folder: &Path, gif: bool) -> Parts {
         },
         gif,
         START,
+        false,
     )
     .unwrap()
 }
@@ -168,6 +171,7 @@ fn window_pause_accepts_resume_but_not_reframing() {
 fn losing_the_window_before_start_or_resume_never_opens_an_input() {
     let dir = tempfile::tempdir().unwrap();
     let mut parts = parts_for(dir.path(), false);
+    parts.window_bound = true;
     let (_tx, rx) = mpsc::sync_channel(1);
     let (events, stream) = async_channel::bounded(4);
     let run = |parts: &mut Parts| {
@@ -186,10 +190,39 @@ fn losing_the_window_before_start_or_resume_never_opens_an_input() {
     let segment = b"previous complete take";
     fs::write(parts.dir.join(parts.name(0)), segment).unwrap();
     parts.count = 1;
-    let saved = run(&mut parts).unwrap().unwrap();
+    let Outcome::WindowLost(saved) = run(&mut parts).unwrap() else {
+        panic!("lost target must not use normal post-capture tasks");
+    };
+    assert!(
+        saved
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("RustX-partial-")
+    );
     assert_eq!(fs::read(saved).unwrap(), segment);
     assert!(!parts.dir.exists());
     assert!(stream.is_empty());
+}
+
+#[test]
+fn paused_window_loss_finishes_without_a_resume_request_and_respects_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut parts = parts_for(dir.path(), false);
+    let (tx, rx) = mpsc::sync_channel(1);
+    tx.send(Action::Resume(NEXT)).unwrap();
+    assert_eq!(
+        parts.after_pause(&rx, || panic!("region pause must not poll")),
+        Some(Action::Resume(NEXT))
+    );
+    parts.window_bound = true;
+    assert_eq!(parts.after_pause(&rx, || false), None);
+    tx.send(Action::Save).unwrap();
+    assert_eq!(parts.after_pause(&rx, || false), None);
+    tx.send(Action::Discard).unwrap();
+    assert_eq!(parts.after_pause(&rx, || false), Some(Action::Discard));
+    tx.send(Action::Resume(START)).unwrap();
+    assert_eq!(parts.after_pause(&rx, || true), Some(Action::Resume(START)));
 }
 
 #[test]
@@ -228,7 +261,8 @@ fn lost_window_finishes_active_synthetic_take() {
     let (_tx, rx) = mpsc::sync_channel(1);
     let (events, _stream) = async_channel::bounded(4);
     let mut probes = 0;
-    let saved = parts
+    parts.window_bound = true;
+    let Outcome::WindowLost(saved) = parts
         .run(
             &rx,
             &events,
@@ -241,7 +275,9 @@ fn lost_window_finishes_active_synthetic_take() {
             |r| Ok(input("blue", false, r)),
         )
         .unwrap()
-        .unwrap();
+    else {
+        panic!("active window loss must not trigger uploads");
+    };
     assert_eq!(probes, 3);
     assert_eq!(parts.count, 1);
     assert!(saved.metadata().unwrap().len() > 0);
@@ -775,11 +811,13 @@ fn pause_releases_encoder_and_keeps_only_active_frames() {
         }
         assert!(!parts.dir.exists());
         if next == Action::Discard {
-            assert!(saved.is_none());
+            assert!(matches!(saved, Outcome::Discarded));
             assert_eq!(dir.path().read_dir().unwrap().count(), 0);
             continue;
         }
-        let path = saved.unwrap();
+        let Outcome::Saved(path) = saved else {
+            panic!("uninterrupted recording must use normal post-capture tasks");
+        };
         let info = read_output(
             "ffprobe.exe",
             &[
