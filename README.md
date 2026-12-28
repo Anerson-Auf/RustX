@@ -183,6 +183,8 @@ Use `$filename` for the source name without its extension and `$index` for the f
 
 <img src="docs/readme/workflow.png" alt="Capture options for a single keyboard shortcut" width="100%">
 
+Choose **Photo editor** as the result to work with the capture as a layer before saving. RustX asks before replacing an edited document. [Photo editor shortcuts and limits](docs/sharex.md#photo-editor)
+
 <img src="docs/readme/routes.png" alt="Separate image, recording and text servers for the same region shortcut" width="100%">
 
 </details>
@@ -293,6 +295,8 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Follow a moving window.** Under **Settings → Shortcuts → Record**, assign **MP4 · follow window** or **GIF · follow window**. Focus the target and press the shortcut. You can drag the window between displays. Keep it visible and at its original size. Closing, minimizing or resizing it ends the take. Requires [FFmpeg 7.0 or later with gdigrab](docs/sharex.md#window-recording).
 
+Interrupted recordings stay local. Look for `RustX-partial-` in History if the target window disappeared. To review a finished GIF or MP4 when automatic uploads are enabled, open its shortcut settings and choose **Before upload → Ask first**.
+
 <details><summary>Set up a GIF that follows a window</summary>
 
 <img src="docs/readme/follow-window.png" width="100%" alt="GIF shortcut that follows the foreground window">
@@ -323,6 +327,8 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 **Create a contact sheet.** Open **Tools → Contact sheet**, select a file and adjust the time range. Pick a grid from 2×2 to 5×5 to save evenly spaced frames in one PNG.
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. If consecutive frames stop matching or the capture reaches a size or frame limit, RustX keeps the matched portion and tells you where it stopped. Click **↓** to try again.
+
+Use PNG for very long pages. If the image reaches the WebP or JPEG height limit, RustX saves the part that fits. A mouse click or a modifier key can interrupt auto-scrolling. Check the message before moving on.
 
 **Let RustX scroll.** Add an **Auto-scroll capture** shortcut in Settings. Focus the page, press the shortcut, select just the scrolling area and press Enter. Leave sticky headers and sidebars outside the selection. Press the same shortcut again to save, or Esc to cancel. Apps that ignore window scroll messages still work with manual capture.
 
@@ -500,6 +506,8 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 </details>
 
 **Share code or logs.** Add Pastebin or Paste.ee under **Servers → New**, enter your own API key and choose **Text**. Review the draft for secrets before sending. [Visibility, expiration and imported keys](docs/sharex.md#text-services)
+
+If a service accepts an upload but returns no usable link, check your account before sending another copy. **Retry** skips these entries in the queue.
 
 <details><summary>Use uPaste with a personal API key</summary>
 

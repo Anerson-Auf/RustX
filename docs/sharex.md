@@ -13,6 +13,8 @@ Choose **Servers → From ShareX** to read the ShareX folder in Windows Document
 
 Identical profiles are merged. Empty endpoints are skipped without shifting later destination indices. An unnamed profile displays the server origin without its path or query. Automatic uploads turn off after importing, editing or switching destinations. Review each destination before turning them on again.
 
+A backup must contain at most one copy of each settings file. If it contains two `UploadersConfig.json` files, even in different folders, extract one consistent set of settings before importing. A shortcut index can refer to a different account in each copy.
+
 Hover over the status line to read the full import report. The skipped count includes individual settings as well as profiles and shortcuts. For example, two blank uploader endpoints and a Bitly selection without an access token count as three skips even when every shortcut imports successfully. The report lists categories without including credential values or URLs.
 
 A single `.sxcu` must contain a valid uploader. RustX preserves extra fields such as `Hotkeys` inside the profile without applying them to the app. Named and numeric `DestinationType` flags survive export. In a backup, an invalid destination index leaves that destination unassigned. Capture, clipboard and file shortcuts can keep their other destinations. A text-only upload or URL shortening shortcut with an unavailable override is skipped. Local window and display tools ignore uploader overrides.
@@ -65,6 +67,8 @@ The shortcut importer recognizes all 85 non-empty action names in the [ShareX Ho
 **Timing.** RustX reads `ScreenshotDelay` in seconds, rounds to milliseconds and caps the delay at 60 seconds. A value of `0.75` adds 750 ms to a screenshot. Recordings use a separate countdown.
 
 ## Photo editor
+
+The ShareX `OpenInPhotoEditor` action sends the captured pixels directly to the RustX photo editor. It accepts up to 16 megapixels. If `AnnotateImage` is also selected, finish the region edit first. RustX asks before replacing an edited document. This path does not upload the capture automatically.
 
 `PhotoEditor` opens a separate window. Press Ctrl + O for an image or [ShareX .sxpe project](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.PhotoEditor/Core/ProjectSerializer.cs). Press Ctrl + S to write a new layered project. Reusing an existing file name fails without changing the file. Nothing uploads automatically.
 
@@ -421,8 +425,12 @@ RustX keeps the recipient link out of History, bulk copies, automatic QR display
 
 RustX sends up to 1 MiB of UTF-8 text using the v2 format with AES-256-GCM and no compression. The key is in the URL fragment. The server receives ciphertext and metadata, including the format and requested expiry. Individual servers can set lower limits or disable options. Use a server you trust to serve the reader application. RustX does not open the link to check it, since that could consume a paste.
 
+For **Burn after reading**, RustX uses [PrivateBin's confirmation prefix](https://github.com/PrivateBin/PrivateBin/blob/master/js/privatebin.js) `#-`. A compatible reader asks before loading the paste. When you change the server or account, enter the server password again.
+
 * **[Pastebin](https://pastebin.com/doc_api)** reads `PastebinSettings` fields for exposure, title, user key, raw links, syntax and expiration. Supply your own developer key. Private pastes require a user key. RustX skips the account name and password. Replace protected keys before sending.
 * **[Paste.ee](https://pastee.github.io/docs/)** reads `Paste_eeUserKey` and `Paste_eeEncryptPaste`. Encryption is performed by the service, which receives the original text. RustX sends the ShareX expiration field, but the public API reference does not guarantee deletion at that time.
+
+Paste.ee links with a key after `#` on paste.ee or pastee.dev receive the same protections as PrivateBin links. Importing ShareX History keeps the local file reference and skips these sensitive links and their aliases. Check earlier clipboard and history entries separately.
 
 ## Public links
 
@@ -583,6 +591,8 @@ RustX reads action names and numeric flags in `AfterCaptureJob` and `AfterUpload
 
 Combining `PinToScreen` with `CopyImageToClipboard` without a file action selects **Pin and copy**. Both outputs use the same rendered pixels, including transparent edges.
 
+Combining `ShowBeforeUploadWindow` with `UploadImageToHost` selects **Ask each time**. When automatic upload is enabled, RustX opens the queue for review before sending a finished GIF or MP4. Both formats use the file destination. If the queue is busy, the new recording stays local.
+
 ## Limits
 
 Other built-in providers, arbitrary ShareX functions and external programs are not imported. Imported settings never execute commands. The skipped count refers to individual entries, not every unsupported JSON property.
@@ -594,6 +604,8 @@ MP4 capture supports 1–60 FPS and GIF supports 1–30 FPS. Imported fixed reco
 The two RustX **follow window** shortcuts use the foreground window's client area through [gdigrab with an HWND input](https://ffmpeg.org/doxygen/7.0/gdigrab_8c_source.html). Use FFmpeg 7.0 or later. These shortcuts have no desktop fallback. Existing ShareX active-window shortcuts keep their fixed recording rectangle.
 
 Moving the window keeps the recording going. Hiding, minimizing, resizing or closing it stops an active take. Resuming checks the original window and size again. You can still save completed parts. Area changes and click highlights are unavailable in this mode. Check a short sample first. GPU-rendered content can be blank and [layered overlays](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt) may appear in the video.
+
+If RustX loses the selected window, it saves any usable frames locally in a `RustX-partial-` file. Automatic uploads and folder rules skip the partial recording. Check it in History before choosing to send it.
 
 **Recording delay.** RustX reads `ScreenRecordStartDelayEnabled` and `ScreenRecordStartDelay` in [ShareX capture settings](https://github.com/ShareX/ShareX/blob/master/ShareX/TaskSettings.cs). An enabled delay defaults to 3 seconds when the duration is missing. RustX keeps fractional seconds to the nearest millisecond and limits the delay to 60 seconds. A recording shortcut skips `ScreenshotDelay`. Only the initial start has a countdown. Esc, the recording toggle, Stop or Abort cancels it before FFmpeg opens an input.
 
