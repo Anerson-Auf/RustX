@@ -84,6 +84,14 @@ Use Tab to change categories, Page Up or Page Down to browse, and the arrow keys
 
 Press **M** and click an object. Drag a blue handle to resize it, or drag an endpoint to change an arrow. Use the palette to recolor a drawing. Double-click a label or speech balloon to edit the text. Press Esc to discard your text changes.
 
+**Edit a label.** Click to place the caret and drag to select words. Use **−** and **+** for 10–96 px text. On a plain label, cycle **Plain**, **Fill** and **Outline** for contrast. Shift + Enter starts a new line. Enter applies the edit.
+
+<details><summary>Replace selected text in a screenshot</summary>
+
+<img src="docs/readme/text-edit.png" width="100%" alt="A selected word inside a screenshot annotation">
+
+</details>
+
 <img src="docs/readme/layer.png" alt="Arrow endpoints and controls for the selected layer" width="100%">
 
 Drag a corner to resize a picture. Hold Shift to change its proportions, or use Shift + wheel over the picture to zoom it. Ctrl + Shift + O fits a replacement into the selected layer without changing the order. Ctrl + Z restores the previous picture.
@@ -316,6 +324,8 @@ Scrolling and timed captures also require an unmarked rectangle. For MP4, RustX 
 
 **Capture a scrolling page.** Select only the scrolling content and press <kbd>S</kbd>. Scroll down in small steps with overlap between frames. Pause for three seconds to finish. If consecutive frames stop matching or the capture reaches a size or frame limit, RustX keeps the matched portion and tells you where it stopped. Click **↓** to try again.
 
+**Let RustX scroll.** Add an **Auto-scroll capture** shortcut in Settings. Focus the page, press the shortcut, select just the scrolling area and press Enter. Leave sticky headers and sidebars outside the selection. Press the same shortcut again to save, or Esc to cancel. Apps that ignore window scroll messages still work with manual capture.
+
 **Keep capture tools within reach.** Choose **Tools → Actions toolbar**. Drag the handle on the left to move the strip. Use the settings icon beside **Actions toolbar** to choose commands, add separators, lock the position or show it at startup.
 
 <img src="docs/readme/toolbar.png" alt="Floating toolbar with region, desktop, window, recording, pin, OCR and clipboard actions">
@@ -381,6 +391,14 @@ Leave **Public read** off for private uploads. To share the configuration withou
 </details>
 
 **Share a public link.** Choose **Servers → New → Public links** for ImgFish, vgy.me, Uguu or transfer.sh. You can use your own compatible Uguu or transfer.sh endpoint. Check the destination before sending. Anyone with the resulting link may be able to open the file. [See the supported settings](docs/sharex.md#public-links).
+
+**Use a photo account.** Add ImageShack or Flickr under **Public links**. You will need your own developer credentials. Flickr imports start private. ImageShack images can still be viewed by direct link when unlisted.
+
+<details><summary>Choose Flickr visibility and metadata</summary>
+
+<img src="docs/readme/flickr.png" width="100%" alt="Flickr account, photo metadata and visibility">
+
+</details>
 
 <details><summary>View server templates</summary>
 
@@ -483,6 +501,20 @@ For unattended uploads, pick a specific server, click **Auto-upload** and check 
 
 **Share code or logs.** Add Pastebin or Paste.ee under **Servers → New**, enter your own API key and choose **Text**. Review the draft for secrets before sending. [Visibility, expiration and imported keys](docs/sharex.md#text-services)
 
+<details><summary>Use uPaste with a personal API key</summary>
+
+<img src="docs/readme/upaste.png" width="100%" alt="uPaste API profile with syntax and expiration settings">
+
+</details>
+
+**Encrypt a paste before sending.** Choose **Servers → New → Text sharing → PrivateBin**. Set the server and expiry. To limit access, choose **Burn after reading** or add a paste password. Send the entire link, including the part after `#`. Send any password through a separate channel.
+
+<details><summary>Configure a PrivateBin server</summary>
+
+<img src="docs/readme/privatebin.png" width="100%" alt="PrivateBin profile with Markdown, expiration and a masked paste password">
+
+</details>
+
 **Send a one-time link.** Select **Onetime Secret** under **Servers → New → Text sharing**. Choose a region and an expiration time. After uploading, copy the link yourself or show a QR code. Disable link previews in the receiving chat. A preview could use the link before the recipient opens it. For public snippets, choose **Paste2**.
 
 <details><summary>Compare text destinations and the one-time result</summary>
@@ -583,6 +615,10 @@ Use **Pause shortcuts** in Settings or the tray menu to release global shortcuts
 | Shift + T, K, N | Add a speech balloon, cursor or numbered step |
 | Shift + E, Ctrl + Shift + E | Place an emoji or replace the selected picture with one |
 | Shift + Enter, Ctrl + V while typing | Insert a line break or paste text |
+| Click, drag, Shift + arrows | Place the caret or select part of a text annotation |
+| Ctrl + arrows, Home, End | Move by word or go to a line boundary |
+| Ctrl + A, C, X while typing | Select all text, copy or cut the selection |
+| Ctrl + Z, Ctrl + Y while typing | Undo or redo a text edit |
 | W | Smart eraser for simple backgrounds. Use Redact for sensitive data |
 | J, middle drag, 0 | Pan tool, temporary pan, reset view |
 | D | Measure a line |

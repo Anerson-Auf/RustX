@@ -23,10 +23,10 @@ Use this table to check a [ShareX 22 profile](https://github.com/ShareX/ShareX/b
 
 | Destination | Supported options | ShareX 22 entries |
 | --- | --- | ---: |
-| Image | Imgur, Chevereto, vgy.me, custom uploader, file uploader | 5 of 8 |
-| Text | Pastebin, Paste2, Paste.ee, GitHub Gist, Hastebin, Onetime Secret, custom uploader, file uploader | 8 of 12 |
-| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, Pushbullet, ImgFish, Pomf, Uguu, Seafile, s-ul, LobFile, transfer.sh, Plik, YouTube, shared folder, custom uploader | 23 of 31 |
-| Short link | Bitly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, custom shortener | 8 of 14 |
+| Image | Imgur, ImageShack, Flickr, Chevereto, vgy.me, custom uploader, file uploader | 7 of 8 |
+| Text | Pastebin, Paste2, Paste.ee, GitHub Gist, uPaste, Hastebin, Onetime Secret, PrivateBin, custom uploader, file uploader | 10 of 12 |
+| File | Dropbox, FTP (including FTPS and SFTP), OneDrive, Google Drive, puush, Box, Amazon S3, Google Cloud Storage, Azure Blob Storage, Backblaze B2, ownCloud / Nextcloud, Immich, Pushbullet, ImgFish, Pomf, Uguu, Seafile, s-ul, LobFile, transfer.sh, Plik, YouTube, shared folder, custom uploader | 24 of 31 |
+| Short link | Bitly, is.gd, v.gd, TinyURL, YOURLS, Polr, Kutt, Zero Width Shortener, custom shortener | 9 of 14 |
 | Share URL | Email draft, Facebook, Reddit, Pinterest, Tumblr, LinkedIn, VK, Pushbullet, Google Lens, Bing Visual Search, custom sharing service | 11 of 13 |
 
 These counts describe import and request handling. External services can change or close. Test a new destination with a non-sensitive example before enabling automatic uploads.
@@ -40,6 +40,8 @@ An imported region shortcut can use separate accounts for images and recordings.
 RustX reads the named destination fields and the numeric values in ShareX 14–22 settings with an `ApplicationVersion` or `Version` string. The numbers vary across releases. Compare the [20.2 definitions](https://github.com/ShareX/ShareX/blob/v20.2.0/ShareX.UploadersLib/Enums.cs) with [22.5](https://github.com/ShareX/ShareX/blob/v22.5.0/ShareX.UploadersLib/Enums.cs). Numeric destinations without a recognized version stay unassigned. Recognizing a provider name does not add support for its API.
 
 ## Desktop tools
+
+**Auto-scroll capture** is a separate RustX shortcut. Imported `ScrollingCapture` shortcuts keep manual scrolling. Start with a visible foreground window and select at least 32 × 240 pixels inside the client area, under 10 megapixels. Press Enter to begin. RustX sends scroll messages to the selected window and stops on a change of window or loss of overlap. Up to 120 scroll steps, one minute and 96 MB of stitched RGB data are allowed. A format's maximum height can end the capture sooner. No automatic upload runs.
 
 | ShareX action | RustX behavior |
 | --- | --- |
@@ -410,9 +412,14 @@ For both services, re-enter protected keys. A custom domain changes the returned
 Select **Text** on a profile to make it the default for **Upload text**. These services receive the draft as text. Use template export to omit the keys and paste title.
 
 * **[Paste2](https://paste2.org/)** publishes text through the public form. RustX starts with plain text and an empty title. You can set a syntax and a title per profile. Anyone may read the paste.
+* **[uPaste](https://upaste.me/faq/api)** reads `UpasteUserKey` and `UpasteIsPublic`. Enter your own API key. Choose **Unlisted** for link access or **Private** for your account only. The v2 API applies account limits and a delay between submissions.
 * **[Onetime Secret](https://docs.onetimesecret.com/en/api/)** reads `OneTimeSecretAPIUsername` and `OneTimeSecretAPIKey`. Enter both again if protected. A new profile can send anonymously. Choose automatic routing or Canada, Europe, New Zealand, the UK or the US. RustX accepts up to 10,000 characters and requests an expiry of 10 minutes, one hour or one day. Service limits may be lower.
 
 RustX keeps the recipient link out of History, bulk copies, automatic QR display, downloads, sharing services and shorteners. Use the individual **Copy** or **QR** action. The link can remain available in the active session, including **Last upload**. Clipboard history, sync and chat previews can expose a copied link.
+
+**[PrivateBin](https://github.com/PrivateBin/PrivateBin/wiki/Encryption-format)** uses the same link handling. RustX reads `PrivateBinSettings` from ShareX, including the HTTPS server, basic authentication, paste password, format, expiry and burn-after-reading option. Re-enter protected passwords. The server login authenticates the request. The paste password is used locally for encryption. Share the password separately.
+
+RustX sends up to 1 MiB of UTF-8 text using the v2 format with AES-256-GCM and no compression. The key is in the URL fragment. The server receives ciphertext and metadata, including the format and requested expiry. Individual servers can set lower limits or disable options. Use a server you trust to serve the reader application. RustX does not open the link to check it, since that could consume a paste.
 
 * **[Pastebin](https://pastebin.com/doc_api)** reads `PastebinSettings` fields for exposure, title, user key, raw links, syntax and expiration. Supply your own developer key. Private pastes require a user key. RustX skips the account name and password. Replace protected keys before sending.
 * **[Paste.ee](https://pastee.github.io/docs/)** reads `Paste_eeUserKey` and `Paste_eeEncryptPaste`. Encryption is performed by the service, which receives the original text. RustX sends the ShareX expiration field, but the public API reference does not guarantee deletion at that time.
@@ -424,6 +431,9 @@ Choose **Servers → New → Public links**. A public link can give anyone who r
 | ShareX destination | RustX behavior |
 | --- | --- |
 | [Sul](https://s-ul.eu/) | Reads `SulAPIKey`. Returns HTTPS links on s-ul.eu and its account subdomains. |
+| [puush](https://puush.me/) | Reads `PuushAPIKey` for existing users. Uploads files up to 250 MiB via HTTPS. Account limits can be lower. |
+| [ImageShack](https://imageshack.com/contact/api) | Reads `ImageShackSettings.Auth_token` and thumbnail dimensions. Enter your own developer key. A direct image link can be viewed by anyone who receives it even when the image is hidden from the public feed. |
+| [Flickr](https://www.flickr.com/services/api/upload.api.html) | Reads `FlickrOAuthInfo` user token and secret, plus title, description, tags, safety level and content type. Supply matching app credentials. Access starts private on import. Direct image links require public visibility. |
 | [Lithiio](https://lobfile.com/api-docs) | Listed as **LobFile**. Reads `LithiioSettings.UserAPIKey`. Choose a nonempty file with a valid extension up to 32 characters long. |
 | [ImgFish](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/FileUploaders/ImgFish.cs) | Reads `ImgFishSettings.APIKey` and `FileIDLength` (8–32). Sends a multipart file to `https://img.fish/up`. An invalid length leaves the destination unassigned. |
 | [Vgyme](https://github.com/ShareX/ShareX/blob/706503d26ebbbfc9d3b5a1130693c9c2733eaad5/ShareX.UploadersLib/ImageUploaders/VgymeUploader.cs) | Reads `VgymeUserKey`. Uploads images to `https://vgy.me/upload` and returns the direct image URL. |
@@ -559,6 +569,7 @@ The importer reads `URLShortenerDestination` from default and per-shortcut setti
 | `Polr` | API endpoint, key, v1 switch and secret link flag for v2 |
 | `BITLY` | Access token and domain. Refresh tokens and app secrets are omitted |
 | `ISGD`, `VGD`, `TINYURL` | HTTPS service endpoints, no account required |
+| [Zero Width Shortener](https://zws.im/api-docs) | `ZeroWidthShortenerURL` and optional `ZeroWidthShortenerToken`. Up to 500 characters. Some apps strip invisible characters, so test the copied link before using it. |
 
 Use HTTPS for hosted shorteners. HTTP is accepted for local loopback testing. Re-enter protected credentials in the profile editor. An imported Kutt password marked as protected blocks requests until replaced. Polr sends its API key and long URL in the query string, which may appear in server logs. Built-in shortener profiles export as RustX JSON.
 
