@@ -256,7 +256,7 @@ impl Shell {
         let profile = if template {
             if let Some(provider) = cloud::Service::of(&profile) {
                 provider.template(&profile)
-            } else if let Some(provider) = hosted::PublicHost::of(&profile) {
+            } else if let Some(provider) = hosted::Hosted::of(&profile) {
                 provider.template(&profile)
             } else {
                 return;
@@ -286,7 +286,10 @@ impl Shell {
                     move |s, _, cx| {
                         s.message(
                             if template {
-                                tr!("Template saved without token", "Шаблон сохранён без токена")
+                                tr!(
+                                    "Template saved without credentials",
+                                    "Шаблон сохранён без данных доступа"
+                                )
                             } else if shared {
                                 tr!("Folder profile exported", "Профиль папки экспортирован")
                             } else {

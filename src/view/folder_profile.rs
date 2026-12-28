@@ -8,6 +8,7 @@ pub(crate) enum ProfileFields {
     Folder(FolderForm),
     Cloud(super::cloud_profile::CloudForm),
     Public(super::public_profile::PublicForm),
+    Hosted(super::hosted_profile::HostedForm),
 }
 
 impl ProfileFields {
@@ -17,6 +18,10 @@ impl ProfileFields {
         } else if let Some(host) = crate::hosted::PublicHost::of(&profile) {
             Self::Public(super::public_profile::PublicForm::new(
                 host, &profile, w, cx,
+            ))
+        } else if let Some(provider) = crate::hosted::Hosted::of(&profile) {
+            Self::Hosted(super::hosted_profile::HostedForm::new(
+                provider, profile, w, cx,
             ))
         } else if let Some(service) = crate::cloud::Service::of(&profile) {
             Self::Cloud(super::cloud_profile::CloudForm::new(
@@ -34,6 +39,7 @@ impl ProfileFields {
             Self::Folder(form) => form.read(cx).map(|(profile, _)| profile),
             Self::Cloud(form) => form.read(cx),
             Self::Public(form) => form.read(cx),
+            Self::Hosted(form) => form.read(cx),
         }
     }
 }

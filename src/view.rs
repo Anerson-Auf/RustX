@@ -48,6 +48,7 @@ pub(crate) fn exercise_cloud_template(template: Template, w: &mut Window, cx: &m
     form.exercise(w, cx);
 }
 mod folder_profile;
+mod hosted_profile;
 mod links_panel;
 mod pin_settings;
 mod profile_picker;
@@ -843,6 +844,9 @@ impl Shell {
             return form.panel(cx);
         }
         if let Some((_, ProfileFields::Public(form))) = &self.draft {
+            return form.panel(cx);
+        }
+        if let Some((_, ProfileFields::Hosted(form))) = &self.draft {
             return form.panel(cx);
         }
         if let Some((index, ProfileFields::Json(state))) = &self.draft {
@@ -2384,6 +2388,9 @@ impl Render for Shell {
         }
         if self.page != Page::Servers || self.draft.is_none() {
             self.response_test = None;
+            if let Some((_, ProfileFields::Hosted(form))) = &mut self.draft {
+                form.set_export_options(false);
+            }
         }
         if let Some(test) = &mut self.response_test {
             test.prepare(w, cx)
@@ -2856,6 +2863,20 @@ impl Render for Shell {
                 }
             }))
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
+                if s.page == Page::Servers
+                    && let Some((_, ProfileFields::Hosted(form))) = &mut s.draft
+                {
+                    if e.keystroke.key == "escape" && form.dismiss_export() {
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    if e.keystroke.key == "s" && e.keystroke.modifiers.control {
+                        s.commit_profile(cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
                 if s.viewer.is_some() && e.keystroke.key == "escape" {
                     return s.viewer_key(e, w, cx);
                 }
@@ -3047,6 +3068,7 @@ impl Render for Shell {
                             && self.download.is_none()
                             && self.batch.is_none()
                             && self.review.is_none()
+                            && !(self.page == Page::Servers && self.draft.is_some())
                             && !destination.is_empty(),
                         |r| r.child(div().max_w(px(200.)).truncate().child(destination)),
                     ),
