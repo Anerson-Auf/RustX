@@ -138,6 +138,7 @@ pub struct Workflow {
     #[serde(rename = "clipboard_routes")]
     pub routes: Option<[Option<usize>; 3]>,
     pub shortener: LinkRoute,
+    pub sharer: LinkRoute,
 }
 #[derive(Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -554,6 +555,7 @@ impl Config {
             let shift = |n: usize| (n != removed).then(|| n - usize::from(n > removed));
             key.profile = key.profile.and_then(shift);
             key.workflow.shortener.remove(removed);
+            key.workflow.sharer.remove(removed);
             if let Some(routes) = &mut key.workflow.routes {
                 for slot in routes {
                     *slot = slot.and_then(shift);
@@ -573,6 +575,7 @@ impl Config {
             text,
             strict_routes: self.strict_routes,
             shortener: self.shortener,
+            sharer: self.sharer,
             folder: self.folder.clone(),
             format: self.format.clone(),
             quality: self.quality,
@@ -643,6 +646,11 @@ impl Config {
                 LinkRoute::Inherit => {}
                 LinkRoute::Missing => cfg.shortener = None,
                 LinkRoute::Profile(slot) => cfg.shortener = Some(slot),
+            }
+            match key.workflow.sharer {
+                LinkRoute::Inherit => {}
+                LinkRoute::Missing => cfg.sharer = None,
+                LinkRoute::Profile(slot) => cfg.sharer = Some(slot),
             }
             if key.job == "ShortenURL" && key.profile.is_some() {
                 cfg.shortener = key.profile;

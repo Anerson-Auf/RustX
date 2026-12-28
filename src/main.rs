@@ -343,6 +343,9 @@ impl Shell {
             if !profile.shortens_urls() && cfg.shortener == Some(*i) {
                 cfg.shortener = None;
             }
+            if !profile.shares_urls() && cfg.sharer == Some(*i) {
+                cfg.sharer = None;
+            }
             for (kind, slot) in [
                 ("img", &mut cfg.image),
                 ("file", &mut cfg.file),
@@ -357,7 +360,10 @@ impl Shell {
             if profile.shortens_urls() {
                 cfg.shortener.get_or_insert(cfg.profiles.len());
             }
-            if !profile.only_shortens()
+            if profile.shares_urls() {
+                cfg.sharer.get_or_insert(cfg.profiles.len());
+            }
+            if !profile.links_only()
                 && !profile.shared_folder()
                 && cloud::Service::of(&profile).is_none()
                 && hosted::Hosted::of(&profile).is_none()
@@ -1401,7 +1407,12 @@ impl Shell {
                     );
                     match result {
                         Ok(Some(choice)) => s.finish_region(choice, plan, restore, cx),
-                        Err(e) => s.fail(e, cx),
+                        Err(e) => {
+                            if video && !restore {
+                                native::show(id);
+                            }
+                            s.fail(e, cx)
+                        }
                         Ok(None) => s.message(tr!("Selection cancelled", "Выделение отменено"), cx),
                     }
                 });

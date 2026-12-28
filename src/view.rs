@@ -928,6 +928,11 @@ impl Shell {
                 ("file", tr!("Files", "Файлы"), self.config.file),
                 ("text", tr!("Text", "Текст"), self.config.text),
                 ("shorten", tr!("Links", "Ссылки"), self.config.shortener),
+                (
+                    "share",
+                    tr!("Share URL", "Отправка URL"),
+                    self.config.sharer,
+                ),
             ] {
                 if !p.supports(kind) {
                     continue;
@@ -942,6 +947,7 @@ impl Shell {
                             "img" => &mut s.config.image,
                             "file" => &mut s.config.file,
                             "shorten" => &mut s.config.shortener,
+                            "share" => &mut s.config.sharer,
                             _ => &mut s.config.text,
                         };
                         *slot = if *slot == Some(i) { None } else { Some(i) };
@@ -990,6 +996,7 @@ impl Shell {
                         shift(&mut s.config.file);
                         shift(&mut s.config.text);
                         shift(&mut s.config.shortener);
+                        shift(&mut s.config.sharer);
                         for rule in &mut s.config.watches {
                             shift(&mut rule.server);
                             if let Some(routes) = &mut rule.routes {
@@ -2200,7 +2207,7 @@ impl Shell {
                         binding.profile = (n..s.config.profiles.len()).find(|&index| {
                             let profile = &s.config.profiles[index];
                             if kind == "clipboard" {
-                                !profile.only_shortens()
+                                !profile.links_only()
                             } else {
                                 profile.supports(kind)
                             }

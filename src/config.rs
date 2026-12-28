@@ -1,7 +1,7 @@
 mod actions;
 mod destinations;
 use crate::cloud::Service;
-use crate::hosted::{Hosted, PublicHost};
+use crate::hosted::{Hosted, PasteHost, PublicHost};
 use crate::shorteners::{self, Shortener};
 use crate::storage::Storage;
 use crate::workflow::LinkRoute;
@@ -79,6 +79,7 @@ impl Profile {
             "TextUploader" => bits & 2 != 0,
             "FileUploader" => bits & 4 != 0,
             "URLShortener" => bits & 8 != 0,
+            "URLSharingService" => bits & 16 != 0,
             _ => false,
         }
     }
@@ -93,6 +94,9 @@ impl Profile {
         self.destination("FileUploader") && !self.destination("TextUploader")
     }
     pub fn supports(&self, kind: &str) -> bool {
+        if kind == "share" {
+            return self.shares_urls();
+        }
         if kind == "shorten" {
             return self.shortens_urls();
         }
@@ -126,21 +130,44 @@ impl Profile {
                 return self.text_attachment();
             }
         }
-        !self.only_shortens()
+        !self.links_only()
     }
     pub fn shortens_urls(&self) -> bool {
         Shortener::of(self).is_some()
             || self.0.get("RequestURL").is_some() && self.destination("URLShortener")
     }
-    pub fn only_shortens(&self) -> bool {
+    pub fn shares_urls(&self) -> bool {
+        self.0.get("RequestURL").is_some()
+            && self.destination("URLSharingService")
+            && !self.field("Body").eq_ignore_ascii_case("binary")
+    }
+    pub fn links_only(&self) -> bool {
         Shortener::of(self).is_some()
-            || (self.shortens_urls()
+            || ((self.shortens_urls() || self.destination("URLSharingService"))
                 && !["ImageUploader", "TextUploader", "FileUploader"]
                     .iter()
                     .any(|k| self.destination(k)))
     }
     pub(crate) fn validate(&self) -> Result<()> {
         self.endpoint()?;
+        if self.0.get("RequestURL").is_some() {
+            ensure!(
+                matches!(
+                    self.field("Body").to_ascii_lowercase().as_str(),
+                    "" | "none"
+                        | "formdata"
+                        | "multipartformdata"
+                        | "formurlencoded"
+                        | "json"
+                        | "xml"
+                        | "binary"
+                ),
+                tr!(
+                    "Unsupported request body",
+                    "Неподдерживаемый формат запроса"
+                )
+            );
+        }
         for key in ["Headers", "Parameters", "Arguments"] {
             ensure!(
                 self.0[key].is_null()
@@ -154,11 +181,10 @@ impl Profile {
             );
         }
         ensure!(
-            (self.0["RequestMethod"].is_null() || self.0["RequestMethod"].is_string())
-                && matches!(
-                    self.field("RequestMethod").to_ascii_uppercase().as_str(),
-                    "" | "GET" | "PUT" | "POST" | "PATCH"
-                ),
+            matches!(
+                self.field("RequestMethod").to_ascii_uppercase().as_str(),
+                "" | "GET" | "PUT" | "POST" | "PATCH"
+            ),
             tr!("Unsupported method", "Метод не поддерживается")
         );
         Ok(())
@@ -206,7 +232,36 @@ impl Profile {
         Ok(())
     }
     pub fn field(&self, key: &str) -> &str {
-        self.0[key].as_str().unwrap_or_default()
+        let value = &self.0[key];
+        let text = value.as_str().unwrap_or_default();
+        if !matches!(key, "RequestMethod" | "Body")
+            || value.is_null()
+            || self.0.get("RequestURL").is_none()
+        {
+            return text;
+        }
+        // Read ShareX enum ordinals without rewriting the original .sxcu on export.
+        if value.is_string() && (text.is_empty() || !text.bytes().all(|n| n.is_ascii_digit())) {
+            return text;
+        }
+        let options: &[&str] = if key == "RequestMethod" {
+            &["GET", "POST", "PUT", "PATCH"]
+        } else {
+            &[
+                "None",
+                "MultipartFormData",
+                "FormURLEncoded",
+                "JSON",
+                "XML",
+                "Binary",
+            ]
+        };
+        value
+            .as_u64()
+            .or_else(|| text.parse().ok())
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| options.get(i).copied())
+            .unwrap_or("Unsupported")
     }
     pub fn endpoint(&self) -> Result<reqwest::Url> {
         if let Some(service) = Shortener::of(self) {
@@ -322,6 +377,7 @@ pub struct Config {
     pub text: Option<usize>,
     pub strict_routes: [bool; 3],
     pub shortener: Option<usize>,
+    pub sharer: Option<usize>,
     pub folder: PathBuf,
     pub region: Option<crate::region::Remembered>,
     pub format: String,
@@ -386,6 +442,7 @@ impl Default for Config {
             text: None,
             strict_routes: [false; 3],
             shortener: None,
+            sharer: None,
             region: None,
             folder: dirs::picture_dir().unwrap_or_else(root).join("RustX"),
             format: "PNG".into(),
@@ -492,6 +549,30 @@ struct Destinations {
     s3: Option<usize>,
 }
 impl Destinations {
+    fn sharer(
+        &self,
+        accounts: &Value,
+        settings: &Value,
+        task: &Value,
+        profiles: &[std::sync::Arc<Profile>],
+    ) -> Option<usize> {
+        let selected = settings["URLSharingServiceDestination"]
+            .as_str()
+            .unwrap_or_default();
+        if !matches!(selected, "" | "CustomURLSharingService") {
+            return None;
+        }
+        let index = if task["OverrideCustomUploader"] == true {
+            &task["CustomUploaderIndex"]
+        } else if selected == "CustomURLSharingService"
+            && accounts.get("CustomURLSharingServiceSelected").is_none()
+        {
+            &Value::from(0)
+        } else {
+            &accounts["CustomURLSharingServiceSelected"]
+        };
+        Self::override_index(&self.custom, index).filter(|&i| profiles[i].shares_urls())
+    }
     fn shortener(
         &self,
         accounts: &Value,
@@ -739,6 +820,9 @@ impl Config {
                 if has("URLShortener") {
                     self.shortener = Some(i);
                 }
+                if self.profiles[i].shares_urls() {
+                    self.sharer = Some(i);
+                }
             } else if v.get("RustXService").is_some() {
                 let profile = Profile(v.clone());
                 ensure!(
@@ -851,7 +935,7 @@ impl Config {
                 }
                 for account in Service::accounts(v) {
                     let service = Service::of(&account).unwrap();
-                    let needs_token = account.field("AccessToken").is_empty();
+                    let needs_token = service.missing_access(&account);
                     match self.add(account) {
                         Ok(idx) => {
                             missing_tokens += usize::from(needs_token);
@@ -912,6 +996,33 @@ impl Config {
                     .any(|k| v.get(k).is_some()))
         });
         let raw = accounts.unwrap_or(&Value::Null);
+        for host in PasteHost::ALL {
+            let selected = defaults["TextDestination"] == host.key();
+            if !selected
+                && !task_overrides().any(|t| t["TextDestination"] == host.key())
+                && !host.configured(raw)
+            {
+                continue;
+            }
+            let account = host.profile(raw);
+            let needs_key = Hosted::Paste(host).missing_access(&account).is_some();
+            let index = match self.add(account) {
+                Ok(i) => {
+                    missing_tokens += usize::from(needs_key);
+                    destinations.cloud.insert(host.key(), i);
+                    Some(i)
+                }
+                Err(_) => {
+                    invalid_profiles += 1;
+                    skipped += 1;
+                    None
+                }
+            };
+            if selected {
+                self.text = index;
+                self.strict_routes[2] = true;
+            }
+        }
         // These hosts can be selected in a task even without an uploader file.
         // Ignore factory settings unless the host is selected or configured.
         for host in PublicHost::ALL {
@@ -969,6 +1080,14 @@ impl Config {
                 } else {
                     skipped += 1;
                 }
+            }
+        }
+        if accounts.is_some() || defaults.get("URLSharingServiceDestination").is_some() {
+            self.sharer = destinations.sharer(raw, defaults, defaults, &self.profiles);
+            if self.sharer.is_none()
+                && defaults["URLSharingServiceDestination"] == "CustomURLSharingService"
+            {
+                skipped += 1;
             }
         }
         if accounts.is_some() || defaults.get("URLShortenerDestination").is_some() {
@@ -1099,6 +1218,18 @@ impl Config {
                         continue;
                     }
                     let mut profile = None;
+                    let own_sharer = t["UseDefaultDestinations"] == false
+                        && t.get("URLSharingServiceDestination").is_some();
+                    let share_settings = if own_sharer { t } else { defaults };
+                    if own_sharer
+                        || (t["OverrideCustomUploader"] == true
+                            && share_settings["URLSharingServiceDestination"]
+                                == "CustomURLSharingService")
+                    {
+                        workflow.sharer = destinations
+                            .sharer(raw, share_settings, t, &self.profiles)
+                            .map_or(LinkRoute::Missing, LinkRoute::Profile);
+                    }
                     let own = t["UseDefaultDestinations"] == false
                         && t.get("URLShortenerDestination").is_some();
                     let link_settings = if own { t } else { defaults };

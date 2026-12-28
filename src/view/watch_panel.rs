@@ -252,7 +252,7 @@ impl Shell {
             ))
             .child(
                 button(cx, ("watch-server", i), server.clone(), move |s, cx| {
-                    if s.config.profiles.iter().all(|p| p.only_shortens()) {
+                    if s.config.profiles.iter().all(|p| p.links_only()) {
                         return s.message(
                             tr!(
                                 "Add an upload profile in Servers first",
@@ -263,7 +263,7 @@ impl Shell {
                     }
                     let start = s.config.watches[i].server.map_or(0, |n| n + 1);
                     let next = (start..s.config.profiles.len())
-                        .find(|&n| !s.config.profiles[n].only_shortens());
+                        .find(|&n| !s.config.profiles[n].links_only());
                     s.change_rule(i, cx, |r| {
                         r.server = next;
                         r.routes = None

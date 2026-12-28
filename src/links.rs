@@ -293,6 +293,7 @@ pub struct Sheet {
     pub link: Arc<Link>,
     pub template: String,
     pub close: bool,
+    pub sharer: Option<Arc<Profile>>,
 }
 impl Sheet {
     pub fn new(link: Arc<Link>, policy: &Policy) -> Self {
@@ -305,7 +306,32 @@ impl Sheet {
             link,
             template: template.to_owned(),
             close: policy.close.unwrap_or(false),
+            sharer: None,
         }
+    }
+    fn for_plan(link: Arc<Link>, cfg: &Config) -> Self {
+        let mut sheet = Self::new(link, &cfg.after);
+        sheet.sharer = cfg
+            .sharer
+            .and_then(|i| cfg.profiles.get(i))
+            .filter(|p| p.shares_urls())
+            .cloned();
+        sheet
+    }
+
+    pub fn selected_url(&self) -> &str {
+        match self.template.as_str() {
+            "$thumbnailurl" => self.link.thumb.as_deref().unwrap_or(&self.link.url),
+            "$shorturl" | "$result" => self.link.best(),
+            _ => &self.link.url,
+        }
+    }
+
+    // Keep a shortcut override tied to the exact profile the user reviewed.
+    pub fn share_target(&self, current: &Config) -> Option<&Arc<Profile>> {
+        self.sharer
+            .as_ref()
+            .filter(|target| current.profiles.iter().any(|p| Arc::ptr_eq(p, target)))
     }
 }
 
@@ -415,7 +441,7 @@ impl Shell {
         if plan.after.panel == Some(true) || link.issue {
             native::show(self.window);
             self.page = Page::Capture;
-            self.sheet = Some(Sheet::new(link.clone(), &plan.after));
+            self.sheet = Some(Sheet::for_plan(link.clone(), plan));
             cx.notify();
         }
         if plan.tasks.link_qr {
@@ -423,7 +449,7 @@ impl Shell {
         }
     }
     pub(crate) fn show_link(&mut self, link: Arc<Link>, cx: &mut Cx) {
-        self.sheet = Some(Sheet::new(link, &self.config.after));
+        self.sheet = Some(Sheet::for_plan(link, &self.config));
         self.message(tr!("Choose a link format", "Выберите формат ссылки"), cx);
     }
     pub(crate) fn copy_result(&mut self, cx: &mut Cx) {
@@ -435,6 +461,26 @@ impl Shell {
             }
             self.message(tr!("Copied", "Скопировано"), cx)
         }
+    }
+    pub(crate) fn share_result(&mut self, cx: &mut Cx) {
+        let Some(sheet) = &self.sheet else { return };
+        let Some(profile) = sheet.share_target(&self.config).cloned() else {
+            return;
+        };
+        let url = sheet.selected_url().to_owned();
+        let host = profile.host();
+        let session = self.upload_session(&profile, cx);
+        self.run(
+            tr!("Sending URL…", "Отправляю ссылку…"),
+            cx,
+            move || session.share(&profile, &url),
+            move |s, _, cx| {
+                s.message(
+                    tr_format!("URL sent to {host}", "Ссылка отправлена на {host}"),
+                    cx,
+                )
+            },
+        );
     }
     pub(crate) fn shorten_result(&mut self, cx: &mut Cx) {
         let Some(sheet) = &self.sheet else { return };
@@ -491,6 +537,25 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn sharing_requires_the_reviewed_profile_and_uses_the_selected_link() {
+        let p = Profile(json!({"RequestURL":"https://hooks.invalid","DestinationType":16}));
+        let mut cfg = Config {
+            profiles: vec![Arc::new(p.clone())],
+            sharer: Some(0),
+            ..Default::default()
+        };
+        let link = Arc::new(Link::sample());
+        let mut sheet = Sheet::for_plan(link.clone(), &cfg);
+        assert!(sheet.share_target(&cfg).is_some());
+        assert_eq!(sheet.selected_url(), link.best());
+        sheet.template = "$thumbnailurl".into();
+        assert_eq!(sheet.selected_url(), link.thumb.as_deref().unwrap());
+        sheet.template = "[$url]".into();
+        assert_eq!(sheet.selected_url(), link.url);
+        cfg.profiles[0] = Arc::new(p);
+        assert!(sheet.share_target(&cfg).is_none());
+    }
     #[test]
     fn one_pass_expansion_and_safe_fallback() {
         let link = Link {

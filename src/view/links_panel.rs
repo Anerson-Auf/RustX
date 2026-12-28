@@ -131,11 +131,7 @@ impl Shell {
             .when_some(link.elapsed, |r, n| {
                 r.child(muted(tr_format!("{n} ms", "{n} мс")).flex_shrink_0())
             });
-        let url = match sheet.template.as_str() {
-            "$thumbnailurl" => link.thumb.as_deref().unwrap_or(&link.url),
-            "$shorturl" | "$result" => link.best(),
-            _ => &link.url,
-        };
+        let url = sheet.selected_url();
         let open = url.to_owned();
         let qr = url.to_owned();
         let mut actions = row().flex_wrap().child(primary(btn(
@@ -167,6 +163,22 @@ impl Shell {
                 "Link not shortened. Check Settings → After upload.",
                 "Ссылка не сокращена. Проверьте «Настройки → После загрузки»."
             )))
+        }
+        if upload::check_url(url).is_ok()
+            && let Some(p) = sheet.share_target(&self.config)
+        {
+            body = body.child(
+                line()
+                    .flex_wrap()
+                    .child(muted(p.host()).min_w_0().flex_1().truncate())
+                    .child(btn(
+                        cx,
+                        "share-result",
+                        tr!("Send URL", "Отправить ссылку"),
+                        I::Link2,
+                        |s, cx| s.share_result(cx),
+                    )),
+            );
         }
         body = body.child(self.formats(cx, Some(&sheet.template), Target::Result));
         if link.short.is_none()

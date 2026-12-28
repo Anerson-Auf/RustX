@@ -14,7 +14,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
         if std::env::args().any(|a|a=="--measure"){
             cx.background_executor().timer(Duration::from_secs(3)).await;
         }
-        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"sftp"),(Page::Servers,"ftps"),(Page::Servers,"ftp"),(Page::Servers,"s3"),(Page::Servers,"owncloud"),(Page::Servers,"nextcloud"),(Page::Servers,"seafile"),(Page::Servers,"plik"),(Page::Servers,"immich"),(Page::Servers,"host-export"),(Page::Servers,"pomf"),(Page::Servers,"chevereto"),(Page::Servers,"hastebin"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Settings,"gif-palette"),(Page::Settings,"gif-single"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
+        for (page,name) in [(Page::Capture,"empty"),(Page::Capture,"home"),(Page::Capture,"pinmenu"),(Page::Settings,"pinsettings"),(Page::Settings,"clicks"),(Page::Settings,"guides"),(Page::Settings,"mouse"),(Page::Settings,"tool-order"),(Page::Capture,"recording"),(Page::Capture,"paused"),(Page::Capture,"discard"),(Page::Capture,"series"),(Page::Servers,"servers"),(Page::Servers,"providers"),(Page::Servers,"imgfish"),(Page::Servers,"transfer-sh"),(Page::Servers,"vgy"),(Page::Servers,"uguu"),(Page::Servers,"gcs"),(Page::Servers,"box"),(Page::Servers,"cloud-export"),(Page::Servers,"shared-folder"),(Page::Servers,"sftp"),(Page::Servers,"ftps"),(Page::Servers,"ftp"),(Page::Servers,"s3"),(Page::Servers,"b2"),(Page::Servers,"azure"),(Page::Servers,"pastebin"),(Page::Servers,"paste-ee"),(Page::Servers,"owncloud"),(Page::Servers,"nextcloud"),(Page::Servers,"seafile"),(Page::Servers,"plik"),(Page::Servers,"immich"),(Page::Servers,"host-export"),(Page::Servers,"pomf"),(Page::Servers,"chevereto"),(Page::Servers,"hastebin"),(Page::Servers,"draft"),(Page::Servers,"response"),(Page::Servers,"prompt"),(Page::Servers,"options"),(Page::Servers,"output-box"),(Page::Settings,"settings"),(Page::Settings,"shortcuts"),(Page::Settings,"workflow"),(Page::Settings,"routes"),(Page::Settings,"recorder"),(Page::Settings,"nvenc"),(Page::Settings,"amf"),(Page::Settings,"qsv"),(Page::Settings,"x265"),(Page::Settings,"gif-palette"),(Page::Settings,"gif-single"),(Page::Tools,"tools"),(Page::Tools,"inspect"),(Page::Tools,"toolbars"),(Page::Tools,"resize"),(Page::Tools,"watermark"),(Page::Tools,"ico"),(Page::Tools,"convert"),(Page::Tools,"split"),(Page::Tools,"trim"),(Page::Tools,"contact"),(Page::Capture,"clipboard"),(Page::Capture,"text-draft"),(Page::Capture,"text-confirm"),(Page::Capture,"clipimage"),(Page::Capture,"batch-empty"),(Page::Capture,"batch"),(Page::Capture,"batch-done"),(Page::Capture,"targets"),(Page::Capture,"links"),(Page::Settings,"link-settings"),(Page::Settings,"upload-shortcut"),(Page::Settings,"file-rules"),(Page::Capture,"url-input"),(Page::Capture,"url-progress"),(Page::Settings,"folders"),(Page::Settings,"folder-confirm")]{
             shell.update(cx,|s,cx|{
                 if name=="prompt"{assert!(s.response_test.as_ref().unwrap().output.is_none());}
                 s.page=page;
@@ -68,7 +68,9 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                         link.url.push_str(&"x".repeat(900));
                         link.path=Some(format!("{}.png","Image".repeat(40)).into());
                     }
-                    links::Sheet{link:Arc::new(link),template:"[![]($thumbnailurl)]($url)".into(),close:false}
+                    let sharer=Arc::new(config::Profile(serde_json::json!({"RequestURL":"https://hooks.example.org/notify","DestinationType":"URLSharingService","Body":"JSON"})));
+                    s.config.profiles.push(sharer.clone());
+                    links::Sheet{link:Arc::new(link),template:"[![]($thumbnailurl)]($url)".into(),close:false,sharer:Some(sharer)}
                 });
                 s.pin_menu=(name=="pinmenu").then(||s.config.keys[0].clone());
                 s.prompt=matches!(name,"prompt"|"options"|"output-box").then(||view::Prompt::demo(name));
@@ -119,6 +121,9 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     "x265"=>recording::Encoding::from_sharex(&serde_json::json!({"VideoCodec":1,"x264_Preset":"ultrafast","x264_CRF":24})),
                     _=>Default::default(),
                 };
+                if name=="gif-single" {
+                    s.config.keys[3].workflow.encoding.gif_width=Some(recording::encoding::GifWidth::Original);
+                }
                 s.edit_route=(name=="routes").then_some(1);
                 if name=="routes"{
                     if width>=800. {
@@ -161,6 +166,10 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     s.open_profile=Some(s.config.profiles.len());
                 }
                 if let Some(template)=match name {
+                    "b2"=>Some(view::Template::BackblazeB2),
+                    "azure"=>Some(view::Template::AzureStorage),
+                    "pastebin"=>Some(view::Template::Paste(hosted::PasteHost::Pastebin)),
+                    "paste-ee"=>Some(view::Template::Paste(hosted::PasteHost::PasteEe)),
                     "sftp"=>Some(view::Template::Sftp),
                     "ftps"=>Some(view::Template::Ftps),
                     "ftp"=>Some(view::Template::Ftp),
@@ -202,7 +211,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                 }
                 shell.update(cx,|s,_|assert!(s.photos.as_ref().unwrap().ready(),"{name} {}",s.status));
             }
-            if matches!(name,"sftp"|"ftps"|"ftp"|"s3"|"owncloud"|"nextcloud"|"seafile"|"plik"|"immich"|"host-export"|"pomf"|"chevereto"|"hastebin"){
+            if matches!(name,"pastebin"|"paste-ee"|"sftp"|"ftps"|"ftp"|"s3"|"owncloud"|"nextcloud"|"seafile"|"plik"|"immich"|"host-export"|"pomf"|"chevereto"|"hastebin"){
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
                     shell.update(cx,|s,cx|{
@@ -229,7 +238,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     });
                 }).unwrap();
             }
-            if matches!(name,"box"|"gcs"|"cloud-export"){
+            if matches!(name,"b2"|"azure"|"box"|"gcs"|"cloud-export"){
                 window.update(cx,|_,w,cx|{
                     w.draw(cx).clear(cx);
                     shell.update(cx,|s,cx|{
@@ -262,7 +271,7 @@ pub fn run(open: Task<Result<(AnyWindowHandle, Entity<Shell>)>>, cx: &mut App) {
                     if w.scale_factor()!=1. || w.viewport_size()!=size(px(824.),px(568.)) || i18n::russian(){return}
                     let before=shell.read(cx).config.encoding;
                     for (x,expected) in [(778.,Some(5)),(423.,None),(610.,Some(2)),(778.,Some(5)),(610.,Some(2))]{
-                        let position=point(px(x),px(370.));
+                        let position=point(px(x),px(423.));
                         w.simulate_mouse_move(position,cx);
                         w.dispatch_event(PlatformInput::MouseDown(MouseDownEvent{button:MouseButton::Left,position,click_count:1,..Default::default()}),cx);
                         w.dispatch_event(PlatformInput::MouseUp(MouseUpEvent{button:MouseButton::Left,position,click_count:1,modifiers:Default::default()}),cx);

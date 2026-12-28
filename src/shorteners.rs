@@ -281,7 +281,7 @@ mod tests {
         for kind in ALL {
             let p = kind.profile(&raw);
             assert!(
-                p.only_shortens()
+                p.links_only()
                     && p.supports("shorten")
                     && !p.supports("text")
                     && !p.supports("img")

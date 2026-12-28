@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Template {
     Custom,
+    Share,
+    Paste(crate::hosted::PasteHost),
     Shortener,
     Links(crate::shorteners::Shortener),
     Public(PublicHost),
@@ -25,6 +27,8 @@ pub(crate) enum Template {
     GoogleDrive,
     BoxStorage,
     GoogleCloudStorage,
+    AzureStorage,
+    BackblazeB2,
     OneDrive,
     Imgur,
     Gist,
@@ -32,8 +36,13 @@ pub(crate) enum Template {
 
 use crate::shorteners::Shortener as Link;
 use Template::*;
-const GROUPS: [&[Template]; 6] = [
-    &[Custom, Shortener],
+const GROUPS: [&[Template]; 7] = [
+    &[Custom, Shortener, Share],
+    &[
+        Paste(crate::hosted::PasteHost::Pastebin),
+        Paste(crate::hosted::PasteHost::PasteEe),
+        Gist,
+    ],
     &[
         Public(PublicHost::ImgFish),
         Public(PublicHost::Vgyme),
@@ -50,8 +59,9 @@ const GROUPS: [&[Template]; 6] = [
         OneDrive,
         BoxStorage,
         GoogleCloudStorage,
+        AzureStorage,
+        BackblazeB2,
         Imgur,
-        Gist,
     ],
     &[
         Links(Link::Yourls),
@@ -68,6 +78,10 @@ impl Template {
     fn title(self) -> &'static str {
         match self {
             Custom => tr!("Custom HTTP", "Свой HTTP"),
+            Share => tr!("Share URL", "Отправка URL"),
+            Paste(host) => host.title(),
+            BackblazeB2 => "Backblaze B2",
+            AzureStorage => "Azure Blob Storage",
             Links(provider) => provider.title(),
             Public(host) => host.title(),
             Shortener => tr!("URL shortener", "Короткие ссылки"),
@@ -101,6 +115,16 @@ impl Template {
                "DestinationType":"ImageUploader, FileUploader","Headers":{},"Arguments":{},"FileFormName":"file","URL":"{json:url}"})
             }
             Links(provider) => return provider.profile(&Value::Null).0,
+            Paste(host) => return host.profile(&Value::Null).0,
+            Share => {
+                json!({"RequestURL":"https://","RequestMethod":"POST","Body":"JSON","DestinationType":"URLSharingService","Data":r#"{"url":"{input}"}"#})
+            }
+            BackblazeB2 => {
+                json!({"RustXService":"BackblazeB2","Bucket":"","ApplicationKeyId":"","AccessToken":"","ObjectPrefix":"screens/%y/%mo","Domain":""})
+            }
+            AzureStorage => {
+                json!({"RustXService":"AzureStorage","AccountName":"","AccessToken":"","Container":"","Environment":"blob.core.windows.net","ObjectPrefix":"screens/%y/%mo","Domain":"","CacheControl":""})
+            }
             Public(host) => return host.profile(&Value::Null).0,
             Shortener => {
                 json!({"RequestURL":"https://","RequestMethod":"POST","Body":"FormUrlEncoded","DestinationType":"URLShortener","Arguments":{"url":"{input}"},"URL":"{json:url}"})
@@ -156,7 +180,7 @@ impl Template {
             }
             Gist => json!({"RustXService":"Gist","AccessToken":"","Share":false,"Direct":false}),
         };
-        v["Name"] = if matches!(self, Custom | Shortener) {
+        v["Name"] = if matches!(self, Custom | Shortener | Share) {
             ""
         } else {
             self.title()
@@ -169,6 +193,7 @@ impl Template {
 pub(super) fn picker(cx: &Cx) -> Div {
     let labels = [
         tr!("HTTP profiles", "HTTP-профили"),
+        tr!("Text sharing", "Публикация текста"),
         tr!("Public links", "Публичные ссылки"),
         tr!("Self-hosted", "Свой сервер"),
         tr!("Storage", "Хранилища"),
@@ -185,14 +210,14 @@ pub(super) fn picker(cx: &Cx) -> Div {
         for &template in items {
             let name = template.title();
             let symbol = match template {
-                Shortener | Links(_) => I::Link2,
+                Shortener | Links(_) | Share => I::Link2,
                 Public(PublicHost::Vgyme) => I::Image,
                 Public(_) => I::FileUp,
                 Chevereto | Imgur | Immich => I::Image,
-                Hastebin | Gist => I::Type,
+                Hastebin | Gist | Paste(_) => I::Type,
                 Sftp | Ftps | Ftp | S3 | SharedFolder => I::FolderOpen,
                 Nextcloud | OwnCloud | Seafile | Dropbox | GoogleDrive | OneDrive | BoxStorage
-                | GoogleCloudStorage => I::CloudUpload,
+                | GoogleCloudStorage | BackblazeB2 | AzureStorage => I::CloudUpload,
                 _ => I::Server,
             };
             choices = choices.child(
@@ -246,10 +271,18 @@ mod tests {
     fn templates_can_be_saved_after_setting_the_host() {
         for &kind in GROUPS.into_iter().flatten() {
             let mut profile = kind.profile();
-            for key in ["Server", "RequestURL", "Host", "Bucket", "LocalhostRoot"] {
+            for key in [
+                "Server",
+                "RequestURL",
+                "Host",
+                "Bucket",
+                "LocalhostRoot",
+                "Container",
+                "AccountName",
+            ] {
                 if profile.get(key).is_some() {
                     profile[key] = match key {
-                        "Bucket" => "sample",
+                        "Bucket" | "Container" | "AccountName" => "sample",
                         "LocalhostRoot" => r"D:\Web",
                         "Host" => "example.org",
                         _ => "https://example.org",

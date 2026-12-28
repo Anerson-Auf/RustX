@@ -7,6 +7,12 @@ fn table(major: u8, key: &str) -> Option<&'static str> {
         return None;
     }
     Some(match key {
+        "URLSharingServiceDestination" if major <= 17 => {
+            "Email Twitter Facebook Reddit Pinterest Tumblr LinkedIn StumbleUpon Delicious VK Pushbullet GoogleImageSearch BingVisualSearch CustomURLSharingService"
+        }
+        "URLSharingServiceDestination" => {
+            "Email Facebook Reddit Pinterest Tumblr LinkedIn StumbleUpon Delicious VK Pushbullet GoogleImageSearch BingVisualSearch CustomURLSharingService"
+        }
         "ImageDestination" => match major {
             14..=16 => {
                 "Imgur ImageShack Flickr Photobucket Picasa Twitter Chevereto Vgyme CustomImageUploader FileUploader"
@@ -70,6 +76,7 @@ fn normalize_task(task: &mut Value, major: u8) {
         "ImageFileDestination",
         "TextFileDestination",
         "URLShortenerDestination",
+        "URLSharingServiceDestination",
     ] {
         let Some(value) = task.get_mut(key) else {
             continue;
@@ -123,6 +130,84 @@ mod tests {
         time::Duration,
     };
 
+    #[test]
+    fn custom_sharing_resolves_versioned_indices_and_never_uses_an_upload_account() {
+        for (ver, flag) in [("14.0", 13), ("17.0", 13), ("18.0", 12), ("22.5", 12)] {
+            let prefs = json!({"Version":ver,"DefaultTaskSettings":{"URLSharingServiceDestination":flag,"AfterUploadJob":"ShareURL","ImageDestination":"CustomImageUploader"}});
+            let accounts = json!({"B2BucketName":"screens","B2ApplicationKeyId":"demo-id","CustomURLSharingServiceSelected":2,"CustomUploadersList":[
+                {"RequestURL":"https://images.invalid","DestinationType":1},
+                {"RequestURL":"","DestinationType":16},
+                {"RequestURL":"https://first.invalid","DestinationType":"URLSharingService"},
+                {"RequestURL":"https://second.invalid","DestinationType":"16","RequestMethod":2,"Body":"3"}
+            ]});
+            let keys = json!({"Version":ver,"Hotkeys":[
+                {"HotkeyInfo":{"Hotkey":"F5"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":false,"ImageDestination":"CustomImageUploader","URLSharingServiceDestination":flag}},
+                {"HotkeyInfo":{"Hotkey":"F6"},"TaskSettings":{"Job":"RectangleRegion","UseDefaultDestinations":false,"ImageDestination":"CustomImageUploader","URLSharingServiceDestination":"Email"}},
+                {"HotkeyInfo":{"Hotkey":"F7"},"TaskSettings":{"Job":"RectangleRegion","OverrideCustomUploader":true,"CustomUploaderIndex":3,"UseDefaultDestinations":false,"ImageDestination":"FileUploader","ImageFileDestination":"BackblazeB2","URLSharingServiceDestination":flag}}
+            ]});
+            let (cfg, _) = Config::default()
+                .merge(vec![keys, prefs, accounts])
+                .unwrap();
+            assert!(!cfg.auto);
+            assert_eq!(cfg.after.panel, Some(true));
+            let p = &cfg.profiles[cfg.sharer.unwrap()];
+            assert_eq!(p.host(), "https://first.invalid");
+            assert!(p.links_only() && p.shares_urls() && !p.shortens_urls());
+            assert!(!p.supports("img") && !p.supports("file") && !p.supports("text"));
+            assert_eq!(cfg.keys.len(), 3);
+            assert_eq!(cfg.snapshot(Some(&cfg.keys[0])).sharer, cfg.sharer);
+            assert_eq!(cfg.snapshot(Some(&cfg.keys[2])).sharer, Some(2));
+            assert!(cfg.snapshot(Some(&cfg.keys[1])).sharer.is_none());
+            let last = &cfg.profiles[2];
+            assert_eq!(
+                (last.field("RequestMethod"), last.field("Body")),
+                ("PUT", "JSON")
+            );
+            assert_eq!(last.0["RequestMethod"], 2);
+            assert_eq!(last.0["Body"], "3");
+            // The custom index points at a sharing-only service. Never upload an image there.
+            assert!(
+                cfg.keys
+                    .iter()
+                    .all(|key| cfg.snapshot(Some(key)).image != Some(2))
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_and_paste_bindings_survive_sharex_import_and_profile_export() {
+        let prefs = json!({"DefaultTaskSettings":{"TextDestination":"Pastebin","ImageDestination":"FileUploader","ImageFileDestination":"BackblazeB2","FileDestination":"AzureStorage"}});
+        let keys = json!({"Hotkeys":[{"HotkeyInfo":{"Hotkey":"Control, F6"},"TaskSettings":{
+            "Job":"UploadText","UseDefaultDestinations":false,"TextDestination":"Paste_ee"
+        }}]});
+        let accounts = json!({"B2ApplicationKeyId":"demo-id","B2ApplicationKey":"$DPAPIEncrypted$secret","B2BucketName":"screens","B2UploadPath":"test",
+            "AzureStorageAccountName":"studioimages","AzureStorageContainer":"shots","AzureStorageAccountAccessKey":"$DPAPIEncrypted$secret",
+            "PastebinSettings":{"Exposure":"Private","TextFormat":"rust","UserKey":"$DPAPIEncrypted$secret"},
+            "Paste_eeEncryptPaste":true,"Paste_eeUserKey":"$DPAPIEncrypted$secret"});
+        let (cfg, report) = Config::default()
+            .merge(vec![keys, accounts, prefs])
+            .unwrap();
+        assert_eq!(cfg.keys.len(), 1);
+        assert!(!cfg.auto && !report.contains("secret"));
+        let dir = tempfile::tempdir().unwrap();
+        for (i, expected) in [
+            (cfg.image, "BackblazeB2"),
+            (cfg.file, "AzureStorage"),
+            (cfg.text, "Pastebin"),
+            (cfg.keys[0].profile, "Paste_ee"),
+        ] {
+            let p = &cfg.profiles[i.unwrap()];
+            assert_eq!(p.field("RustXService"), expected);
+            assert!(!p.json().contains("secret"));
+            if expected.starts_with("Paste") {
+                assert!(p.supports("text") && !p.supports("img") && !p.supports("file"));
+            }
+            let path = dir.path().join(format!("{expected}.json"));
+            p.export(&path).unwrap();
+            let (copy, _) = Config::default().import(&path).unwrap();
+            assert_eq!(copy.profiles[0].0, p.0);
+        }
+    }
     #[test]
     fn public_hosts_preserve_default_and_override_routes_without_leaking_keys() {
         let prefs = json!({"Version":"22.5.0","DefaultTaskSettings":{

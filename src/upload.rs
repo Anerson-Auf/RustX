@@ -318,7 +318,7 @@ impl Session {
     }
     pub fn send(&self, p: &Profile, source: Source<'_>) -> Result<Uploaded> {
         ensure!(
-            !p.only_shortens(),
+            !p.links_only(),
             tr!("Choose an upload server", "Выберите сервер для загрузки")
         );
         if matches!(source, Source::Text(..)) {
@@ -327,7 +327,7 @@ impl Session {
                 tr!("Choose a text server", "Выберите сервер для текста")
             );
         }
-        let mut uploaded = request(p, source, self, false)?;
+        let mut uploaded = request(p, source, self, Purpose::Upload)?;
         let (Source::File(_, alias) | Source::Text(_, alias)) = source;
         uploaded.related.remote = alias.map(str::to_owned);
         Ok(uploaded)
@@ -344,7 +344,19 @@ impl Session {
         if let Some(service) = crate::shorteners::Shortener::of(p) {
             return service.send(p, input);
         }
-        Ok(request(p, Source::Text(input, None), self, true)?.url)
+        Ok(request(p, Source::Text(input, None), self, Purpose::Shorten)?.url)
+    }
+    pub fn share(&self, p: &Profile, input: &str) -> Result<()> {
+        check_url(input)?;
+        ensure!(
+            p.shares_urls(),
+            tr!(
+                "Choose a URL sharing profile",
+                "Выберите профиль отправки URL"
+            )
+        );
+        request(p, Source::Text(input, Some("")), self, Purpose::Share)?;
+        Ok(())
     }
 }
 #[cfg(test)]
@@ -376,7 +388,18 @@ pub fn check_url(input: &str) -> Result<()> {
     );
     Ok(())
 }
-fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) -> Result<Uploaded> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    Upload,
+    Shorten,
+    Share,
+}
+fn request(
+    p: &Profile,
+    source: Source<'_>,
+    session: &Session,
+    purpose: Purpose,
+) -> Result<Uploaded> {
     if let Some(kind) = crate::storage::Storage::from(p)? {
         return Ok(Uploaded {
             url: crate::storage::send(kind, p, source)?,
@@ -413,7 +436,8 @@ fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) ->
         input.len() <= LIMIT,
         tr!("Text exceeds 8 MB", "Текст больше 8 МБ")
     );
-    let attachment = !shorten && p.text_attachment() && matches!(source, Source::Text(..));
+    let attachment =
+        purpose == Purpose::Upload && p.text_attachment() && matches!(source, Source::Text(..));
     let mut values = RequestValues {
         name,
         input: if attachment { "" } else { input },
@@ -436,7 +460,10 @@ fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) ->
         url.query_pairs_mut().append_pair(&k, &v);
     }
     let mut req = client.request(method, url);
-    let body = p.field("Body").to_ascii_lowercase();
+    let mut body = p.field("Body").to_ascii_lowercase();
+    if purpose != Purpose::Upload && body.is_empty() && p.0.get("Arguments").is_none() {
+        body = "none".into();
+    }
     let multipart = matches!(body.as_str(), "multipartformdata" | "" | "formdata");
     let mut has_type = false;
     for (k, v) in values.params(p, "Headers")? {
@@ -506,6 +533,13 @@ fn request(p: &Profile, source: Source<'_>, session: &Session, shorten: bool) ->
         "Не удалось подключиться к серверу"
     ))?;
     let status = response.status();
+    if purpose == Purpose::Share && status.is_success() {
+        // ShareX URL sharers can acknowledge a link with an empty 204 response.
+        return Ok(Uploaded {
+            url: input.to_owned(),
+            related: Related::default(),
+        });
+    }
     read_result(p, &values, response).map_err(|e| {
         if status.is_success() {
             MissingLink(e.to_string()).into()
@@ -641,6 +675,54 @@ mod tests {
         }
         assert!(link(&Profile::default(), "file:///C:/").is_err());
     }
+    #[test]
+    fn share_url_accepts_empty_responses_and_transmits_json_to_loopback_only() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let profile = Profile(
+            json!({"RequestURL":format!("http://{}/notify",socket.local_addr().unwrap()),"DestinationType":16,"RequestMethod":1,"Body":3,"Data":r#"{"url":"{input}","name":"{filename}"}"#}),
+        );
+        let session = Session::default();
+        let url = "https://images.invalid/test?a=1&b=2";
+        assert!(session.share(&profile, "file:///C:/test").is_err());
+        assert!(session.shorten(&profile, url).is_err());
+        assert!(
+            session
+                .send(&profile, Source::Text("sample", None))
+                .is_err()
+        );
+        let server = std::thread::spawn(move || {
+            use std::io::BufRead;
+            let (mut stream, _) = socket.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = std::io::BufReader::new(&stream);
+            let mut lines = reader.by_ref().lines();
+            assert!(lines.next().unwrap().unwrap().starts_with("POST /notify "));
+            let mut len = None;
+            for line in lines {
+                let line = line.unwrap().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("content-length: ") {
+                    len = Some(n.parse::<usize>().unwrap());
+                }
+            }
+            let mut body = vec![0; len.unwrap()];
+            reader.read_exact(&mut body).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+                json!({"url":url,"name":""})
+            );
+            stream
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+        session.share(&profile, url).unwrap();
+        server.join().unwrap();
+    }
+
     #[test]
     fn shortener_sends_one_encoded_url_only() {
         let socket = TcpListener::bind("127.0.0.1:0").unwrap();
