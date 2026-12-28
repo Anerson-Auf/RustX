@@ -70,6 +70,12 @@ impl Finish {
         !self.live() || (!file && scene.plain())
     }
 }
+
+// The initial crop spans the frozen desktop for drawing and preview.
+// Only an explicit selection, file, preset or highlighted target can export it.
+fn has_area(active: bool, cleared: bool, detected: Option<Rect>) -> bool {
+    !cleared && (active || detected.is_some())
+}
 pub struct Choice {
     pub scene: Scene,
     pub rect: Rect,
@@ -600,6 +606,14 @@ pub fn select(
                     assert!(!s.guides.lens() && s.guides.lines());
                     let old=s.default;
                     s.default=Finish::Video;
+                    s.hovered=None;
+                    assert!(!s.active && !s.cleared);
+                    for key in ["enter","ctrl-u","g","v","ctrl-c","ctrl-s","ctrl-shift-s","p","o","q","s","i","shift-u"] {
+                        s.key(&press(key),w,cx);
+                        assert!(!s.active && !s.asking && s.panel.is_none() && s.done.is_empty());
+                    }
+                    s.finish(Finish::Choose,w);
+                    assert!(!s.asking && s.done.is_empty());
                     let back=mouse::BUTTONS[2];
                     let forward=mouse::BUTTONS[3];
                     s.guides.buttons=[Click::RemoveShape,Click::SwapToolType,Click::CaptureLastRegion,Click::CaptureSelection].map(Some);
@@ -876,6 +890,26 @@ pub fn select(
                 assert_eq!(s.scene.marks.len(),3);
                 s.history=History::default();
             });
+            _handle.update(cx, |_,w,cx| {
+                _selection.update(cx, |s,cx| {
+                    let before=s.scene.flatten();
+                    s.tool=Tool::Move;
+                    s.selected=Some(1);
+                    assert!(s.layer_key("f2",false,false,cx));
+                    s.scene.marks[1].text="Edited".into();
+                    s.mouse_action(MouseButton::Right,w,cx);
+                    assert!(!s.typing && s.scene.marks[1].text=="Edited");
+                    s.undo(false,cx);
+                    assert!(s.select_object((210,143),4,&MouseDownEvent::default(),cx));
+                    s.move_to((270,201),Modifiers::default(),cx);
+                    s.mouse_action(MouseButton::Right,w,cx);
+                    assert!(s.drag.is_none());
+                    s.mouse_action(MouseButton::Right,w,cx);
+                    assert!(s.selected.is_none() && s.done.is_empty());
+                    assert_eq!(s.scene.flatten(),before);
+                    s.history=History::default();
+                });
+            })?;
             _selection.update(cx, |s, cx| {
                 let before=s.scene.flatten();
                 let center=(210,143);
@@ -1124,10 +1158,12 @@ impl Selection {
         if self.loading {
             return;
         }
-        if self.cleared && !matches!(action, Finish::Measure | Finish::Pick) {
+        if !matches!(action, Finish::Measure | Finish::Pick)
+            && !has_area(self.active, self.cleared, self.highlight())
+        {
             self.hint = tr!(
-                "Draw a new region or press Space for the desktop",
-                "Выделите область или нажмите Пробел для всего экрана"
+                "Draw a region · Tab then Space for the desktop",
+                "Выделите область · Tab и Пробел для всего экрана"
             )
             .into();
             w.refresh();
@@ -1615,6 +1651,16 @@ impl Selection {
         }
         self.refresh(cx)
     }
+    fn cancel_drag(&mut self, cx: &mut Cx) {
+        match self.drag.take() {
+            Some(Drag::Scale(i, _, m) | Drag::Move(_, m, Some(i))) => self.scene.marks[i] = m,
+            Some(Drag::Resize(_, m) | Drag::Move(_, m, None)) => self.scene.crop = m,
+            Some(Drag::Pan(_, (x, y))) => self.viewport = Some((self.layout().0, x, y)),
+            _ => {}
+        }
+        self.ctrl_anchor = None;
+        self.refresh(cx);
+    }
     fn start_pan(&mut self, cx: &mut Cx) {
         if self.drag.is_none() && !self.asking {
             let (_, x, y) = self.layout();
@@ -1755,14 +1801,7 @@ impl Selection {
         }
         if self.drag.is_some() {
             if key == "escape" {
-                match self.drag.take() {
-                    Some(Drag::Scale(i, _, m) | Drag::Move(_, m, Some(i))) => {
-                        self.scene.marks[i] = m
-                    }
-                    Some(Drag::Resize(_, m) | Drag::Move(_, m, None)) => self.scene.crop = m,
-                    _ => {}
-                }
-                self.refresh(cx);
+                self.cancel_drag(cx);
             }
             return;
         }
@@ -2897,6 +2936,21 @@ mod tests {
                     Some(Input::Review { saved, cursor: true, delay_ms: 750 }) if saved.rect == rect));
             }
         }
+    }
+
+    #[test]
+    fn initial_desktop_is_never_an_implicit_capture() {
+        let target = Rect {
+            x: 0,
+            y: 0,
+            w: 640,
+            h: 480,
+        };
+        assert!(!super::has_area(false, false, None));
+        assert!(!super::has_area(false, true, None));
+        assert!(!super::has_area(false, true, Some(target)));
+        assert!(super::has_area(false, false, Some(target)));
+        assert!(super::has_area(true, false, None));
     }
 
     #[test]

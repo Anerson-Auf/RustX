@@ -86,7 +86,7 @@ impl Selection {
         }
     }
     pub(super) fn open_panel(&mut self, framed: bool, cx: &mut Cx) {
-        if self.cleared {
+        if !has_area(self.active, self.cleared, self.highlight()) {
             self.hint = tr!(
                 "Select an area before applying effects",
                 "Выделите область перед применением эффектов"

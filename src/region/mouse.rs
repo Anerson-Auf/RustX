@@ -151,6 +151,22 @@ impl Selection {
         self.refresh(cx);
         true
     }
+    fn cancel_capture(&mut self, button: MouseButton, w: &mut Window, cx: &mut Cx) {
+        if button == MouseButton::Right
+            && (self.file || self.active || !self.scene.marks.is_empty())
+        {
+            self.selected = None;
+            self.clear_pending = false;
+            self.hint = tr!(
+                "Esc to close without saving",
+                "Esc — закрыть без сохранения"
+            )
+            .into();
+            cx.notify();
+        } else {
+            w.remove_window();
+        }
+    }
     pub(super) fn mouse_action(&mut self, button: MouseButton, w: &mut Window, cx: &mut Cx) {
         if self.emoji.is_some() {
             if button == MouseButton::Right {
@@ -172,16 +188,32 @@ impl Selection {
             .position(|b| *b == button)
             .filter(|_| mapped)
             .and_then(|i| self.guides.click(i));
+        if button == MouseButton::Right && action != Some(Click::None) {
+            if self.loading {
+                return self.cancel_picture(cx);
+            }
+            if self.drag.is_some() {
+                return self.cancel_drag(cx);
+            }
+            if self.typing {
+                return self.end_text(false, cx);
+            }
+            if self.patching() {
+                self.select_tool(Tool::Move);
+                cx.notify();
+                return;
+            }
+        }
         let Some(action) = action else {
             match button {
-                MouseButton::Right => w.remove_window(),
+                MouseButton::Right => self.cancel_capture(button, w, cx),
                 MouseButton::Middle => self.start_pan(cx),
                 _ => (),
             }
             return;
         };
         if action == Click::CancelCapture {
-            w.remove_window();
+            self.cancel_capture(button, w, cx);
             return;
         }
         if self.drag.is_some() || self.loading || action == Click::None {
@@ -195,7 +227,7 @@ impl Selection {
             Click::RemoveShape | Click::RemoveShapeCancelCapture => {
                 if !self.remove_shape(self.point(), cx) && action == Click::RemoveShapeCancelCapture
                 {
-                    w.remove_window()
+                    self.cancel_capture(button, w, cx)
                 }
             }
             Click::SwapToolType => {
