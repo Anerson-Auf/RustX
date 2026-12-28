@@ -5,6 +5,8 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use image::RgbImage;
+mod automatic;
+pub use automatic::automatic;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -68,6 +70,18 @@ impl Strip {
                 "Достигнут лимит длинного снимка"
             )
         );
+        if self.rows.capacity() - self.rows.len() < tail.len() {
+            let extra = tail
+                .len()
+                .max(self.rows.len().min(4 << 20))
+                .min(limit - self.rows.len());
+            self.rows.try_reserve_exact(extra).map_err(|_| {
+                anyhow::anyhow!(tr!(
+                    "Not enough memory to extend the capture",
+                    "Недостаточно памяти для продолжения снимка"
+                ))
+            })?;
+        }
         self.rows.extend_from_slice(tail);
         Ok(())
     }
@@ -96,15 +110,27 @@ fn pause(ms: u64) -> Result<()> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ScrollEnd {
     Idle,
+    Stopped,
+    WindowChanged,
+    Blocked,
     Size,
     FrameLimit,
+    TimeLimit,
     LostOverlap,
 }
 
 impl ScrollEnd {
     pub fn warning(self) -> Option<&'static str> {
         Some(match self {
-            Self::Idle => return None,
+            Self::Idle | Self::Stopped => return None,
+            Self::WindowChanged => tr!(
+                "Part saved · the window lost focus, moved or was covered",
+                "Часть сохранена · окно перемещено, перекрыто или потеряло фокус"
+            ),
+            Self::Blocked => tr!(
+                "Part saved · the window stopped responding to scroll requests",
+                "Часть сохранена · окно перестало отвечать на прокрутку"
+            ),
             Self::Size => tr!(
                 "Part saved · size limit. Retry with a narrower area using the ↓ button",
                 "Часть сохранена · лимит размера. Нажмите ↓ и выберите область поуже"
@@ -112,6 +138,10 @@ impl ScrollEnd {
             Self::FrameLimit => tr!(
                 "Part saved · frame limit. Use the ↓ button to capture the rest",
                 "Часть сохранена · лимит кадров. Нажмите ↓, чтобы снять продолжение"
+            ),
+            Self::TimeLimit => tr!(
+                "Part saved · reached the one-minute auto-scroll limit",
+                "Часть сохранена · автопрокрутка ограничена одной минутой"
             ),
             Self::LostOverlap => tr!(
                 "Part saved · overlap lost. Retry with the ↓ button and scroll slower",

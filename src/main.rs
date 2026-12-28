@@ -95,6 +95,7 @@ struct Shell {
     recording: Option<recording::Controls>,
     countdown: Option<async_channel::Sender<bool>>,
     series: Option<Arc<std::sync::atomic::AtomicBool>>,
+    auto_scroll: Option<Arc<std::sync::atomic::AtomicBool>>,
     inputs: Vec<String>,
     encoder_probe: Option<view::EncoderProbe>,
     keys: Option<native::Hotkeys>,
@@ -194,16 +195,18 @@ impl Shell {
                     .update(cx, |s, cx| {
                         if binding.keys.is_empty() {
                             s.capture(&binding.job, None, cx)
-                        } else if native::allowed(
-                            &binding.job,
-                            s.config.keys_paused,
-                            s.config.pause_fullscreen,
-                        ) && let Some(current) = s
-                            .config
-                            .keys
-                            .iter()
-                            .find(|b| b.keys == binding.keys && b.job == binding.job)
-                            .cloned()
+                        } else if (binding.job == "AutoScrollingCapture" && s.auto_scroll.is_some()
+                            || native::allowed(
+                                &binding.job,
+                                s.config.keys_paused,
+                                s.config.pause_fullscreen,
+                            ))
+                            && let Some(current) = s
+                                .config
+                                .keys
+                                .iter()
+                                .find(|b| b.keys == binding.keys && b.job == binding.job)
+                                .cloned()
                         {
                             s.capture(&current.job, Some(&current), cx)
                         }
@@ -897,6 +900,10 @@ impl Shell {
         )
     }
     fn capture(&mut self, job: &str, binding: Option<&config::Binding>, cx: &mut Cx) {
+        let auto_scroll = job == "AutoScrollingCapture";
+        if auto_scroll && (self.stop_auto_scroll(cx) || cfg!(any(test, feature = "visual-tests"))) {
+            return;
+        }
         if matches!(
             job,
             "ToggleActionsToolbar" | "ToggleTrayMenu" | "ExitShareX"
@@ -1285,6 +1292,7 @@ impl Shell {
                 job,
                 "RectangleRegion"
                     | "ScrollingCapture"
+                    | "AutoScrollingCapture"
                     | "AutoCapture"
                     | "StartAutoCapture"
                     | "OCR"
@@ -1360,8 +1368,31 @@ impl Shell {
         };
         let restore = native::hide(self.window);
         if region || review.is_some() {
+            // Remember the active client before the overlay takes focus. Never
+            // redirect a wheel request to whichever window happens to be next.
+            let scroll_root = if auto_scroll {
+                match native::RecordingWindow::active() {
+                    Ok(root) => Some(root),
+                    Err(_) => {
+                        if restore {
+                            native::show_inactive(self.window);
+                        }
+                        let error = tr!(
+                            "Activate the window to scroll and try again.",
+                            "Активируйте окно для прокрутки и повторите."
+                        );
+                        self.fail(error, cx);
+                        if let Some(keys) = &self.keys {
+                            keys.notice(error);
+                        }
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let action = match job {
-                "ScrollingCapture" => region::Finish::Scroll,
+                "ScrollingCapture" | "AutoScrollingCapture" => region::Finish::Scroll,
                 "AutoCapture" | "StartAutoCapture" => region::Finish::Interval,
                 "OCR" => region::Finish::Ocr,
                 "ScanQR" => region::Finish::ScanQr,
@@ -1375,11 +1406,12 @@ impl Shell {
             let select = region::select(
                 cx,
                 action,
-                plan.quick && !plan.review && review.is_none(),
+                !auto_scroll && plan.quick && !plan.review && review.is_none(),
                 plan.cursor,
                 if video { 0 } else { plan.delay.millis() },
                 review,
                 region::EditorOptions {
+                    auto_scroll,
                     last: self.last.clone(),
                     windows: plan.detect_windows,
                     controls: plan.detect_controls,
@@ -1409,7 +1441,15 @@ impl Shell {
                         || native::minimize(id),
                     );
                     match result {
-                        Ok(Some(choice)) => s.finish_region(choice, plan, restore, cx),
+                        Ok(Some(choice)) => {
+                            if let Some(root) = scroll_root
+                                && choice.action == region::Finish::Scroll
+                            {
+                                s.begin_auto_scroll(root, choice.rect, plan, restore, cx);
+                            } else {
+                                s.finish_region(choice, plan, restore, cx);
+                            }
+                        }
                         Err(e) => {
                             if video && !restore {
                                 native::show(id);
@@ -1439,6 +1479,82 @@ impl Shell {
             move |s, out, cx| s.finish_frame(out, plan, cx),
         )
     }
+    fn stop_auto_scroll(&mut self, cx: &mut Cx) -> bool {
+        let Some(stop) = &self.auto_scroll else {
+            return false;
+        };
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.message(
+            tr!("Finishing scrolling capture…", "Завершаю длинный снимок…"),
+            cx,
+        );
+        true
+    }
+
+    fn begin_auto_scroll(
+        &mut self,
+        root: native::RecordingWindow,
+        area: native::Rect,
+        plan: Arc<Config>,
+        restore: bool,
+        cx: &mut Cx,
+    ) {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.auto_scroll = Some(stop.clone());
+        self.run(
+            tr!(
+                "Auto-scrolling · repeat shortcut to save · Esc to cancel",
+                "Автопрокрутка · повторите сочетание для сохранения · Esc отменяет"
+            ),
+            cx,
+            move || Ok(sequence::automatic(root, area, &plan, &stop)),
+            move |s, result, cx| {
+                s.auto_scroll = None;
+                if restore {
+                    native::show_inactive(s.window);
+                }
+                let notice = match result {
+                    Ok(Some((path, end, height))) => {
+                        s.last = Some(region::Remembered::live(area));
+                        s.local_files(vec![path], cx);
+                        let text = if let Some(warning) = end.warning() {
+                            warning.to_owned()
+                        } else {
+                            tr_format!(
+                                "Scrolling capture saved · {height} px",
+                                "Длинный снимок сохранён · {height} пкс"
+                            )
+                        };
+                        if s.error {
+                            s.fail(format!("{text} · {}", s.status), cx);
+                        } else if end.warning().is_some() {
+                            s.fail(&text, cx);
+                        } else {
+                            s.message(text.clone(), cx);
+                        }
+                        text
+                    }
+                    Ok(None) => {
+                        let text = tr!("Scrolling capture cancelled", "Длинный снимок отменён");
+                        s.message(text, cx);
+                        text.into()
+                    }
+                    Err(error) => {
+                        s.fail(error, cx);
+                        tr!(
+                            "Auto-scroll stopped. Open RustX for details.",
+                            "Автопрокрутка остановлена. Подробности в RustX."
+                        )
+                        .into()
+                    }
+                };
+                if let Some(keys) = &s.keys {
+                    keys.notice(&notice);
+                }
+            },
+        )
+    }
+
     fn finish_region(
         &mut self,
         choice: region::Choice,
@@ -1994,6 +2110,7 @@ fn main() {
                         recording: None,
                         countdown: None,
                         series: None,
+                        auto_scroll: None,
                         inputs: vec![],
                         encoder_probe: None,
                         keys: None,
@@ -2063,6 +2180,9 @@ fn main() {
                     let weak = cx.weak_entity();
                     w.on_window_should_close(cx, move |_, cx| {
                         weak.update(cx, |s, cx| {
+                            if s.stop_auto_scroll(cx) {
+                                return false;
+                            }
                             if s.text_draft.is_some() {
                                 s.leave_text(cx);
                                 return false;

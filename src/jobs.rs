@@ -12,6 +12,7 @@ pub const GROUPS: [&[&str]; 5] = [
         "LastRegion",
         "CustomRegion",
         "ScrollingCapture",
+        "AutoScrollingCapture",
         "AutoCapture",
         "StartAutoCapture",
         "StopAutoCapture",
@@ -208,6 +209,8 @@ mod tests {
     #[test]
     fn shortcut_names_match_sharex() {
         for (alias, job) in [
+            ("ScrollingCapture", "ScrollingCapture"),
+            ("AutoScrollingCapture", "AutoScrollingCapture"),
             ("ActiveMonitor", "Monitor"),
             ("RectangleTransparent", "RectangleTransparent"),
             ("UploadURL", "UploadURL"),

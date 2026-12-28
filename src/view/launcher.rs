@@ -34,6 +34,7 @@ fn glyph(job: &str) -> I {
         "PixelEditor" => I::Grid2x2,
         "PhotoEditor" => I::Layers,
         "ActiveWindow" | "WindowMenu" | "InspectWindow" => I::AppWindow,
+        "AutoScrollingCapture" | "ScrollingCapture" => I::ArrowDown,
         "RectangleRegion" | "RectangleTransparent" | "LastRegion" | "CustomRegion" => I::Scan,
         "ScreenRecorder"
         | "ScreenRecorderActiveWindow"
@@ -247,6 +248,7 @@ impl Shell {
         if self.busy
             || self.recording.is_some()
             || self.series.is_some()
+            || self.auto_scroll.is_some()
             || self.inbox.sending
             || self.batch.as_ref().is_some_and(|q| q.active)
             || self.text_draft.is_some()

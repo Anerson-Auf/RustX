@@ -26,6 +26,7 @@ pub(super) fn configurable(job: &str) -> bool {
                 | "ImageBeautifier"
                 | "ImageEditorFromClipboard"
                 | "ScrollingCapture"
+                | "AutoScrollingCapture"
                 | "AutoCapture"
                 | "StartAutoCapture"
         )
@@ -145,7 +146,7 @@ impl Shell {
         let follow = recorder.is_some_and(|r| r.area == crate::jobs::Area::FollowWindow);
         let sequence = matches!(
             key.job.as_str(),
-            "ScrollingCapture" | "AutoCapture" | "StartAutoCapture"
+            "ScrollingCapture" | "AutoScrollingCapture" | "AutoCapture" | "StartAutoCapture"
         );
         let editor = matches!(
             key.job.as_str(),
@@ -422,7 +423,14 @@ impl Shell {
                 toggle_flow!(guides.crosshair, tr!("Screen crosshair", "Перекрестие"));
             }
             if sequence || video || key.job == "RectangleRegion" {
-                toggle_flow!(quick, tr!("Finish on release", "Завершать при отпускании"));
+                if key.job == "AutoScrollingCapture" {
+                    body=body.child(div().flex_shrink_0().text_size(px(13.)).text_color(rgb(MUTED)).child(tr!(
+                        "Focus the page and press this shortcut. Select the scrolling content and press Enter. Press the shortcut again to save, or Esc to cancel.",
+                        "Откройте страницу и нажмите сочетание. Выделите прокручиваемую часть и нажмите Enter. Повторите сочетание для сохранения, Esc — отмена."
+                    )));
+                } else {
+                    toggle_flow!(quick, tr!("Finish on release", "Завершать при отпускании"));
+                }
                 toggle_flow!(detect_windows, tr!("Detect windows", "Распознавать окна"));
                 toggle_flow!(
                     detect_controls,

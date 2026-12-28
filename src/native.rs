@@ -1,8 +1,10 @@
 use crate::config::Binding;
 mod recording_window;
+mod scroll_window;
 use anyhow::{Result, ensure};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 pub(crate) use recording_window::RecordingWindow;
+pub(crate) use scroll_window::ScrollWindow;
 use std::{
     mem::size_of,
     ptr::{null, null_mut},
@@ -89,6 +91,11 @@ pub fn show(id: isize) {
     unsafe {
         ShowWindow(id as _, SW_RESTORE);
         SetForegroundWindow(id as _);
+    }
+}
+pub fn show_inactive(id: isize) {
+    unsafe {
+        ShowWindow(id as _, SW_SHOWNOACTIVATE);
     }
 }
 pub fn origin(id: isize) -> (i32, i32) {
@@ -641,8 +648,30 @@ pub fn combo(s: &str) -> Option<(u32, u32)> {
     Some((mods, key))
 }
 const TRAY_EVENT: u32 = WM_APP + 37;
+const TRAY_NOTICE: u32 = WM_APP + 38;
 struct Tray(windows_sys::Win32::UI::Shell::NOTIFYICONDATAW);
 impl Tray {
+    fn notice(&self, text: &str) {
+        use windows_sys::Win32::UI::Shell::*;
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.0.hWnd,
+            uID: self.0.uID,
+            uFlags: NIF_INFO,
+            dwInfoFlags: NIIF_INFO | NIIF_NOSOUND | NIIF_RESPECT_QUIET_TIME,
+            ..Default::default()
+        };
+        for (dst, c) in data.szInfoTitle.iter_mut().zip("RustX".encode_utf16()) {
+            *dst = c;
+        }
+        for (dst, c) in data.szInfo.iter_mut().take(255).zip(text.encode_utf16()) {
+            *dst = c;
+        }
+        unsafe {
+            Shell_NotifyIconW(NIM_MODIFY, &data);
+        }
+    }
+
     fn new() -> Option<Self> {
         use windows_sys::Win32::UI::Shell::*;
         unsafe {
@@ -704,6 +733,16 @@ pub struct Hotkeys {
     pub tray: bool,
     tid: u32,
     worker: Option<thread::JoinHandle<()>>,
+    notices: std::sync::mpsc::SyncSender<String>,
+}
+impl Hotkeys {
+    pub fn notice(&self, text: &str) {
+        if self.tray && self.notices.try_send(text.to_owned()).is_ok() {
+            unsafe {
+                PostThreadMessageW(self.tid, TRAY_NOTICE, 0, 0);
+            }
+        }
+    }
 }
 impl Drop for Hotkeys {
     fn drop(&mut self) {
@@ -734,6 +773,7 @@ pub fn register(
     sender: async_channel::Sender<Shortcut>,
 ) -> (Hotkeys, Vec<usize>) {
     let keys: Vec<_> = bindings.iter().map(Shortcut::from).collect();
+    let (notices, inbox) = std::sync::mpsc::sync_channel::<String>(2);
     let (tx, rx) = std::sync::mpsc::channel();
     let worker = thread::spawn(move || unsafe {
         let mut msg = MSG::default();
@@ -757,9 +797,15 @@ pub fn register(
             return;
         }
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            if msg.message == TRAY_NOTICE
+                && let (Some(icon), Ok(text)) = (&tray, inbox.try_recv())
+            {
+                icon.notice(&text);
+            }
             if msg.message == TRAY_EVENT {
                 let job = match msg.lParam as u32 {
                     WM_LBUTTONUP => "Restore",
+                    windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK => "Restore",
                     WM_RBUTTONUP if GetAsyncKeyState(VK_SHIFT as i32) < 0 => "RectangleRegion",
                     WM_RBUTTONUP => "ToggleTrayMenu",
                     _ => continue,
@@ -784,6 +830,7 @@ pub fn register(
         Hotkeys {
             tid,
             tray,
+            notices,
             worker: Some(worker),
         },
         failed,

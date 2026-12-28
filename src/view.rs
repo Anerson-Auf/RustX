@@ -191,6 +191,7 @@ fn label(job: &str) -> &'static str {
         "ActiveWindow" => tr!("Window", "Окно"),
         "ScreenRecorderGIF" => tr!("Record GIF", "Запись GIF"),
         "ScrollingCapture" => tr!("Scrolling capture", "Длинный снимок"),
+        "AutoScrollingCapture" => tr!("Auto-scroll capture", "Снимок с автопрокруткой"),
         "AutoCapture" => tr!("Timed captures", "Серия"),
         "StartAutoCapture" => tr!("Start timed captures", "Начать серию снимков"),
         "StopAutoCapture" => tr!("Stop timed captures", "Остановить серию"),
@@ -2174,7 +2175,10 @@ impl Shell {
                     ))
                 && !matches!(
                     key.job.as_str(),
-                    "AutoCapture" | "StartAutoCapture" | "ScrollingCapture"
+                    "AutoCapture"
+                        | "StartAutoCapture"
+                        | "ScrollingCapture"
+                        | "AutoScrollingCapture"
                 )
             {
                 let profile = key
@@ -2524,7 +2528,18 @@ impl Render for Shell {
                 .text_color(rgb(ORANGE)),
             );
         }
-        if self.series.is_some() && self.recording.is_none() {
+        if self.auto_scroll.is_some() {
+            nav = nav.child(
+                btn(
+                    cx,
+                    "save-scroll",
+                    tr!("Finish scroll", "Завершить снимок"),
+                    I::Square,
+                    |s, cx| s.capture("AutoScrollingCapture", None, cx),
+                )
+                .text_color(rgb(ORANGE)),
+            );
+        } else if self.series.is_some() && self.recording.is_none() {
             nav = nav.child(
                 btn(
                     cx,
