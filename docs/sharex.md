@@ -127,6 +127,8 @@ Ctrl + S exports the selected range to a new CSV. Ctrl + C copies the current se
 
 ## Region capture and pins
 
+To expand a one-pixel redaction or transparent cutout, press M, select the mask and drag a corner. Check the covered area before saving. Ctrl + Z restores the previous size.
+
 **Copy and stretch.** Select the frame to keep, press Shift + X and outline a detail. Use X instead to leave a transparent hole when you move it. You can drag the result, stretch it with the side handles or press Ctrl + D to create another layer. Each copy keeps its own position and size. Hold Shift while resizing to keep the aspect ratio. Undo and redo work per edit.
 
 Repeated copies use the same source area. The memory limit for shared source pixels is 48 MiB. If duplicating a selection would exceed the limit, use a smaller source or remove copies you no longer need.

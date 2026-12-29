@@ -687,6 +687,34 @@ mod tests {
     };
 
     #[test]
+    fn resizing_single_pixel_masks_covers_the_dragged_area_and_survives_undo() {
+        for (tool, pixel) in [(Tool::Hide, [16, 17, 20, 255]), (Tool::Cut, [0; 4])] {
+            for end in [(25, 30), (40, 15), (25, 15)] {
+                let mut scene = crate::region::tests::selection();
+                let mut mask = mark(tool);
+                mask.points = vec![(25, 15), end];
+                scene.marks.push(mask.clone());
+                let before = scene.flatten();
+                scene.marks[0] = scaled(&mask, 3, (50, 40), FRAME, false);
+                let mut history = History::default();
+                history.record(Change::Replace(0, mask));
+                let after = scene.flatten();
+                for (x, y, p) in after.enumerate_pixels() {
+                    if (5..30).contains(&x) && (5..30).contains(&y) {
+                        assert_eq!(p.0, pixel, "at ({x}, {y})");
+                    } else {
+                        assert_eq!(*p, before[(x, y)]);
+                    }
+                }
+                history.apply_scene(&mut scene, false);
+                assert_eq!(scene.flatten(), before);
+                history.apply_scene(&mut scene, true);
+                assert_eq!(scene.flatten(), after);
+            }
+        }
+    }
+
+    #[test]
     fn hit_checks_strokes_instead_of_empty_space_between_them() {
         let mut m = mark(Tool::Arrow);
         assert!(hit(&m, m.bounds(), (45, 40), 4));

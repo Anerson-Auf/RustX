@@ -84,7 +84,24 @@ impl Mark {
         }
     }
     pub fn resize(&mut self, r: Rect) {
-        if self.patch.is_some() {
+        // A one-pixel strip can have coincident endpoints on one axis.
+        // Scaling their offsets would keep that axis collapsed.
+        if self.patch.is_some()
+            || matches!(
+                self.tool,
+                Tool::Hide
+                    | Tool::Cut
+                    | Tool::Blur
+                    | Tool::Pixel
+                    | Tool::Zoom
+                    | Tool::Spot
+                    | Tool::Erase
+                    | Tool::Highlight
+                    | Tool::Box
+                    | Tool::Ring
+                    | Tool::Picture
+            )
+        {
             self.points[0] = (r.x, r.y);
             self.points[1] = (r.x + r.w, r.y + r.h);
             return;
