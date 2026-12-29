@@ -137,7 +137,7 @@ When copies overlap, Alt + click cycles through the layers under the pointer. Ar
 
 If you crop away the source area, the corresponding pixels also disappear from its copies. Ctrl + Z restores the previous rectangular frame.
 
-The `RectangleTransparent` shortcut starts **Live region**. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
+The `RectangleTransparent` shortcut starts **Live region**. Drag from any corner to include the outermost row and column. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
 
 RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
 

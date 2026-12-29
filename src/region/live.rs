@@ -69,6 +69,14 @@ impl Frame {
         let r = self.screen;
         (x.clamp(r.x, r.x + r.w - 1), y.clamp(r.y, r.y + r.h - 1))
     }
+    fn endpoint(&self, (x, y): Pt) -> Pt {
+        let d = self.screen;
+        // Map either end of a drag to the exclusive frame edge.
+        (
+            x + i32::from(x == d.x + d.w - 1),
+            y + i32::from(y == d.y + d.h - 1),
+        )
+    }
     fn start(&mut self, p: Pt, hold: bool, grip: i32) {
         let (x, y) = self.bound(p);
         self.cursor = (x, y);
@@ -96,7 +104,7 @@ impl Frame {
                 return;
             }
         }
-        self.drag = Some(Gesture::Draw((x, y)));
+        self.drag = Some(Gesture::Draw(self.endpoint((x, y))));
         self.selected = None;
     }
     fn motion(&mut self, p: Pt) {
@@ -104,11 +112,9 @@ impl Frame {
         self.cursor = p;
         let Some(gesture) = self.drag else { return };
         let d = self.screen;
-        let endpoint = |pos: i32, last: i32| if pos == last - 1 { last } else { pos };
         self.selected = Some(match gesture {
             Gesture::Draw(start) | Gesture::Resize(start) => {
-                let end = (endpoint(p.0, d.x + d.w), endpoint(p.1, d.y + d.h));
-                Rect::from_points(start, end)
+                Rect::from_points(start, self.endpoint(p))
             }
             Gesture::Move(start, r) => Self::move_by(d, r, (p.0 - start.0, p.1 - start.1)),
         });
@@ -762,6 +768,24 @@ mod tests {
             })
         );
     }
+    #[test]
+    fn drawing_from_any_screen_corner_includes_the_outer_pixels() {
+        for (start, end) in [
+            ((-1920, -300), (1919, 1079)),
+            ((1919, 1079), (-1920, -300)),
+            ((1919, -300), (-1920, 1079)),
+            ((-1920, 1079), (1919, -300)),
+        ] {
+            for hold in [false, true] {
+                let mut frame = Frame::new(D, start);
+                frame.start(start, false, 7);
+                assert_eq!(frame.release(end, hold), !hold);
+                assert_eq!(frame.valid(), Some(D));
+                assert_eq!(frame.cursor, end);
+            }
+        }
+    }
+
     #[test]
     fn last_pixel_is_selectable_and_tiny_drags_are_rejected() {
         let mut f = Frame::new(D, (0, 0));
