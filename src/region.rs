@@ -959,7 +959,7 @@ pub fn select(
                     let before=s.scene.flatten();
                     s.tool=Tool::Move;
                     s.selected=Some(1);
-                    assert!(s.layer_key("f2",false,false,cx));
+                    assert!(s.layer_key("f2",false,false,false,cx));
                     s.scene.marks[1].text="Edited".into();
                     s.mouse_action(MouseButton::Right,w,cx);
                     assert!(s.typing.is_none() && s.scene.marks[1].text=="Edited");
@@ -983,20 +983,20 @@ pub fn select(
                 assert_eq!(s.scene.flatten(),before);
                 let label=s.scene.marks[1].text.clone();
                 s.selected=Some(1);
-                assert!(s.layer_key("f2",false,false,cx));
+                assert!(s.layer_key("f2",false,false,false,cx));
                 s.scene.marks[1].text="New".into();
                 s.end_text(false,cx);
-                assert!(s.layer_key("d",true,false,cx));
+                assert!(s.layer_key("d",true,false,false,cx));
                 assert_eq!(s.selected,Some(3));
-                assert!(s.layer_key("end",false,false,cx));
-                assert!(s.layer_key("right",false,true,cx));
+                assert!(s.layer_key("end",false,false,false,cx));
+                assert!(s.layer_key("right",false,true,false,cx));
                 assert_eq!(s.scene.marks[0].points[0],(375,222));
-                assert!(s.layer_key("delete",false,false,cx));
+                assert!(s.layer_key("delete",false,false,false,cx));
                 for _ in 0..5 { s.undo(false,cx); }
                 assert_eq!(s.scene.marks[1].text,label);
                 assert_eq!(before,s.scene.flatten());
                 s.selected=Some(0);
-                assert!(s.layer_key("x",true,false,cx));
+                assert!(s.layer_key("x",true,false,false,cx));
                 assert_eq!(s.scene.marks.len(),2);
                 assert!(s.paste_layer(cx));
                 assert!(s.scene.marks[2].tool==Tool::Arrow);
@@ -1810,7 +1810,7 @@ impl Selection {
             }
             Drag::Resize(_, before) => self.history.resized_crop(before.points, &self.scene.crop),
             Drag::Move(_, before, Some(index)) => {
-                self.history.moved(&self.scene.marks, index, &before);
+                self.history.moved(&self.scene.marks, index, &before, false);
             }
             Drag::Scale(index, _, before) if self.scene.marks[index].points != before.points => {
                 self.history.record(Change::Replace(index, before));
@@ -1994,7 +1994,7 @@ impl Selection {
             }
             return;
         }
-        if self.layer_key(key, ctrl, e.keystroke.modifiers.shift, cx) {
+        if self.layer_key(key, ctrl, e.keystroke.modifiers.shift, e.is_held, cx) {
             return;
         }
         if self.toolbar_key(e, cx) {
@@ -2993,7 +2993,7 @@ mod tests {
         };
         h.add(&mut s.marks, mask.clone());
         s.marks[1].shift(10, 10);
-        h.moved(&s.marks, 1, &mask);
+        h.moved(&s.marks, 1, &mask, false);
         h.clear_regions(&mut s.marks);
         h.apply(&mut s.marks, false);
         assert_eq!(s.marks[0].bounds(), mask.bounds());
@@ -3024,7 +3024,7 @@ mod tests {
         );
         let before = s.flatten();
         s.marks[0].shift(4, 2);
-        h.moved(&s.marks, 0, &mask);
+        h.moved(&s.marks, 0, &mask, false);
         let after = s.flatten();
         assert_ne!(before, after);
         h.apply(&mut s.marks, false);
@@ -3041,7 +3041,7 @@ mod tests {
         assert_eq!(s.flatten(), after);
         h.apply(&mut s.marks, false);
         s.marks[0].shift(1, 1);
-        h.moved(&s.marks, 0, &mask);
+        h.moved(&s.marks, 0, &mask, false);
         h.apply(&mut s.marks, true);
         assert_eq!(s.marks[0].bounds().x, 36);
     }
@@ -3071,7 +3071,7 @@ mod tests {
             .unwrap();
             h.add(&mut s.marks, patch.clone());
             s.marks[1].shift(20, 0);
-            h.moved(&s.marks, 1, &patch);
+            h.moved(&s.marks, 1, &patch, false);
             let moved = s.flatten();
             assert_eq!(moved[(30, 11)].0, [16, 17, 20, 255]);
             if tool == Tool::Oval {

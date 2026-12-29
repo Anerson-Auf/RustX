@@ -456,7 +456,14 @@ impl Selection {
         }
         self.history.add(&mut self.scene.marks, m);
     }
-    pub(super) fn layer_key(&mut self, key: &str, ctrl: bool, shift: bool, cx: &mut Cx) -> bool {
+    pub(super) fn layer_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        shift: bool,
+        repeat: bool,
+        cx: &mut Cx,
+    ) -> bool {
         let Some(i) = self.selection_index() else {
             return false;
         };
@@ -514,7 +521,7 @@ impl Selection {
                 };
                 let before = self.scene.marks[i].clone();
                 translate(&mut self.scene.marks[i], dx, dy, self.desktop);
-                self.history.moved(&self.scene.marks, i, &before);
+                self.history.moved(&self.scene.marks, i, &before, repeat);
             }
             _ => return false,
         }
@@ -655,7 +662,7 @@ impl Selection {
         ] {
             if visible {
                 bar = bar.child(button(cx, name, icon, false, move |s, _, cx| {
-                    s.layer_key(key, true, false, cx);
+                    s.layer_key(key, true, false, false, cx);
                 }));
             }
         }

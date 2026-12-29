@@ -1,4 +1,4 @@
-use super::{Mark, Pt, Rect, Scene, Tool};
+use super::{Mark, Pt, Rect, Scene};
 
 pub(super) enum Change {
     Size(usize, Rect),
@@ -183,19 +183,30 @@ impl History {
             self.record(undo);
         }
     }
-    pub(super) fn moved(&mut self, marks: &[Mark], index: usize, before: &Mark) {
+    pub(super) fn moved(&mut self, marks: &[Mark], index: usize, before: &Mark, repeat: bool) {
         let from = before.bounds();
         let to = marks[index].bounds();
         if from == to {
             return;
         }
+        let (dx, dy) = (from.x - to.x, from.y - to.y);
+        if repeat
+            && self.redo.is_empty()
+            && let Some(Step::Layer(Change::Shift(i, x, y))) = self.undo.last_mut()
+            && *i == index
+            && (x.signum(), y.signum()) == (dx.signum(), dy.signum())
+        {
+            *x += dx;
+            *y += dy;
+            return;
+        }
         self.redo.clear();
         if matches!(self.undo.last(),Some(Step::Layer(Change::Remove(i))) if *i==index)
-            && matches!(before.tool,Tool::Lift(Some(r))|Tool::Clone(Some(r)) if r==from)
+            && before.patch_source().is_some_and(|r| r == from || repeat)
         {
             return;
         }
-        self.record(Change::Shift(index, from.x - to.x, from.y - to.y));
+        self.record(Change::Shift(index, dx, dy));
     }
     pub(super) fn apply(&mut self, marks: &mut Vec<Mark>, redo: bool) {
         self.apply_inner(marks, None, redo);
@@ -260,7 +271,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::region::tests::selection;
+    use crate::region::{Tool, tests::selection};
 
     #[test]
     fn primary_resize_and_move_restore_exact_masks_between_layer_edits() {
@@ -304,6 +315,50 @@ mod tests {
             history.apply_scene(&mut scene, true);
             assert_eq!(&scene.flatten(), expected);
         }
+    }
+
+    #[test]
+    fn held_arrow_undo_restores_the_entire_layer_move() {
+        let mut scene = selection();
+        let mut history = History::default();
+        let mask = Mark {
+            tool: Tool::Hide,
+            points: vec![(25, 15), (30, 20)],
+            ..scene.crop.clone()
+        };
+        history.add(&mut scene.marks, mask);
+        let original = scene.flatten();
+        for (dx, held) in [(1, false), (1, true), (10, true), (1, false)] {
+            let before = scene.marks[0].clone();
+            scene.marks[0].shift(dx, 0);
+            history.moved(&scene.marks, 0, &before, held);
+        }
+        history.apply_scene(&mut scene, false);
+        assert_eq!(scene.marks[0].bounds().x, 37);
+        history.apply_scene(&mut scene, false);
+        assert_eq!(scene.marks[0].bounds().x, 25);
+        assert_eq!(scene.flatten(), original);
+        history.apply_scene(&mut scene, true);
+        assert_eq!(scene.marks[0].bounds().x, 37);
+        history.apply_scene(&mut scene, true);
+        assert_eq!(scene.marks[0].bounds().x, 38);
+    }
+
+    #[test]
+    fn held_arrow_places_a_patch_in_one_undo_step() {
+        let mut scene = selection();
+        let mut history = History::default();
+        let patch = scene.crop.clone().into_patch(false).unwrap();
+        history.add(&mut scene.marks, patch);
+        for held in [false, true, true] {
+            let before = scene.marks[0].clone();
+            scene.marks[0].shift(1, 0);
+            history.moved(&scene.marks, 0, &before, held);
+        }
+        history.apply_scene(&mut scene, false);
+        assert!(scene.marks.is_empty());
+        history.apply_scene(&mut scene, true);
+        assert_eq!(scene.marks[0].bounds().x, 23);
     }
 
     #[test]

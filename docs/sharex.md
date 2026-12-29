@@ -133,7 +133,9 @@ To expand a one-pixel redaction or transparent cutout, press M, select the mask 
 
 Repeated copies use the same source area. The memory limit for shared source pixels is 48 MiB. If duplicating a selection would exceed the limit, use a smaller source or remove copies you no longer need.
 
-When copies overlap, Alt + click cycles through the layers under the pointer. Arrow keys move the selected one by one pixel, or ten with Shift. If you crop away the source area, the corresponding pixels also disappear from its copies. Ctrl + Z restores the previous rectangular frame.
+When copies overlap, Alt + click cycles through the layers under the pointer. Arrow keys move the selected layer by one pixel, or ten with Shift. Hold an arrow to keep moving, then press Ctrl + Z once to undo the whole move.
+
+If you crop away the source area, the corresponding pixels also disappear from its copies. Ctrl + Z restores the previous rectangular frame.
 
 The `RectangleTransparent` shortcut starts **Live region**. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
 
