@@ -1,4 +1,4 @@
-use super::{Choice, Input, Mark, Pt, Rect, Scene, Tool};
+use super::{Choice, Finish, Input, Mark, Pt, Rect, Scene, Tool};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -25,6 +25,24 @@ struct Contour {
 }
 
 impl Choice {
+    pub fn remember_capture(&self, last: &mut Option<Remembered>) {
+        if !self.action.live() && !matches!(self.action, Finish::Pick | Finish::Measure) {
+            *last = Some(self.remembered());
+        }
+    }
+
+    pub fn finish_review(&mut self, location: Option<Rect>, last: &mut Option<Remembered>) {
+        let Some(origin) = location else { return };
+        // The editor window can be on a different monitor than the captured frame.
+        let bounds = self.scene.bounds();
+        self.rect = Rect {
+            x: origin.x + bounds.x,
+            y: origin.y + bounds.y,
+            ..bounds
+        };
+        self.remember_capture(last);
+    }
+
     pub fn remembered(&self) -> Remembered {
         Remembered {
             rect: self.rect,
@@ -172,7 +190,7 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::region::{Finish, layers, tests::selection};
+    use crate::region::{layers, tests::selection};
 
     fn sample() -> Choice {
         let mut scene = selection();
@@ -196,6 +214,36 @@ mod tests {
 
     fn roundtrip(value: &Remembered) -> Remembered {
         serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reviewed_capture_remembers_the_edited_area_and_requires_fresh_masks() {
+        let mut choice = sample();
+        choice.scene = selection();
+        let origin = Rect {
+            x: -800,
+            y: 10,
+            w: 100,
+            h: 80,
+        };
+        let mut last = Some(Remembered::live(origin));
+        choice.scene.marks.push(Mark {
+            tool: Tool::Hide,
+            points: vec![(22, 15), (42, 28)],
+            ..choice.scene.crop.clone()
+        });
+        choice.finish_review(Some(origin), &mut last);
+        assert_eq!((choice.rect.x, choice.rect.y), (-780, 20));
+        assert_eq!((choice.rect.w, choice.rect.h), (50, 50));
+        let saved = roundtrip(last.as_ref().unwrap());
+        assert_eq!(saved.rect, choice.rect);
+        assert!(saved.review_input(false, 0).is_some());
+
+        choice.scene.marks.clear();
+        choice.finish_review(None, &mut last);
+        assert_eq!(last, Some(saved));
+        choice.finish_review(Some(origin), &mut last);
+        assert!(last.unwrap().review_input(false, 0).is_none());
     }
 
     #[test]

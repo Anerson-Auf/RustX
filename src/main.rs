@@ -73,11 +73,8 @@ fn selection_finished(
     minimize: impl FnOnce(),
 ) {
     let live = choice.is_some_and(|c| c.action.live());
-    if let Some(c) = choice
-        && !live
-        && !matches!(c.action, region::Finish::Pick | region::Finish::Measure)
-    {
-        *last = Some(c.remembered());
+    if let Some(c) = choice {
+        c.remember_capture(last);
     }
     if restore {
         if live { minimize() } else { show() }
@@ -801,6 +798,15 @@ impl Shell {
         self.edit_input(region::Input::File(path), self.config.snapshot(None), cx)
     }
     fn edit_input(&mut self, path: region::Input, plan: Arc<Config>, cx: &mut Cx) {
+        self.edit_input_at(path, plan, None, cx)
+    }
+    fn edit_input_at(
+        &mut self,
+        path: region::Input,
+        plan: Arc<Config>,
+        location: Option<native::Rect>,
+        cx: &mut Cx,
+    ) {
         if self.busy {
             return;
         }
@@ -831,7 +837,10 @@ impl Shell {
             let _ = weak.update(cx, |s, cx| {
                 s.busy = false;
                 match result {
-                    Ok(Some(choice)) => s.finish_region(choice, plan, false, cx),
+                    Ok(Some(mut choice)) => {
+                        choice.finish_review(location, &mut s.last);
+                        s.finish_region(choice, plan, false, cx)
+                    }
                     Ok(None) => s.message(tr!("Editor closed", "Редактор закрыт"), cx),
                     Err(e) => s.fail(e, cx),
                 }
@@ -861,7 +870,9 @@ impl Shell {
                 plan,
                 cx,
             ),
-            FrameResult::Review(frame) => self.edit_input(region::Input::Frame(frame), plan, cx),
+            FrameResult::Review(frame) => {
+                self.edit_input_at(region::Input::Frame(frame), plan, location, cx)
+            }
             FrameResult::Photo(doc) => self.edit_capture_photo(doc, cx),
             FrameResult::Clipboard(item) => {
                 cx.write_to_clipboard(item);
@@ -1521,6 +1532,10 @@ impl Shell {
             .detach();
             return;
         }
+        let location = match job {
+            "LastRegion" | "CustomRegion" => target,
+            _ => None,
+        };
         let cfg = plan.clone();
         let id = self.window;
         self.run(
@@ -1534,7 +1549,7 @@ impl Shell {
                 }
                 result
             },
-            move |s, out, cx| s.finish_frame(out, plan, cx),
+            move |s, out, cx| s.finish_frame_at(out, plan, location, cx),
         )
     }
     fn stop_auto_scroll(&mut self, cx: &mut Cx) -> bool {

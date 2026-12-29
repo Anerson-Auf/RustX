@@ -139,6 +139,8 @@ If you crop away the source area, the corresponding pixels also disappear from i
 
 The `RectangleTransparent` shortcut starts **Live region**. Drag from any corner to include the outermost row and column. RustX waits for the selection overlay to close and reads only the selected rectangle. A configured screenshot delay starts after selection. Active monitor and crosshair preferences apply here. Use the standard frozen region mode for freehand selections, window detection and pixel inspection.
 
+If you edit a live capture, RustX remembers the area you confirm in the editor. Cancelling leaves the previous selection in place. Repeating an annotated capture opens a fresh preview. Apply redactions again before saving or uploading.
+
 RustX reads `QuickCapture`, `DetectWindows` and `DetectControls` from `CaptureSettings.RegionCaptureOptions`. A shortcut can override these settings. Detection uses the bounds of visible top-level windows and child controls when the screen freezes. It cannot pick individual elements drawn by a browser or a custom renderer. The snapshot is limited to 256 windows and 1,024 child controls. Drag to select any other area.
 
 The same section supplies the following [region capture](https://getsharex.com/docs/region-capture) preferences. Missing values on a shortcut inherit the global settings.

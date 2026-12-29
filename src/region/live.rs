@@ -588,7 +588,9 @@ impl Shell {
                     },
                     move |s, result, cx| {
                         if let Some(frame) = result {
-                            s.last = Some(last);
+                            if !matches!(frame, post::FrameResult::Review(_)) {
+                                s.last = Some(last);
+                            }
                             s.finish_frame_at(frame, plan, Some(rect), cx)
                         } else {
                             s.message(tr!("Capture cancelled", "Снимок отменён"), cx)
